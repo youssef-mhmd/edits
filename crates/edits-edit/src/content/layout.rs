@@ -388,6 +388,28 @@ fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragrap
                 if overlap <= 0.0 || !(starts || indented_first || centres || ends) {
                     continue;
                 }
+                // In lines that start together, the line above ending where
+                // this line's first word would have fitted was ended on
+                // purpose: a heading, or the end of a paragraph. And a line
+                // starting further in than the paragraph's lines is a new
+                // paragraph's indented first line.
+                let centred = centres && !ends;
+                if starts || indented_first && !centred {
+                    let per_char = (l.end - l.start) / l.text.chars().count().max(1) as f32;
+                    let word = l.text.split_whitespace().next().map_or(0, |w| w.chars().count());
+                    let right = para.iter().map(|&k| lines[k].end).fold(l.end, f32::max);
+                    if word > 0 && right - last.end > per_char * (word as f32 + 1.0) + 0.5 * em {
+                        continue;
+                    }
+                }
+                if para.len() >= 2 && !centred {
+                    let body: Vec<f32> = para[1..].iter().map(|&k| lines[k].start).collect();
+                    let lo = body.iter().copied().fold(f32::INFINITY, f32::min);
+                    let hi = body.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    if hi - lo < 0.3 * em && (l.start - lo).abs() > 0.5 * em && (l.start - lo).abs() < 5.0 * em {
+                        continue;
+                    }
+                }
                 if best.is_none_or(|(_, g)| gap < g) {
                     best = Some((p, gap));
                 }
@@ -538,8 +560,21 @@ mod tests {
         assert_eq!(l.paragraphs.len(), 1);
         assert_eq!(l.paragraphs[0].align, Align::Center);
         // Left: ragged ends.
-        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (one line) Tj T* (a longer second line) Tj T* (third) Tj ET";
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (one line of text) Tj T* (longer second line) Tj T* (third) Tj ET";
+        assert_eq!(lay(src).paragraphs.len(), 1);
         assert_eq!(lay(src).paragraphs[0].align, Align::Left);
+    }
+
+    #[test]
+    fn headings_and_indented_paragraphs_stand_apart() {
+        // Two headings: the second's first word would have fitted after the first.
+        let src = b"BT /F1 12 Tf 14 TL 72 700 Td (2 Background) Tj T* (2.1 Earlier work on the subject) Tj ET";
+        assert_eq!(lay(src).paragraphs.len(), 2);
+        // Two justified paragraphs with indented first lines, evenly spaced.
+        let src = b"BT /F1 10 Tf 12 TL 84 700 Td (aaaa aaaa aaaa aaaa) Tj -12 -12 Td (bbbb bbbb bbbb bbbb bbb) Tj             0 -12 Td (cccc cccc cccc cccc ccc) Tj 12 -12 Td (dddd dddd dddd dddd) Tj -12 -12 Td (eeee eeee eeee eeee eee) Tj ET";
+        let l = lay(src);
+        assert_eq!(l.paragraphs.len(), 2, "{:?}", l.paragraphs.iter().map(|p| p.lines.len()).collect::<Vec<_>>());
+        assert_ne!(l.paragraphs[0].align, Align::Right);
     }
 
     #[test]
