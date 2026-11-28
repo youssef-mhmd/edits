@@ -223,6 +223,8 @@ Notes:
 
 Done when: a typo can be fixed and a sentence rewritten in typical Word-exported and LaTeX PDFs, with the result visually clean.
 
+Release 0.7 published 2026-11-28 (notes in [release-notes.md](release-notes.md)). Files saved with the new edits (objects, links, bookmarks) were not opened in Chrome, Edge or Acrobat Reader before the release (the owner was away); check them.
+
 Status 2026-11-28: done. Every item is ticked; typo fixes and rewritten sentences in the Word and LaTeX corpus redraw only their lines, in the file's own font where it has the characters (`text-edit`, `own-check`), and `damage-check` passes on the whole corpus.
 
 Notes:

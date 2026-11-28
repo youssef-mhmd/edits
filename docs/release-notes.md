@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.7.0 (2026-11-28)
+
+Edit what is already in a PDF.
+
+- Edit text (Home tab): click a paragraph and change its words in place. It keeps its size, spacing, indent and alignment, and lines you do not change stay exactly as they were.
+- edits writes your text in the file's own font when that font has the letters you typed; otherwise in the same font from your computer, or the nearest one, and it tells you which.
+- While a paragraph is open, the Format tab changes its font, size, bold, italic, colour and alignment.
+- Edit objects (Home tab): move, resize, replace or delete pictures and drawings on a page.
+- Links (Insert tab): draw a link to a page or a web address, move or resize it, change where it goes, or delete it.
+- Bookmarks: add, rename, reorder, nest and delete bookmarks in the side panel.
+- Not yet: Arabic and other right-to-left text (coming in 0.8), text inside embedded objects, turned text, and recognised text from scans.
+
 ## 0.6.0 (2026-11-28)
 
 Make documents from scratch, and a new look.
