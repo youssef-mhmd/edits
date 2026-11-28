@@ -10,6 +10,7 @@ pub mod font;
 pub mod interp;
 pub mod layout;
 pub mod lex;
+pub mod rewrite;
 
 use std::sync::Arc;
 
@@ -38,6 +39,8 @@ pub struct Src {
 #[derive(Debug, Clone)]
 pub struct Glyph {
     pub code: u32,
+    /// Bytes the code takes in the string (1 for simple fonts).
+    pub len: u8,
     /// The text the glyph stands for (empty when unknown).
     pub text: String,
     /// Origin on the baseline, user space.
@@ -65,6 +68,32 @@ pub struct TextRun {
     pub matrix: Matrix,
     pub bbox: [f32; 4],
     pub src: Src,
+    /// The text state the operator ran with, for rewriting it.
+    pub state: TextState,
+}
+
+/// Text state parameters (PDF 32000 §9.3) at a text-showing operator.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextState {
+    /// Font size as set by Tf (text space).
+    pub size: f64,
+    pub char_spacing: f64,
+    pub word_spacing: f64,
+    /// Horizontal scaling as a fraction (Tz / 100).
+    pub h_scale: f64,
+}
+
+impl TextState {
+    /// How far glyph `g` of `run` moves the text position, in thousandths
+    /// of a text-space unit, as a TJ number would (negated): the glyph's
+    /// width with character and word spacing.
+    pub fn advance_units(&self, run: &TextRun, g: &Glyph) -> Option<f64> {
+        let w0 = run.font.width(g.code);
+        let space = if g.len == 1 && g.code == 32 { self.word_spacing } else { 0.0 };
+        let tx = (w0 * self.size + self.char_spacing + space) * self.h_scale;
+        let unit = self.size * self.h_scale;
+        (unit.abs() > 1e-9).then(|| tx * 1000.0 / unit)
+    }
 }
 
 impl TextRun {
@@ -113,6 +142,8 @@ pub struct PageContent {
     /// The page's content streams (None for a stream written inline, which
     /// files should not have but some do).
     pub streams: Vec<Option<Ref>>,
+    /// The streams' bytes, decoded.
+    pub data: Vec<Vec<u8>>,
     pub elements: Vec<Element>,
     /// Things read only roughly or not at all.
     pub warnings: Vec<String>,
@@ -129,12 +160,7 @@ impl PageContent {
 
 /// Reads the content of page `index` (0-based).
 pub fn page_content<S: Source>(f: &PdfFile<S>, index: u32) -> Result<PageContent, PdfError> {
-    let pages = f.pages()?;
-    let Some(&page) = pages.get(index as usize) else {
-        return Err(PdfError::Damaged(format!("no page {index}")));
-    };
-    let d = crate::session::page_dict(f, page)?;
-    let res = d.get(b"Resources").and_then(Obj::as_dict).cloned().unwrap_or_default();
+    let (d, res) = page_and_resources(f, index)?;
     let mut streams = Vec::new();
     let mut data = Vec::new();
     let list = match d.get(b"Contents") {
@@ -158,12 +184,43 @@ pub fn page_content<S: Source>(f: &PdfFile<S>, index: u32) -> Result<PageContent
             }
         }
     }
+    Ok(interpret(f, &res, streams, data))
+}
+
+/// Page `index` read again with its content streams' bytes replaced by
+/// `data` (as rewritten, say); the page's resources stay as they are.
+pub fn reread<S: Source>(
+    f: &PdfFile<S>,
+    index: u32,
+    streams: Vec<Option<Ref>>,
+    data: Vec<Vec<u8>>,
+) -> Result<PageContent, PdfError> {
+    let (_, res) = page_and_resources(f, index)?;
+    Ok(interpret(f, &res, streams, data))
+}
+
+fn page_and_resources<S: Source>(f: &PdfFile<S>, index: u32) -> Result<(crate::pdf::Dict, crate::pdf::Dict), PdfError> {
+    let pages = f.pages()?;
+    let Some(&page) = pages.get(index as usize) else {
+        return Err(PdfError::Damaged(format!("no page {index}")));
+    };
+    let d = crate::session::page_dict(f, page)?;
+    let res = d.get(b"Resources").and_then(Obj::as_dict).cloned().unwrap_or_default();
+    Ok((d, res))
+}
+
+fn interpret<S: Source>(
+    f: &PdfFile<S>,
+    res: &crate::pdf::Dict,
+    streams: Vec<Option<Ref>>,
+    data: Vec<Vec<u8>>,
+) -> PageContent {
     let mut it = interp::Interp::new(f);
     for (i, bytes) in data.iter().enumerate() {
         let ops = lex::ops(bytes);
-        it.run(&ops, &res, StreamId::Page(i), 0);
+        it.run(&ops, res, StreamId::Page(i), 0);
     }
-    Ok(PageContent { streams, elements: it.elements, warnings: it.warnings })
+    PageContent { streams, data, elements: it.elements, warnings: it.warnings }
 }
 
 #[cfg(test)]

@@ -408,3 +408,197 @@ fn draw_layout(path: &Path, page: u32, lay: &edits_edit::content::layout::Layout
     engine.close(info.doc);
     Ok(())
 }
+
+/// `edits-bench rewrite-check [DIR]`: removes every other paragraph's glyphs
+/// from sampled pages of every corpus file, reads the pages again and
+/// checks that every other glyph is exactly where it was.
+pub fn rewrite_check(dir: &Path) -> Res<bool> {
+    use edits_edit::content::{Element, layout::layout, reread, rewrite::rewrite_page};
+    let (mut pages_done, mut removed, mut kept, mut moved, mut refused) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut ok = true;
+    for path in pdf_files(dir)? {
+        let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
+        if name.starts_with("fuzzed") {
+            continue;
+        }
+        let pw = password_for(&path).unwrap_or_default();
+        let Ok(f) = FileSource::open(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| PdfFile::open_with_password(s, pw.as_bytes()).map_err(|e| e.to_string()))
+        else {
+            continue;
+        };
+        let n = f.pages().map(|p| p.len() as u32).unwrap_or(0);
+        let step = n.div_ceil(20).max(1);
+        let mut file_moved = 0;
+        let mut file_refused = Vec::new();
+        for page in (0..n).step_by(step as usize) {
+            let Ok(c) = page_content(&f, page) else { continue };
+            let lay = layout(&c);
+            let mut remove = Vec::new();
+            for p in lay.paragraphs.iter().step_by(2) {
+                for &l in &p.lines {
+                    remove.extend(lay.lines[l].glyphs.iter().copied());
+                }
+            }
+            if remove.is_empty() {
+                continue;
+            }
+            // Paragraphs inside form objects are not editable; leave them.
+            remove.retain(|g| matches!(&c.elements[g.el], Element::Text(r) if matches!(r.src.stream, edits_edit::content::StreamId::Page(_))));
+            let new = match rewrite_page(&c, &remove) {
+                Ok(n) => n,
+                Err(e) => {
+                    file_refused.push(format!("page {}: {e}", page + 1));
+                    refused += 1;
+                    continue;
+                }
+            };
+            let mut data = c.data.clone();
+            for (s, bytes) in new {
+                data[s] = bytes;
+            }
+            let Ok(after) = reread(&f, page, c.streams.clone(), data) else { continue };
+            pages_done += 1;
+            let gone: std::collections::HashSet<(usize, usize)> = remove.iter().map(|g| (g.el, g.g)).collect();
+            let gone_ref = &gone;
+            let expect: Vec<(u32, f32, f32)> = c
+                .elements
+                .iter()
+                .enumerate()
+                .filter_map(|(el, e)| match e {
+                    Element::Text(r) => Some((el, r)),
+                    _ => None,
+                })
+                .flat_map(|(el, r)| {
+                    r.glyphs
+                        .iter()
+                        .enumerate()
+                        .filter(move |(g, _)| !gone_ref.contains(&(el, *g)))
+                        .map(|(_, g)| (g.code, g.x, g.y))
+                })
+                .collect();
+            let got: Vec<(u32, f32, f32)> =
+                after.runs().flat_map(|r| r.glyphs.iter().map(|g| (g.code, g.x, g.y))).collect();
+            removed += gone.len();
+            kept += expect.len();
+            let same = expect.len() == got.len()
+                && expect
+                    .iter()
+                    .zip(&got)
+                    .all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 0.01 && (a.2 - b.2).abs() < 0.01);
+            if !same {
+                file_moved += 1;
+                moved += 1;
+            }
+        }
+        if file_moved > 0 {
+            ok = false;
+            println!("MOVED   {name}: other glyphs moved on {file_moved} pages");
+        } else if !file_refused.is_empty() {
+            println!("REFUSED {name}: {}", file_refused.join("; "));
+        } else {
+            println!("ok      {name}");
+        }
+    }
+    println!();
+    println!(
+        "{pages_done} pages: removed {removed} glyphs, {kept} others stayed in place; pages with moved glyphs: {moved}; refused: {refused}"
+    );
+    Ok(ok)
+}
+
+/// Renders page `page` of `path` at `w` pixels wide: (rgba, w, h).
+fn render_page(engine: &Engine, path: &Path, page: u32, w: u32) -> Res<(Vec<u8>, u32, u32, edits_core::DocId)> {
+    use edits_core::RenderSpec;
+    let info = engine.open(path, password_for(path))?;
+    let size = info.pages.get(page as usize).ok_or("no such page")?;
+    let h = ((w as f32) * size.h / size.w).round().clamp(1.0, 4096.0) as u32;
+    let tile =
+        engine.render(RenderSpec { doc: info.doc, page, page_w: w, page_h: h, x: 0, y: 0, w, h, rotation: 0 }, 0)?;
+    Ok((tile.rgba, tile.w, tile.h, info.doc))
+}
+
+fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Res<()> {
+    let file = std::fs::File::create(path)?;
+    let mut e = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    e.set_color(png::ColorType::Rgba);
+    e.write_header()?.write_image_data(rgba)?;
+    Ok(())
+}
+
+/// Pixels that differ between two renders, inside and outside `boxes`
+/// (pixel rectangles), and a picture of the differences.
+fn compare(a: &[u8], b: &[u8], w: u32, h: u32, boxes: &[[i64; 4]]) -> (usize, usize, Vec<u8>) {
+    let (mut inside, mut outside) = (0, 0);
+    let mut diff = a.to_vec();
+    for y in 0..h as i64 {
+        for x in 0..w as i64 {
+            let i = ((y * w as i64 + x) * 4) as usize;
+            let d = (0..3).map(|k| (a[i + k] as i32 - b[i + k] as i32).abs()).max().unwrap_or(0);
+            // Faded copy of the old page, with changes in red.
+            for k in 0..3 {
+                diff[i + k] = 255 - (255 - a[i + k]) / 4;
+            }
+            if d > 24 {
+                diff[i..i + 3].copy_from_slice(&[230, 20, 20]);
+                if boxes.iter().any(|r| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]) {
+                    inside += 1;
+                } else {
+                    outside += 1;
+                }
+            }
+        }
+    }
+    (inside, outside, diff)
+}
+
+/// `edits-bench text-edit FILE PAGE N TEXT OUT.pdf`: gives paragraph N of
+/// page PAGE new text (TEXT "=" keeps its text, to compare the redraw),
+/// saves OUT, and writes OUT-before.png, OUT-after.png and OUT-diff.png.
+/// Lists the page's paragraphs when N is missing.
+pub fn text_edit(path: &Path, page: u32, n: Option<usize>, text: Option<&str>, out: Option<&Path>) -> Res<bool> {
+    let mut s = edits_edit::Session::open(path).map_err(|e| e.to_string())?;
+    let paras = s.paragraphs(page).map_err(|e| e.to_string())?;
+    let (Some(n), Some(text), Some(out)) = (n, text, out) else {
+        for (k, p) in paras.iter().enumerate() {
+            let t: String = p.text.chars().take(70).collect();
+            println!(
+                "{k:3} {} {:?} {:.1}pt {} {}{}",
+                p.style.align,
+                p.style.family,
+                p.style.size,
+                t,
+                p.refused.as_deref().map(|r| format!(" [refused: {r}]")).unwrap_or_default(),
+                p.font_note.as_deref().map(|r| format!(" [{r}]")).unwrap_or_default()
+            );
+        }
+        return Ok(true);
+    };
+    let p = paras.get(n).ok_or("no such paragraph")?.clone();
+    let new = if text == "=" { p.text.clone() } else { text.to_string() };
+    s.set_paragraph_text(page, &p.id, &new).map_err(|e| e.to_string())?;
+    s.save(out).map_err(|e| e.to_string())?;
+    let engine = Engine::start()?;
+    let (a, w, h, doc) = render_page(&engine, path, page, 1200)?;
+    let (b, _, _, _) = render_page(&engine, out, page, 1200)?;
+    // The paragraph's box, a little larger, in pixels.
+    let m = 2.0;
+    let fr = engine.to_fractions(doc, page, vec![[p.bbox[0] - m, p.bbox[1] - m], [p.bbox[2] + m, p.bbox[3] + m]])?;
+    let px = |v: f32, side: u32| (v * side as f32) as i64;
+    let rect = [
+        px(fr[0][0].min(fr[1][0]), w),
+        px(fr[0][1].min(fr[1][1]), h),
+        px(fr[0][0].max(fr[1][0]), w),
+        px(fr[0][1].max(fr[1][1]), h),
+    ];
+    let (inside, outside, diff) = compare(&a, &b, w, h, &[rect]);
+    let stem = out.with_extension("");
+    let name = |suffix: &str| std::path::PathBuf::from(format!("{}-{suffix}.png", stem.display()));
+    write_png(&name("before"), &a, w, h)?;
+    write_png(&name("after"), &b, w, h)?;
+    write_png(&name("diff"), &diff, w, h)?;
+    println!("paragraph {n}: {:?} -> {:?}", p.text, new);
+    println!("changed pixels: {inside} inside the paragraph, {outside} outside it");
+    Ok(outside == 0)
+}

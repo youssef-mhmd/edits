@@ -163,6 +163,10 @@ pub struct Line {
     pub width: f32,
     /// The paragraph reads right to left (the line is right-aligned).
     pub rtl: bool,
+    /// The first line of a paragraph (it takes the indent).
+    pub first: bool,
+    /// The last line of a paragraph (justified text leaves it as it is).
+    pub last: bool,
 }
 
 /// How lines sit in the width they are given.
@@ -174,6 +178,9 @@ pub enum Align {
     Left,
     Center,
     Right,
+    /// Lines fill the width by widening their spaces, but a paragraph's last
+    /// line, which sits at the start.
+    Justify,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -187,6 +194,8 @@ pub struct Layout {
     /// The font the text was set in (line height comes from it).
     pub font: FontId,
     pub align: Align,
+    /// How far each paragraph's first line is indented.
+    pub indent: f32,
 }
 
 impl Layout {
@@ -224,17 +233,30 @@ impl Layout {
     /// Where `line` starts in a box `width` wide.
     pub fn line_x(&self, line: &Line, width: f32) -> f32 {
         let right = match self.align {
-            Align::Start => line.rtl,
+            Align::Start | Align::Justify => line.rtl,
             Align::Right => true,
             Align::Left | Align::Center => false,
         };
+        let indent = if line.first { self.indent } else { 0.0 };
         if self.align == Align::Center {
             (width - line.width) / 2.0
         } else if right {
-            width - line.width
+            width - line.width - indent
         } else {
-            0.0
+            indent
         }
+    }
+
+    /// Extra space each space of `line` gets so that the line fills `width`
+    /// (justified text); 0 when the line is set as it is.
+    pub fn space_stretch(&self, line: &Line, width: f32) -> f32 {
+        if self.align != Align::Justify || line.last {
+            return 0.0;
+        }
+        let spaces = line.glyphs.iter().filter(|g| g.text == " ").count();
+        let indent = if line.first { self.indent } else { 0.0 };
+        let extra = width - indent - line.width;
+        if spaces == 0 || extra <= 0.0 { 0.0 } else { extra / spaces as f32 }
     }
 }
 
@@ -341,11 +363,13 @@ pub struct Style {
     pub align: Align,
     /// The paragraph direction: None from the text itself, Some(true) right to left.
     pub rtl: Option<bool>,
+    /// How far each paragraph's first line is indented (points).
+    pub indent: f32,
 }
 
 impl Default for Style {
     fn default() -> Self {
-        Style { font: DEFAULT_FONT, size: 12.0, line_height: 1.3, align: Align::Start, rtl: None }
+        Style { font: DEFAULT_FONT, size: 12.0, line_height: 1.3, align: Align::Start, rtl: None, indent: 0.0 }
     }
 }
 
@@ -363,7 +387,7 @@ pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
             Some(r) => r,
             None => info.paragraphs.first().is_some_and(|p| p.level.is_rtl()),
         };
-        // Break into lines, in logical order.
+        // Break into lines, in logical order; the first line is shorter by the indent.
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         let mut start = 0;
         let mut last_space: Option<usize> = None;
@@ -374,9 +398,10 @@ pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
             if ch == ' ' {
                 last_space = Some(i);
             }
+            let room = if ranges.is_empty() { max_width - style.indent } else { max_width };
             if max_width > 0.0
                 && ch != ' '
-                && measure(para[start..end].trim_end(), rtl, size, font) > max_width
+                && measure(para[start..end].trim_end(), rtl, size, font) > room
                 && end - start > ch.len_utf8()
             {
                 match last_space.filter(|s| *s > start) {
@@ -396,12 +421,16 @@ pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
             i = end;
         }
         ranges.push((start, para.len()));
-        for (s, e) in ranges {
-            lines.push(set_line(&info, para, s, e, rtl, size, font));
+        let n = ranges.len();
+        for (k, (s, e)) in ranges.into_iter().enumerate() {
+            let mut line = set_line(&info, para, s, e, rtl, size, font);
+            line.first = k == 0;
+            line.last = k + 1 == n;
+            lines.push(line);
         }
     }
-    let width = lines.iter().map(|l: &Line| l.width).fold(0.0, f32::max);
-    Layout { lines, size, leading, width, font, align: style.align }
+    let width = lines.iter().map(|l: &Line| l.width + if l.first { style.indent } else { 0.0 }).fold(0.0, f32::max);
+    Layout { lines, size, leading, width, font, align: style.align, indent: style.indent }
 }
 
 /// Places the line `para[s..e]` in visual order.
@@ -424,7 +453,7 @@ fn set_line(info: &BidiInfo, para: &str, s: usize, e: usize, rtl: bool, size: f3
     // Trailing spaces do not count towards the width (for alignment).
     let trimmed = para[s..e].trim_end_matches(' ');
     let width = if trimmed.len() == e - s { x } else { x - measure(&para[s + trimmed.len()..e], rtl, size, font) };
-    Line { glyphs, width: width.max(0.0), rtl }
+    Line { glyphs, width: width.max(0.0), rtl, first: false, last: false }
 }
 
 /// What a PDF needs to show laid-out text in one font.
@@ -492,8 +521,19 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
             let mut current: Option<FontId> = None;
             let mut baseline = top - layout.first_baseline();
             for line in &layout.lines {
-                let x0 = left + layout.line_x(line, *width);
+                let stretch = layout.space_stretch(line, *width);
+                // A stretched line fills the width from the indent.
+                let x0 = if stretch > 0.0 {
+                    left + if line.rtl || !line.first { 0.0 } else { layout.indent }
+                } else {
+                    left + layout.line_x(line, *width)
+                };
+                let mut spaces = 0.0;
                 for g in &line.glyphs {
+                    if g.text == " " {
+                        // The space itself keeps its place; what follows moves on.
+                        spaces += 1.0;
+                    }
                     if current != Some(g.font) {
                         ops += &format!("/{} {} Tf\n", font_res(res, g.font), n(layout.size));
                         current = Some(g.font);
@@ -503,7 +543,8 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
                     if !g.text.is_empty() {
                         to_uni.entry(new).or_insert_with(|| g.text.clone());
                     }
-                    ops += &format!("1 0 0 1 {} {} Tm <{new:04X}> Tj\n", n(x0 + g.x), n(baseline + g.y));
+                    let shift = if g.text == " " { (spaces - 1.0) * stretch } else { spaces * stretch };
+                    ops += &format!("1 0 0 1 {} {} Tm <{new:04X}> Tj\n", n(x0 + g.x + shift), n(baseline + g.y));
                 }
                 baseline -= layout.leading;
             }
@@ -582,6 +623,26 @@ fn n(v: f32) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn indent_and_justify() {
+        let style = Style { size: 10.0, align: Align::Justify, indent: 20.0, ..Style::default() };
+        let text = "one two three four five six seven eight nine ten eleven twelve";
+        let lay = layout_with(text, &style, 120.0);
+        assert!(lay.lines.len() >= 3);
+        assert!(lay.lines[0].first && !lay.lines[0].last);
+        assert!(lay.lines.last().unwrap().last && !lay.lines[1].first);
+        // The first line has 20 points less room.
+        assert!(lay.lines[0].width <= 100.0 + 0.01, "{}", lay.lines[0].width);
+        assert_eq!(lay.line_x(&lay.lines[0], 120.0), 20.0);
+        // Lines but the last are stretched to the width; the last is not.
+        for line in &lay.lines[..lay.lines.len() - 1] {
+            let spaces = line.glyphs.iter().filter(|g| g.text == " ").count() as f32;
+            let indent = if line.first { 20.0 } else { 0.0 };
+            let filled = indent + line.width + spaces * lay.space_stretch(line, 120.0);
+            assert!((filled - 120.0).abs() < 0.01, "{filled}");
+        }
+        assert_eq!(lay.space_stretch(lay.lines.last().unwrap(), 120.0), 0.0);
+    }
     use super::*;
 
     #[test]

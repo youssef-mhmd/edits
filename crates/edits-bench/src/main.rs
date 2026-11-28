@@ -15,6 +15,8 @@
 //! edits-bench text-check [DIR]                  page text against tests/text (reading order regressions)
 //! edits-bench check [DIR]                          open and render every corpus file, one process each
 //! edits-bench content FILE [PAGE] [OUT.png]      one page's content model, lines and paragraphs
+//! edits-bench text-edit FILE PAGE [N TEXT OUT]   edit paragraph N (lists them without N); renders before, after, diff
+//! edits-bench rewrite-check [DIR]                removing glyphs from content streams leaves the rest in place
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
@@ -127,6 +129,17 @@ fn main() -> ExitCode {
         "pdf-check" => check::pdf_all(&dir_arg(&args)),
         "pages-check" => check::pages_all(&dir_arg(&args)),
         "content-check" => content_check::run(&dir_arg(&args)),
+        "rewrite-check" => content_check::rewrite_check(&dir_arg(&args)),
+        "text-edit" => match args.first() {
+            Some(f) => content_check::text_edit(
+                Path::new(f),
+                args.get(1).and_then(|p| p.parse::<u32>().ok()).unwrap_or(1).saturating_sub(1),
+                args.get(2).and_then(|n| n.parse::<usize>().ok()),
+                args.get(3).map(String::as_str),
+                args.get(4).map(Path::new),
+            ),
+            None => Err("text-edit needs FILE [PAGE [N TEXT OUT.pdf]]".into()),
+        },
         "content" => match args.first() {
             Some(f) => content_check::dump(
                 Path::new(f),

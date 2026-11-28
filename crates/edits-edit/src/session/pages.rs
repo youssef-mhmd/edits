@@ -59,6 +59,9 @@ pub struct PageSlot {
     /// `Session::item_lists`); None keeps what the page has.
     #[serde(default)]
     pub items: Option<u32>,
+    /// Paragraphs given new text (index into `Session::text_lists`).
+    #[serde(default)]
+    pub text: Option<u32>,
 }
 
 impl PageSlot {
@@ -95,6 +98,7 @@ pub(super) fn identity(n: u32) -> Vec<PageSlot> {
             decor: Vec::new(),
             ocr: None,
             items: None,
+            text: None,
         })
         .collect()
 }
@@ -109,6 +113,7 @@ pub(super) fn is_identity(order: &[PageSlot], n: u32) -> bool {
                 && s.decor.is_empty()
                 && s.ocr.is_none()
                 && s.items.is_none()
+                && s.text.is_none()
         })
 }
 
@@ -480,6 +485,7 @@ impl Session {
                 decor: Vec::new(),
                 ocr: None,
                 items: None,
+                text: None,
             })
             .collect();
         order.splice(at..at, slots);
@@ -687,6 +693,8 @@ impl Session {
         let mut recognised: Vec<(usize, u32)> = Vec::new();
         // Pages with items: where their dictionary is, and the items.
         let mut itemed: Vec<(usize, Arc<Vec<super::Item>>)> = Vec::new();
+        // Pages with edited text: where their dictionary is, the base page, the edits.
+        let mut edited: Vec<(usize, u32, u32)> = Vec::new();
         let mut foreign_seen: HashSet<(u32, u32)> = HashSet::new();
         for s in order {
             // The page object, its dictionary, its annotations now, and whether to write it.
@@ -718,6 +726,7 @@ impl Session {
                             || !s.decor.is_empty()
                             || s.ocr.is_some()
                             || s.items.is_some()
+                            || s.text.is_some()
                             || self.flattened
                             || touched.contains(&s.key);
                         let dict = if write { page_dict(&self.base, r)? } else { raw };
@@ -874,6 +883,12 @@ impl Session {
                     decorated.push((out.objects.len(), decor::lay_out(&ds, frame, index, order.len())));
                 }
             }
+            if structural
+                && let Some(k) = s.text
+                && let PageSrc::Base(n) = s.src
+            {
+                edited.push((out.objects.len(), n, k));
+            }
             if structural && let Some(k) = s.ocr {
                 recognised.push((out.objects.len(), k));
             }
@@ -886,6 +901,10 @@ impl Session {
                 }
             }
             out.objects.push((page_ref, Obj::Dict(dict)));
+        }
+        // Edited text first: it rewrites the page's own content streams.
+        if !edited.is_empty() {
+            self.draw_text_edits(&edited, &mut out).map_err(|e| PdfError::Damaged(e.to_string()))?;
         }
         if !recognised.is_empty() {
             self.draw_ocr(&recognised, &mut out);

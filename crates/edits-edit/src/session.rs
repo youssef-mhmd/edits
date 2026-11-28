@@ -22,12 +22,14 @@ mod flatten;
 mod items;
 mod ocr;
 mod pages;
+mod text;
 pub use decor::Decor;
 pub use fields::{FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families};
 pub use ocr::{OcrLayer, OcrWord};
 pub(crate) use pages::page_dict;
 pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
+pub use text::{ParaStyle, Paragraph, TextEdit};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
@@ -149,6 +151,8 @@ pub struct Recovery {
     #[serde(default)]
     item_lists: Vec<Arc<Vec<Item>>>,
     #[serde(default)]
+    text_lists: Vec<Arc<Vec<TextEdit>>>,
+    #[serde(default)]
     next_item: u32,
     #[serde(default)]
     field_values: Vec<(Ref, fields::FieldEntry)>,
@@ -199,6 +203,8 @@ pub struct Session {
     ocr: Vec<Arc<OcrLayer>>,
     /// Page items lists (each change makes a new one).
     item_lists: Vec<Arc<Vec<Item>>>,
+    /// Edited paragraphs' lists (each change makes a new one).
+    text_lists: Vec<Arc<Vec<TextEdit>>>,
     /// Items saved in the base file, by base page, read when first asked for.
     saved: HashMap<u32, Option<Vec<Item>>>,
     next_item: u32,
@@ -255,6 +261,7 @@ impl Session {
             decors: Vec::new(),
             ocr: Vec::new(),
             item_lists: Vec::new(),
+            text_lists: Vec::new(),
             saved: HashMap::new(),
             next_item: 0,
             redraw: BTreeSet::new(),
@@ -320,6 +327,7 @@ impl Session {
             decors: self.decors.clone(),
             ocr: self.ocr.clone(),
             item_lists: self.item_lists.clone(),
+            text_lists: self.text_lists.clone(),
             next_item: self.next_item,
             field_values: fields::to_list(&self.field_values),
             flattened: self.flattened,
@@ -370,6 +378,7 @@ impl Session {
             self.decors = r.decors;
             self.ocr = r.ocr;
             self.item_lists = r.item_lists;
+            self.text_lists = r.text_lists;
             self.next_item = r.next_item;
             self.reindex();
             self.layout_changed = true;

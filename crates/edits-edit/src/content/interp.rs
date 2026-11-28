@@ -423,6 +423,7 @@ impl<'f, S: Source> Interp<'f, S> {
                         bbox.add((gb.0[2], gb.0[3]));
                         glyphs.push(Glyph {
                             code,
+                            len: len as u8,
                             text: font.text(code).unwrap_or_default(),
                             x: origin.0 as f32,
                             y: origin.1 as f32,
@@ -454,6 +455,7 @@ impl<'f, S: Source> Interp<'f, S> {
             matrix: start_trm,
             bbox: bbox.f32(),
             src,
+            state: super::TextState { size, char_spacing: tc, word_spacing: tw, h_scale: th },
         })
     }
 
