@@ -235,6 +235,132 @@ pub(super) fn family_for(pdf_name: &str) -> (String, bool) {
     (fallback.to_string(), false)
 }
 
+/// Installed fonts that stand in for Arabic fonts of each style, by the
+/// words their names carry. The first class whose words a name has wins;
+/// Naskh (the common book style) is the default.
+const ARABIC_CLASSES: &[(&[&str], &[&str])] = &[
+    // Nastaliq (Urdu, Persian).
+    (&["nastaliq", "nastaleeq", "jameel", "urdu"], &["Urdu Typesetting"]),
+    // Calligraphic: Ruqaa, Diwani, Thuluth.
+    (
+        &["ruqaa", "ruqa", "diwani", "thuluth", "thulth", "reem", "aldhabi", "andalus", "mohanad"],
+        &["Aldhabi", "Andalus", "Arabic Typesetting"],
+    ),
+    // Kufi and sans: geometric, even strokes.
+    (
+        &[
+            "kufi",
+            "sans",
+            "cairo",
+            "tajawal",
+            "almarai",
+            "dubai",
+            "din",
+            "frutiger",
+            "helvetica",
+            "tahoma",
+            "segoe",
+            "plex",
+            "gess",
+            "hacen",
+            "droid",
+            "harmattan",
+            "changa",
+            "mada",
+            "messiri",
+            "lalezar",
+            "rubik",
+            "arial",
+            "transparent",
+            "neue",
+            "myriad",
+            "univers",
+            "calibri",
+            "verdana",
+            "janna",
+            "bahij",
+            "vazir",
+            "sahel",
+            "shabnam",
+            "samim",
+            "estedad",
+            "iransans",
+            "yekan",
+            "bukra",
+            "greta",
+            "ibm",
+        ],
+        &["Segoe UI", "Tahoma", "Arial", "IBM Plex Sans Arabic"],
+    ),
+    // Naskh: the book style (Noto Naskh, Amiri, Lotus, Adobe Arabic...).
+    (&[], &["Sakkal Majalla", "Simplified Arabic", "Traditional Arabic", "Arabic Typesetting", "Times New Roman"]),
+];
+
+/// The installed family to set an Arabic paragraph in, for a PDF font name,
+/// and whether it is the same family. The same family if it is installed
+/// with Arabic letters; else, of the installed Arabic fonts of the name's
+/// style, the one that sets `sample` (a line of the paragraph, `width`
+/// points wide in the file at `size`) closest to that width; else the
+/// bundled IBM Plex Sans Arabic.
+pub(super) fn arabic_family(
+    pdf_name: &str,
+    bold: bool,
+    italic: bool,
+    sample: &str,
+    size: f32,
+    width: f32,
+) -> (String, bool) {
+    let faces = super::items::system_fonts();
+    let base = pdf_name.split(['-', ',', '+']).next().unwrap_or(pdf_name);
+    let squash = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let mut want = squash(base);
+    for suffix in ["psmt", "mt", "ps", "bold", "regular", "italic"] {
+        if want.len() > suffix.len() + 2 && want.ends_with(suffix) {
+            want.truncate(want.len() - suffix.len());
+        }
+    }
+    if let Some(f) = faces.iter().find(|f| f.arabic && squash(&f.family) == want) {
+        return (f.family.clone(), true);
+    }
+    // Arial's Arabic letters are Arabic Transparent's.
+    if want == "arabictransparent" && faces.iter().any(|f| f.arabic && f.family == "Arial") {
+        return ("Arial".into(), true);
+    }
+    let class = ARABIC_CLASSES
+        .iter()
+        .find(|(words, _)| words.is_empty() || words.iter().any(|w| want.contains(w)))
+        .map_or(&[][..], |(_, fonts)| *fonts);
+    // Of those installed, the one whose width for the sample is nearest.
+    let mut best: Option<(f32, String)> = None;
+    let sample = sample.trim();
+    for family in class {
+        let Some(face) = edits_text::system::pick(faces, family, bold, italic).filter(|f| f.arabic) else { continue };
+        let Ok(font) = edits_text::load(&face.path, face.index) else { continue };
+        let fit = if sample.is_empty() || width <= 0.0 {
+            0.0
+        } else {
+            let style = edits_text::Style {
+                font,
+                size: size.clamp(1.0, 400.0),
+                line_height: 1.2,
+                align: edits_text::Align::Start,
+                rtl: Some(true),
+                indent: 0.0,
+            };
+            let lay = edits_text::layout_with(sample, &style, 1.0e6);
+            let w: f32 = lay.lines.iter().map(|l| l.width).sum();
+            if w <= 0.0 { f32::INFINITY } else { (width / w).ln().abs() }
+        };
+        if best.as_ref().is_none_or(|(b, _)| fit < *b) {
+            best = Some((fit, face.family.clone()));
+        }
+    }
+    match best {
+        Some((_, family)) => (family, false),
+        None => ("IBM Plex Sans Arabic".into(), false),
+    }
+}
+
 /// A paragraph's lines as one text: a word broken with a hyphen at a
 /// line's end ("no-" then "tations") is one word again. A line marked as
 /// ending in a forced break is followed by a line break.
@@ -375,7 +501,13 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             .into_iter()
             .max_by_key(|(_, (n, _, _))| *n)
             .unwrap_or(((String::new(), false, false), (0, [0.0; 3], None)));
-        let (family, same) = family_for(&pdf_font);
+        let (family, same) = if first.rtl {
+            // Matched by style, then by how wide the paragraph's longest line sets.
+            let longest = lines.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))).unwrap_or(&first);
+            arabic_family(&pdf_font, bold, italic, &longest.logical, first.size, longest.end - longest.start)
+        } else {
+            family_for(&pdf_font)
+        };
         let substitute = (!same).then(|| family.clone());
         // Where lines start and end, from where they start: a right-to-left
         // paragraph is measured mirrored (its lines start at the right) and
@@ -1360,5 +1492,12 @@ mod tests {
         assert_eq!(family_for("Helvetica"), ("Arial".to_string(), true));
         assert_eq!(family_for("CMR10"), ("Times New Roman".to_string(), false));
         assert_eq!(family_for("CMTT10"), ("Courier New".to_string(), false));
+        // Arabic: the same family when installed, else one of the style.
+        assert_eq!(arabic_family("SimplifiedArabic-Bold", true, false, "", 12.0, 0.0).0, "Simplified Arabic");
+        assert_eq!(arabic_family("ArabicTransparent", false, false, "", 12.0, 0.0), ("Arial".to_string(), true));
+        let naskh = arabic_family("NotoNaskhArabic-Bold", true, false, "سلام عليكم", 12.0, 50.0);
+        assert!(!naskh.1 && ARABIC_CLASSES[3].1.contains(&naskh.0.as_str()), "{naskh:?}");
+        let kufi = arabic_family("NotoKufiArabic", false, false, "سلام عليكم", 12.0, 50.0);
+        assert!(["Segoe UI", "Tahoma", "Arial"].contains(&kufi.0.as_str()), "{kufi:?}");
     }
 }
