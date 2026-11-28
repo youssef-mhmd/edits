@@ -66,6 +66,9 @@ pub struct PageSlot {
     /// (index into `Session::object_lists`).
     #[serde(default)]
     pub objects: Option<u32>,
+    /// Links added, changed or deleted (index into `Session::link_lists`).
+    #[serde(default)]
+    pub links: Option<u32>,
 }
 
 impl PageSlot {
@@ -104,6 +107,7 @@ pub(super) fn identity(n: u32) -> Vec<PageSlot> {
             items: None,
             text: None,
             objects: None,
+            links: None,
         })
         .collect()
 }
@@ -120,6 +124,7 @@ pub(super) fn is_identity(order: &[PageSlot], n: u32) -> bool {
                 && s.items.is_none()
                 && s.text.is_none()
                 && s.objects.is_none()
+                && s.links.is_none()
         })
 }
 
@@ -493,6 +498,7 @@ impl Session {
                 items: None,
                 text: None,
                 objects: None,
+                links: None,
             })
             .collect();
         order.splice(at..at, slots);
@@ -703,6 +709,8 @@ impl Session {
         // Pages with edited text: where their dictionary is, the base page, the edits.
         let mut edited: Vec<super::text::ContentEdits> = Vec::new();
         let mut foreign_seen: HashSet<(u32, u32)> = HashSet::new();
+        // Pages with links to write once every page has its object.
+        let mut linked: Vec<(Ref, Vec<(Ref, super::links::LinkEdit)>)> = Vec::new();
         for s in order {
             // The page object, its dictionary, its annotations now, and whether to write it.
             let (page_ref, mut dict, mut list, write) = match &s.src {
@@ -735,6 +743,7 @@ impl Session {
                             || s.items.is_some()
                             || s.text.is_some()
                             || s.objects.is_some()
+                            || s.links.is_some()
                             || self.flattened
                             || touched.contains(&s.key);
                         let dict = if write { page_dict(&self.base, r)? } else { raw };
@@ -823,6 +832,12 @@ impl Session {
             if !write {
                 continue;
             }
+            if let Some(k) = s.links {
+                let planned = self.plan_links(k, &mut list, &mut out);
+                if !planned.is_empty() {
+                    linked.push((page_ref, planned));
+                }
+            }
             // Annotations that change on this page.
             for (id, e) in &self.entries {
                 let a = e.annot();
@@ -910,6 +925,9 @@ impl Session {
             }
             out.objects.push((page_ref, Obj::Dict(dict)));
         }
+        for (page, links) in &linked {
+            self.write_links(*page, links, &|key| page_refs.get(&key).copied(), &mut out);
+        }
         // Edited text first: it rewrites the page's own content streams.
         if !edited.is_empty() {
             self.draw_content_edits(&edited, &mut out).map_err(|e| PdfError::Damaged(e.to_string()))?;
@@ -940,7 +958,7 @@ impl Session {
                 for k in [&b"Outlines"[..], b"StructTreeRoot", b"MarkInfo", b"PageLabels", b"OpenAction", b"PageMode"] {
                     c.remove(k);
                 }
-            } else {
+            } else if self.outline_at.is_none() {
                 self.retarget_outline(order, &base_pages, &page_refs, &mut out)?;
                 // Page labels are given by position: after pages move they
                 // would name the wrong pages, so readers number pages plainly.
@@ -950,6 +968,11 @@ impl Session {
                     cat.get_or_insert_with(|| catalog.as_dict().cloned().unwrap_or_default()).remove(b"PageLabels");
                 }
             }
+        }
+        // Bookmarks changed in this session: written afresh.
+        if !export && let Some(outline) = self.write_outline(&page_refs, &mut out) {
+            cat.get_or_insert_with(|| catalog.as_dict().cloned().unwrap_or_default())
+                .set(b"Outlines", Obj::Ref(outline));
         }
         self.field_objects(&mut out, &mut cat, catalog.as_dict())?;
         if self.flattened {

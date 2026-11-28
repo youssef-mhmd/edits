@@ -134,6 +134,13 @@ export const ICONS: Record<string, { hue?: Hue; parts: Part[] }> = {
     hue: "blue",
     parts: [p("M3 5V3.5h9V5M7.5 3.5v13M5.5 16.5h4"), p("M14 6h3M15.5 6v9M14 15h3", true)],
   },
+  link: {
+    hue: "blue",
+    parts: [
+      p("M8.5 11.5l3-3"),
+      p("M9 6.5l1.5-1.5a3 3 0 0 1 4.5 4.5L13.5 11M11 13.5L9.5 15a3 3 0 0 1-4.5-4.5L6.5 9", true),
+    ],
+  },
   editObject: {
     hue: "orange",
     parts: [p("M3.5 6.5h8v8h-8z"), p("M11.5 9.5h5M14 7v5M6 3v2M3 6H1.5", true)],

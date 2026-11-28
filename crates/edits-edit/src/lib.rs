@@ -12,6 +12,6 @@ pub mod session;
 
 pub use model::{Annot, AnnotId, Kind, pdf_date_now};
 pub use session::{
-    Decor, EditError, Item, ItemKind, Listed, ObjChange, OcrLayer, OcrWord, Recovery, Session, Status, StylePatch,
-    TableItem, TextItem, TextStyle, blank_pdf, font_families, images_to_pdf, temp_path_for,
+    BookmarkOp, Decor, EditError, Item, ItemKind, LinkChange, Listed, ObjChange, OcrLayer, OcrWord, Recovery, Session,
+    Status, StylePatch, TableItem, Target, TextItem, TextStyle, blank_pdf, font_families, images_to_pdf, temp_path_for,
 };

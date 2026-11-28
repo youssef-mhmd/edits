@@ -2,7 +2,7 @@
   // Side panel: page thumbnails and the bookmark tree for the active tab.
   import { onDestroy, tick } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import type { AnnotView, OutlineItem } from "./api";
+  import type { AnnotView, BookmarkOp, OutlineItem } from "./api";
   import { lang, t } from "./i18n.svelte";
   import type { Viewer } from "./viewer";
 
@@ -17,8 +17,12 @@
     comments: AnnotView[] | null;
     selected: number | null;
     oncomment: (a: AnnotView) => void;
+    /** Bookmarks can be changed; each change goes through `onbookmark`. */
+    editable: boolean;
+    onbookmark: (op: BookmarkOp) => void;
   }
-  let { viewer, page, outline, panel, onpanel, comments, selected, oncomment }: Props = $props();
+  let { viewer, page, outline, panel, onpanel, comments, selected, oncomment, editable, onbookmark }: Props =
+    $props();
 
   const css = (c: number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(" ")})`;
   /** "D:20261127101500Z" as a short local date. */
@@ -142,6 +146,78 @@
     else expanded.add(id);
   }
 
+  // Editing: the chosen bookmark (by path, "0.2.1") and the one being renamed.
+  let chosen: string | null = $state(null);
+  let renaming: string | null = $state(null);
+  const pathOf = (id: string) => id.split(".").map(Number);
+  const idOf = (p: number[]) => p.join(".");
+
+  /** The list the bookmark at `path` is in. */
+  function siblings(path: number[]): OutlineItem[] {
+    let list = outline ?? [];
+    for (const k of path.slice(0, -1)) list = list[k]?.children ?? [];
+    return list;
+  }
+
+  function edit(op: BookmarkOp, after: string | null) {
+    onbookmark(op);
+    chosen = after;
+  }
+
+  /** A bookmark for the current page, after the chosen one (or at the end). */
+  function add() {
+    const at = chosen ? pathOf(chosen) : [outline?.length ?? 0];
+    if (chosen) at[at.length - 1] += 1;
+    const id = idOf(at);
+    edit({ op: "add", at, title: t("bm.newTitle", { page: page + 1 }), page, top: null }, id);
+    renaming = id;
+  }
+
+  function remove() {
+    if (chosen) edit({ op: "delete", path: pathOf(chosen) }, null);
+  }
+
+  /** Moves the chosen bookmark: up, down, in (under the one above) or out. */
+  function move(how: "up" | "down" | "in" | "out") {
+    if (!chosen) return;
+    const path = pathOf(chosen);
+    const k = path[path.length - 1];
+    const up = path.slice(0, -1);
+    const n = siblings(path).length;
+    let to: number[];
+    if (how === "up" && k > 0) to = [...up, k - 1];
+    else if (how === "down" && k < n - 1) to = [...up, k + 1];
+    else if (how === "in" && k > 0) {
+      const prev = [...up, k - 1];
+      to = [...prev, siblings([...prev, 0]).length];
+      expanded.add(idOf(prev));
+    } else if (how === "out" && up.length > 0) to = [...up.slice(0, -1), up[up.length - 1] + 1];
+    else return;
+    edit({ op: "move", path, to }, idOf(to));
+  }
+
+  function rename(id: string, title: string) {
+    renaming = null;
+    const now = siblings(pathOf(id))[pathOf(id).at(-1) ?? 0];
+    if (title.trim() && now && title.trim() !== now.title)
+      edit({ op: "rename", path: pathOf(id), title }, id);
+  }
+
+  /** The chosen bookmark goes to the current page instead. */
+  function retarget() {
+    if (chosen) edit({ op: "retarget", path: pathOf(chosen), page, top: null }, chosen);
+  }
+
+  function keys(e: KeyboardEvent) {
+    if (!editable || renaming || !chosen) return;
+    if (e.key === "F2") renaming = chosen;
+    else if (e.key === "Delete") remove();
+    else if (e.altKey && e.key === "ArrowUp") move("up");
+    else if (e.altKey && e.key === "ArrowDown") move("down");
+    else return;
+    e.preventDefault();
+  }
+
   async function showPanel(p: "pages" | "bookmarks" | "comments") {
     onpanel(p);
     await tick();
@@ -174,15 +250,38 @@
           {:else}
             <span class="twisty"></span>
           {/if}
-          <button
-            class="title"
-            dir="auto"
-            disabled={!item.target}
-            title={item.target?.kind === "uri" ? item.target.uri : item.title}
-            onclick={() => item.target && viewer.follow(item.target)}
-          >
-            {item.title || "(untitled)"}
-          </button>
+          {#if renaming === id}
+            <!-- svelte-ignore a11y_autofocus -->
+            <input
+              class="rename"
+              dir="auto"
+              value={item.title}
+              aria-label={t("bm.rename")}
+              autofocus
+              onfocus={(e) => e.currentTarget.select()}
+              onkeydown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Enter") rename(id, e.currentTarget.value);
+                else if (e.key === "Escape") renaming = null;
+              }}
+              onblur={(e) => rename(id, e.currentTarget.value)}
+            />
+          {:else}
+            <button
+              class="title"
+              class:chosen={editable && chosen === id}
+              dir="auto"
+              disabled={!item.target && !editable}
+              title={item.target?.kind === "uri" ? item.target.uri : item.title}
+              onclick={() => {
+                chosen = id;
+                if (item.target) viewer.follow(item.target);
+              }}
+              ondblclick={() => editable && (renaming = id)}
+            >
+              {item.title || "(untitled)"}
+            </button>
+          {/if}
         </div>
         {#if open}
           {@render tree(item.children, `${id}.`, depth + 1)}
@@ -263,7 +362,39 @@
       {/if}
     </div>
   {:else}
-    <div class="bookmarks">
+    {#if editable}
+      <div class="bmbar" role="toolbar" aria-label={t("bm.tools")}>
+        <button onclick={add} title={t("bm.add")} aria-label={t("bm.add")}>＋</button>
+        <button disabled={!chosen} onclick={() => chosen && (renaming = chosen)} title={t("bm.rename")}>
+          ✎
+        </button>
+        <button disabled={!chosen} onclick={retarget} title={t("bm.here")} aria-label={t("bm.here")}>
+          ⌖
+        </button>
+        <button disabled={!chosen} onclick={() => move("up")} title={t("bm.up")} aria-label={t("bm.up")}>
+          ↑
+        </button>
+        <button
+          disabled={!chosen}
+          onclick={() => move("down")}
+          title={t("bm.down")}
+          aria-label={t("bm.down")}
+        >
+          ↓
+        </button>
+        <button disabled={!chosen} onclick={() => move("in")} title={t("bm.in")} aria-label={t("bm.in")}>
+          ⇥
+        </button>
+        <button disabled={!chosen} onclick={() => move("out")} title={t("bm.out")} aria-label={t("bm.out")}>
+          ⇤
+        </button>
+        <button disabled={!chosen} onclick={remove} title={t("bm.delete")} aria-label={t("bm.delete")}>
+          🗑
+        </button>
+      </div>
+    {/if}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="bookmarks" onkeydown={keys}>
       {#if outline === null}
         <p class="note">{t("side.loading")}</p>
       {:else if outline.length === 0}
@@ -352,6 +483,45 @@
   }
   .thumb:focus-visible .img {
     outline-color: var(--accent);
+  }
+  .bmbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .bmbar button {
+    min-width: 28px;
+    height: 26px;
+    padding: 0 4px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+  }
+  .bmbar button:hover:not(:disabled) {
+    background: var(--control-hover);
+  }
+  .bmbar button:disabled {
+    color: var(--muted);
+    cursor: default;
+  }
+  .title.chosen {
+    outline: 1.5px solid var(--accent);
+    border-radius: 3px;
+  }
+  .rename {
+    flex: 1;
+    min-width: 0;
+    padding: 2px 4px;
+    border: 1px solid var(--accent);
+    border-radius: 3px;
+    background: var(--ribbon);
+    color: var(--text);
+    font: inherit;
   }
   .bookmarks ul {
     list-style: none;

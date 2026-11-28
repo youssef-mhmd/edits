@@ -77,6 +77,41 @@ export interface Link {
 }
 
 export const outline = (doc: number) => invoke<OutlineItem[]>("outline", { doc });
+
+/** Where an edited link or bookmark goes (M7): a page index and the top of the view (points), or a web address. */
+export type EditTarget =
+  | { type: "page"; page: number; top: number | null }
+  | { type: "uri"; uri: string }
+  | { type: "other"; what: string };
+
+/** A link as it can be edited: its box in page fractions. */
+export interface LinkView {
+  id: string;
+  rect: number[];
+  target: EditTarget;
+  edited: boolean;
+}
+
+export interface LinkChange {
+  rect?: number[];
+  target?: EditTarget;
+  delete?: boolean;
+}
+
+export const linksPage = (doc: number, page: number) => invoke<LinkView[]>("links_page", { doc, page });
+/** Changes link `id`, or adds one when `id` is null; returns the link's id. */
+export const linkSet = (doc: number, page: number, id: string | null, change: LinkChange) =>
+  invoke<Changed & { id: string }>("link_set", { doc, page, id, change });
+
+/** A change to the bookmarks; paths are indexes from the top level down. */
+export type BookmarkOp =
+  | { op: "add"; at: number[]; title: string; page: number; top: number | null }
+  | { op: "rename"; path: number[]; title: string }
+  | { op: "retarget"; path: number[]; page: number; top: number | null }
+  | { op: "delete"; path: number[] }
+  | { op: "move"; path: number[]; to: number[] };
+
+export const bookmarkEdit = (doc: number, op: BookmarkOp) => invoke<Changed>("bookmark_edit", { doc, op });
 export const pageLinks = (doc: number, page: number) => invoke<Link[]>("page_links", { doc, page });
 export const loadState = () => invoke<unknown>("load_state");
 export const saveState = (state: unknown) => invoke<void>("save_state", { state });

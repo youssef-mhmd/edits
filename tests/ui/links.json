@@ -1,0 +1,88 @@
+[
+  {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); var r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button')].find(b => b.getAttribute('aria-label') === label || b.title === label); __viewer.fitPage(); __viewer.goToPage(0); __btn('Edit links: drag on the page to add one, click one to change it').click(); __viewer.linkEdits.objects(0).then(l => window.__l0 = l); 1",
+    "wait": 1200,
+    "log": "[__viewer.tool, __l0.length]"
+  },
+  {
+    "drag": "(() => { const [x, y] = __pp(0, 0.6, 0.85); const [x2, y2] = __pp(0, 0.8, 0.9); return [x, y, x2, y2]; })()",
+    "wait": 2000,
+    "log": "[!!document.querySelector('.tobj.chosen'), document.querySelector('.rtab.on')?.textContent.trim(), document.querySelector('.toast')?.textContent ?? 'no error']",
+    "shot": "links-1-drawn"
+  },
+  {
+    "eval": "var sel = document.querySelector('.objbar select'); sel.value = 'uri'; sel.dispatchEvent(new Event('change', { bubbles: true })); 1",
+    "wait": 300
+  },
+  {
+    "eval": "var u = document.querySelector('.objbar .linkuri'); u.value = 'https://example.com/edits'; u.dispatchEvent(new Event('change', { bubbles: true })); 1",
+    "wait": 2000,
+    "log": "[document.querySelector('.toast')?.textContent ?? 'no error']"
+  },
+  {
+    "eval": "__viewer.linkEdits.objects(0).then(l => window.__l1 = l); 1",
+    "wait": 800,
+    "log": "[__l1.length - __l0.length, __l1.filter(l => l.edited).map(l => l.target)]"
+  },
+  {
+    "eval": "var sel = document.querySelector('.objbar select'); sel.value = 'page'; sel.dispatchEvent(new Event('change', { bubbles: true })); 1",
+    "wait": 300
+  },
+  {
+    "eval": "var p = document.querySelector('.objbar .linkpage'); p.value = '5'; p.dispatchEvent(new Event('change', { bubbles: true })); 1",
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.linkEdits.objects(0).then(l => window.__l2 = l); 1",
+    "wait": 800,
+    "log": "[__l2.filter(l => l.edited).map(l => l.target)]",
+    "shot": "links-2-page5"
+  },
+  {
+    "key": "Delete",
+    "vk": 46,
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.linkEdits.objects(0).then(l => window.__l3 = l); 1",
+    "wait": 800,
+    "log": "[__l3.length === __l0.length, document.querySelector('.toast')?.textContent ?? 'no error']"
+  },
+  {
+    "key": "F4",
+    "vk": 115,
+    "wait": 800
+  },
+  {
+    "eval": "[...document.querySelectorAll('.sidebar .tabs button')].find(b => b.textContent.includes('Bookmarks')).click(); 1",
+    "wait": 800,
+    "log": "[!!document.querySelector('.bmbar'), document.querySelectorAll('.bookmarks .title').length, document.querySelector('.bookmarks .title')?.textContent.trim()]"
+  },
+  {
+    "eval": "document.querySelector('.bookmarks .title').click(); document.querySelector('.bmbar button[aria-label=\"Add a bookmark for this page\"]').click(); 1",
+    "wait": 2000,
+    "log": "[!!document.querySelector('.bookmarks .rename'), [...document.querySelectorAll('.bookmarks .title')].slice(0, 3).map(b => b.textContent.trim())]"
+  },
+  {
+    "eval": "var r = document.querySelector('.bookmarks .rename'); r.value = 'My bookmark'; r.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); 1",
+    "wait": 2000,
+    "log": "[[...document.querySelectorAll('.bookmarks .title')].slice(0, 3).map(b => b.textContent.trim()), document.querySelector('.toast')?.textContent ?? 'no error']",
+    "shot": "links-3-bookmark"
+  },
+  {
+    "eval": "document.querySelector('.bmbar button[aria-label=\"Move up (Alt ↑)\"]').click(); 1",
+    "wait": 2000,
+    "log": "[[...document.querySelectorAll('.bookmarks .title')].slice(0, 3).map(b => b.textContent.trim())]"
+  },
+  {
+    "eval": "document.querySelector('.bmbar button[aria-label=\"Delete (with the bookmarks under it)\"]').click(); 1",
+    "wait": 2000,
+    "log": "[[...document.querySelectorAll('.bookmarks .title')].slice(0, 3).map(b => b.textContent.trim())]"
+  },
+  {
+    "eval": "__btn('Undo').click(); 1",
+    "wait": 2500,
+    "log": "[[...document.querySelectorAll('.bookmarks .title')].slice(0, 3).map(b => b.textContent.trim())]",
+    "shot": "links-4-undone"
+  }
+]
