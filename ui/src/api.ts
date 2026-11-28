@@ -532,6 +532,8 @@ export interface ParagraphView {
   /** The font the file uses, and when it is not installed, what is used instead. */
   pdf_font: string;
   substitute: string | null;
+  /** The characters the file's own font can draw (text made only of these is set in it). */
+  own_chars: string | null;
   edited: boolean;
 }
 

@@ -17,6 +17,7 @@ aes = "0.9"
 md-5 = "0.11"
 sha2 = "0.11"
 edits-text.workspace = true
+ttf-parser = "0.25"
 
 [lints]
 workspace = true

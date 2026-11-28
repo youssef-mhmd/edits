@@ -10,6 +10,7 @@ pub mod font;
 pub mod interp;
 pub mod layout;
 pub mod lex;
+pub mod program;
 pub mod rewrite;
 
 use std::sync::Arc;

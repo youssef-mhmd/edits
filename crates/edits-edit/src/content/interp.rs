@@ -158,7 +158,11 @@ impl<'f, S: Source> Interp<'f, S> {
                     return font.clone();
                 }
                 let font = match self.f.get(*r).ok().and_then(|o| o.as_dict().cloned()) {
-                    Some(d) => Arc::new(Font::load(self.f, &d)),
+                    Some(d) => {
+                        let mut font = Font::load(self.f, &d);
+                        font.dict = Some(*r);
+                        Arc::new(font)
+                    }
                     None => Arc::new(Font::missing()),
                 };
                 self.fonts.insert(*r, font.clone());
@@ -229,7 +233,9 @@ impl<'f, S: Source> Interp<'f, S> {
                         Some(font) => font.clone(),
                         None => {
                             let d = self.f.get(*r).ok().and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-                            let font = Arc::new(Font::load(self.f, &d));
+                            let mut font = Font::load(self.f, &d);
+                            font.dict = Some(*r);
+                            let font = Arc::new(font);
                             self.fonts.insert(*r, font.clone());
                             font
                         }

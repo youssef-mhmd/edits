@@ -16,6 +16,7 @@
 //! edits-bench check [DIR]                          open and render every corpus file, one process each
 //! edits-bench content FILE [PAGE] [OUT.png]      one page's content model, lines and paragraphs
 //! edits-bench text-edit FILE PAGE [N TEXT OUT [STYLE]]  edit paragraph N (lists them without N); renders before, after, diff
+//! edits-bench own-check [DIR]                    edited text set again in the file's own font lands on the original glyphs
 //! edits-bench rewrite-check [DIR]                removing glyphs from content streams leaves the rest in place
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
@@ -130,6 +131,7 @@ fn main() -> ExitCode {
         "pages-check" => check::pages_all(&dir_arg(&args)),
         "content-check" => content_check::run(&dir_arg(&args)),
         "rewrite-check" => content_check::rewrite_check(&dir_arg(&args)),
+        "own-check" => content_check::own_check(&dir_arg(&args)),
         "text-edit" => match args.first() {
             Some(f) => content_check::text_edit(
                 Path::new(f),

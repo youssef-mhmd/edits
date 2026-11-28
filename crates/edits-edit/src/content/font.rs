@@ -39,6 +39,8 @@ pub struct Font {
     pub descent: f64,
     /// Glyph space to text space (Type3 fonts have their own).
     pub matrix: [f64; 6],
+    /// The font dictionary, when it is an indirect object.
+    pub dict: Option<crate::pdf::Ref>,
     codespace: Vec<(u32, u32, u8)>,
     /// Code to CID for Type0 fonts with an embedded CMap (None: identity).
     cids: Option<Ranges>,
@@ -182,14 +184,14 @@ fn type1_encoding(program: &[u8]) -> Vec<(u32, String)> {
     out
 }
 
-fn stream_data<S: Source>(f: &PdfFile<S>, o: &Obj) -> Option<Vec<u8>> {
+pub(super) fn stream_data<S: Source>(f: &PdfFile<S>, o: &Obj) -> Option<Vec<u8>> {
     match f.resolve(o).ok()? {
         Obj::Stream(d, raw) => decode(&d, &raw).ok(),
         _ => None,
     }
 }
 
-fn dict_of<S: Source>(f: &PdfFile<S>, o: Option<&Obj>) -> Option<Dict> {
+pub(super) fn dict_of<S: Source>(f: &PdfFile<S>, o: Option<&Obj>) -> Option<Dict> {
     f.resolve(o?).ok()?.as_dict().cloned()
 }
 
@@ -217,6 +219,7 @@ impl Font {
             ascent: 0.8,
             descent: -0.2,
             matrix: [0.001, 0.0, 0.0, 0.001, 0.0, 0.0],
+            dict: None,
             codespace: Vec::new(),
             cids: None,
             widths: HashMap::new(),
@@ -243,7 +246,7 @@ impl Font {
             font.name = base;
         }
         let lower = font.name.to_ascii_lowercase();
-        font.bold = lower.contains("bold") || lower.contains("black") || lower.contains("heavy");
+        font.bold = ["bold", "black", "heavy", "demi"].iter().any(|k| lower.contains(k));
         font.italic = lower.contains("italic") || lower.contains("oblique");
 
         // Composite fonts keep widths and the descriptor in the descendant.
@@ -487,6 +490,49 @@ impl Font {
         let key = if self.kind == FontKind::Type0 { self.cid(code) } else { code };
         let w = self.widths.get(&key).copied().unwrap_or(self.default_width);
         w * self.matrix[0]
+    }
+
+    /// Codes worth trying when looking for the code of a character: every
+    /// byte for simple fonts, the codes with known text for Type0 fonts.
+    pub fn candidate_codes(&self) -> Vec<u32> {
+        match self.kind {
+            FontKind::Type0 => {
+                let mut c: Vec<u32> = self.to_unicode.keys().copied().collect();
+                c.sort_unstable();
+                c
+            }
+            _ => (0..=255).collect(),
+        }
+    }
+
+    /// A simple font's glyph name for `code`, from its encoding.
+    pub fn glyph_name(&self, code: u32) -> Option<String> {
+        if self.kind == FontKind::Type0 {
+            return None;
+        }
+        if let Some(n) = self.names.get(&code) {
+            return Some(n.clone());
+        }
+        self.base.and_then(|b| b.name(u8::try_from(code).ok()?)).map(str::to_string)
+    }
+
+    /// The CID of a Type0 font's code.
+    pub fn cid_of(&self, code: u32) -> u32 {
+        self.cid(code)
+    }
+
+    /// The bytes that stand for `code` in a string.
+    pub fn code_bytes(&self, code: u32) -> Vec<u8> {
+        if self.kind != FontKind::Type0 {
+            return vec![code as u8];
+        }
+        let len = self
+            .codespace
+            .iter()
+            .find(|&&(lo, hi, _)| (lo..=hi).contains(&code))
+            .map_or(2, |&(_, _, l)| l as usize)
+            .clamp(1, 4);
+        (0..len).rev().map(|k| (code >> (8 * k)) as u8).collect()
     }
 
     /// The text a code stands for, if known.

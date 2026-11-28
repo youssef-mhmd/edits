@@ -37,7 +37,7 @@ export class TextEdits {
     page: number;
     para: ParagraphView;
     area: HTMLTextAreaElement;
-    note: HTMLDivElement | null;
+    note: HTMLDivElement;
     style: ParaStylePatch;
   } | null = null;
 
@@ -146,7 +146,10 @@ export class TextEdits {
       area.style.height = "auto";
       area.style.height = `${area.scrollHeight}px`;
     };
-    area.addEventListener("input", grow);
+    area.addEventListener("input", () => {
+      grow();
+      this.fontNote();
+    });
     area.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Escape") {
@@ -161,17 +164,14 @@ export class TextEdits {
     area.addEventListener("blur", (e) => {
       if (!inBar(e.relatedTarget)) this.finish();
     });
-    let note: HTMLDivElement | null = null;
-    if (p.substitute) {
-      note = document.createElement("div");
-      note.className = "tnote";
-      note.textContent = t("etext.substitute", { font: p.pdf_font, family: p.substitute });
-      note.style.left = pct(p.rect[0]);
-      note.style.bottom = `calc(${pct(1 - p.rect[1])} + ${pad + 4}px)`;
-      layer.append(note);
-    }
-    layer.append(area);
+    // Which font the text will be set in, when it is not the file's own.
+    const note = document.createElement("div");
+    note.className = "tnote";
+    note.style.left = pct(p.rect[0]);
+    note.style.bottom = `calc(${pct(1 - p.rect[1])} + ${pad + 4}px)`;
+    layer.append(note, area);
     this.editing = { page, para: p, area, note, style: {} };
+    this.fontNote();
     grow();
     area.focus();
     this.host.editing(p);
@@ -215,13 +215,36 @@ export class TextEdits {
     const p = this.shown()!;
     const layer = ed.area.parentElement as HTMLDivElement | null;
     if (layer) this.look(ed.area, p, layer);
-    if (!p.substitute) {
-      ed.note?.remove();
-      ed.note = null;
-    }
     ed.area.dispatchEvent(new Event("input"));
     ed.area.focus();
     this.host.editing(p);
+  }
+
+  /**
+   * Says which font the text will be set in, as the engine chooses it: the
+   * file's own font when it has every character (and the face was not
+   * changed), else the installed family, else the nearest one.
+   */
+  private fontNote() {
+    const ed = this.editing;
+    if (!ed) return;
+    const p = this.shown()!;
+    const s = ed.style;
+    const sameFace =
+      (s.family ?? p.family) === ed.para.family &&
+      (s.bold ?? ed.para.bold) === ed.para.bold &&
+      (s.italic ?? ed.para.italic) === ed.para.italic;
+    const own = sameFace ? ed.para.own_chars : null;
+    const missing =
+      own === null ? [] : [...new Set([...ed.area.value].filter((c) => !/\s/.test(c) && !own.includes(c)))];
+    let text = "";
+    if ((own === null || missing.length) && p.substitute) {
+      text = missing.length
+        ? t("etext.missing", { font: p.pdf_font, chars: missing.slice(0, 6).join(" "), family: p.substitute })
+        : t("etext.substitute", { font: p.pdf_font, family: p.substitute });
+    }
+    ed.note.textContent = text;
+    ed.note.hidden = text === "";
   }
 
   /** Focus left the Format tab's controls for somewhere other than the editor. */
@@ -237,7 +260,7 @@ export class TextEdits {
     this.editing = null;
     this.host.editing(null);
     ed.area.remove();
-    ed.note?.remove();
+    ed.note.remove();
     const text = ed.area.value.replace(/\s+$/, "");
     const sameText = text === ed.para.text.replace(/\s+$/, "");
     const p = ed.para;

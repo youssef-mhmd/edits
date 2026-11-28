@@ -44,6 +44,10 @@ pub struct ParaStyle {
     pub italic: bool,
     /// The font the file used.
     pub pdf_font: String,
+    /// A glyph drawn in that font (content stream, operator, glyph): the
+    /// text is set in the file's own font when it can draw every character.
+    #[serde(default)]
+    pub own: Option<[u32; 3]>,
 }
 
 /// A line of a paragraph as the file has it.
@@ -150,6 +154,9 @@ pub struct Paragraph {
     /// The file's font (`style.pdf_font`) is not installed: the family the
     /// text is set in instead.
     pub substitute: Option<String>,
+    /// The characters the file's own font can draw. Text made only of these
+    /// (and spaces) is set in it; other text in `style.family`.
+    pub own_chars: Option<String>,
     pub edited: bool,
 }
 
@@ -216,25 +223,48 @@ pub(super) fn family_for(pdf_name: &str) -> (String, bool) {
 }
 
 /// A paragraph's lines as one text: a word broken with a hyphen at a
-/// line's end ("no-" then "tations") is one word again.
-fn join_lines<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+/// line's end ("no-" then "tations") is one word again. A line marked as
+/// ending in a forced break is followed by a line break.
+fn join_lines<'a>(lines: impl Iterator<Item = (&'a str, bool)>) -> String {
     let mut text = String::new();
-    for line in lines {
+    let mut forced = false;
+    for (line, ends) in lines {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
-        let broken = text.ends_with('-')
+        let broken = !forced
+            && text.ends_with('-')
             && text.chars().rev().nth(1).is_some_and(char::is_alphabetic)
             && line.chars().next().is_some_and(char::is_lowercase);
         if broken {
             text.pop();
         } else if !text.is_empty() {
-            text.push(' ');
+            text.push(if forced { '\n' } else { ' ' });
         }
         text.push_str(line);
+        forced = ends;
     }
     text
+}
+
+/// Which lines end in a forced break: a line that stops short of the
+/// paragraph's right edge by more than the next line's first word needs
+/// could have held that word, so it was broken on purpose.
+fn forced_breaks(lines: &[&crate::content::layout::Line], align: Align, right: f32) -> Vec<bool> {
+    let mut out = vec![false; lines.len()];
+    if !matches!(align, Align::Left | Align::Justify) {
+        return out;
+    }
+    for k in 0..lines.len().saturating_sub(1) {
+        let next = lines[k + 1];
+        let chars = next.text.chars().filter(|c| !c.is_whitespace()).count().max(1);
+        let per_char = (next.end - next.start) / next.text.chars().count().max(1) as f32;
+        let word = next.text.split_whitespace().next().map_or(0, |w| w.chars().count());
+        let need = per_char * (word as f32 + 1.0);
+        out[k] = chars > 0 && right - lines[k].end > need.max(lines[k].size);
+    }
+    out
 }
 
 /// The page's paragraphs with their style, lines and whether they can be edited.
@@ -262,15 +292,22 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
         }
         .map(String::from);
         // The font most of the paragraph is in, and its colour.
-        let mut counts: HashMap<(String, bool, bool), (usize, [f32; 3])> = HashMap::new();
+        type Count = (usize, [f32; 3], Option<[u32; 3]>);
+        let mut counts: HashMap<(String, bool, bool), Count> = HashMap::new();
         for g in &refs {
             if let Some(Element::Text(run)) = c.elements.get(g.el) {
-                let e = counts.entry((run.font.name.clone(), run.font.bold, run.font.italic)).or_insert((0, run.fill));
+                let e = counts.entry((run.font.name.clone(), run.font.bold, run.font.italic)).or_insert((
+                    0,
+                    run.fill,
+                    key(c, g),
+                ));
                 e.0 += 1;
             }
         }
-        let ((pdf_font, bold, italic), (_, color)) =
-            counts.into_iter().max_by_key(|(_, (n, _))| *n).unwrap_or(((String::new(), false, false), (0, [0.0; 3])));
+        let ((pdf_font, bold, italic), (_, color, own)) = counts
+            .into_iter()
+            .max_by_key(|(_, (n, _, _))| *n)
+            .unwrap_or(((String::new(), false, false), (0, [0.0; 3], None)));
         let (family, same) = family_for(&pdf_font);
         let substitute = (!same).then(|| family.clone());
         // Where lines start and end.
@@ -299,9 +336,11 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             bold,
             italic,
             pdf_font,
+            own,
         };
-        let text = join_lines(lines.iter().map(|l| l.text.as_str()));
-        let para = Paragraph { id, text, bbox: p.bbox, style, refused, substitute, edited: false };
+        let forced = forced_breaks(&lines, p.align, right);
+        let text = join_lines(lines.iter().map(|l| l.text.as_str()).zip(forced));
+        let para = Paragraph { id, text, bbox: p.bbox, style, refused, substitute, own_chars: None, edited: false };
         let orig = lines
             .iter()
             .map(|l| OrigLine {
@@ -313,6 +352,375 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
         out.push((para, orig));
     }
     out
+}
+
+/// The file's own font for edited text: its resource name on the page,
+/// the characters it can draw with their codes, and the font.
+struct OwnFont {
+    key: Vec<u8>,
+    font: Arc<crate::content::Font>,
+    chars: HashMap<char, u32>,
+    h_scale: f32,
+    /// Kerning between two codes, as a share of the size, learned from how
+    /// the page itself places them (TeX and Word kern; /Widths do not say).
+    kerns: Kerns,
+    /// Ligatures the page uses ("fi", "ffl"), longest first.
+    ligatures: Ligatures,
+}
+
+/// The page's fonts by the glyphs that were drawn in them, read once each.
+struct OwnFonts<'a> {
+    c: &'a PageContent,
+    read: HashMap<Ref, Option<Arc<OwnFont>>>,
+}
+
+impl<'a> OwnFonts<'a> {
+    fn new(c: &'a PageContent) -> Self {
+        OwnFonts { c, read: HashMap::new() }
+    }
+
+    /// The font of glyph `k`, when its program can be used.
+    fn get<S: crate::pdf::Source>(&mut self, f: &crate::pdf::PdfFile<S>, k: [u32; 3]) -> Option<Arc<OwnFont>> {
+        let run = self.c.runs().find(|r| {
+            matches!(r.src.stream, StreamId::Page(s) if s as u32 == k[0]) && r.src.ops.start as u32 == k[1]
+        })?;
+        if run.font_key.is_empty() {
+            return None;
+        }
+        let r = run.font.dict?;
+        let c = self.c;
+        self.read
+            .entry(r)
+            .or_insert_with(|| {
+                let chars = crate::content::program::drawable(f, &run.font)?;
+                let (kerns, ligatures) = learn_spacing(c, r);
+                Some(Arc::new(OwnFont {
+                    key: run.font_key.clone(),
+                    font: run.font.clone(),
+                    chars,
+                    h_scale: run.state.h_scale as f32,
+                    kerns,
+                    ligatures,
+                }))
+            })
+            .clone()
+    }
+}
+
+/// Kerning between pairs of codes, as a share of the size.
+type Kerns = HashMap<(u32, u32), f32>;
+/// Ligatures by the characters they stand for, longest first.
+type Ligatures = Vec<(Vec<char>, u32)>;
+
+/// Kerning pairs and ligatures of font `r` as the page uses them. A pair's
+/// kern is the most common gap between the two glyphs beyond the first's
+/// advance, within one text operator, as a share of the size.
+fn learn_spacing(c: &PageContent, r: Ref) -> (Kerns, Ligatures) {
+    let mut seen: HashMap<(u32, u32), HashMap<i32, usize>> = HashMap::new();
+    let mut ligatures: HashMap<Vec<char>, u32> = HashMap::new();
+    for run in c.runs().filter(|run| run.font.dict == Some(r) && run.size > 0.0) {
+        for g in &run.glyphs {
+            let chars: Vec<char> = g.text.chars().collect();
+            if (2..=3).contains(&chars.len()) && chars.iter().all(|c| c.is_alphabetic()) {
+                ligatures.entry(chars).or_insert(g.code);
+            }
+        }
+        for pair in run.glyphs.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if a.text.trim().is_empty() || b.text.trim().is_empty() || (a.y - b.y).abs() > 0.01 {
+                continue;
+            }
+            let kern = (b.x - a.x - a.adv) / run.size;
+            if kern.abs() < 0.5 {
+                *seen.entry((a.code, b.code)).or_default().entry((kern * 10_000.0).round() as i32).or_default() += 1;
+            }
+        }
+    }
+    let kerns = seen
+        .into_iter()
+        .filter_map(|(pair, values)| {
+            let (k, _) = values.into_iter().max_by_key(|&(k, n)| (n, -k.abs()))?;
+            (k != 0).then_some((pair, k as f32 / 10_000.0))
+        })
+        .collect();
+    let mut ligatures: Ligatures = ligatures.into_iter().collect();
+    ligatures.sort_by_key(|(t, _)| std::cmp::Reverse(t.len()));
+    (kerns, ligatures)
+}
+
+impl OwnFont {
+    /// `text` can be set in this font: every character but spaces is in it.
+    fn sets(&self, text: &str) -> bool {
+        text.chars().all(|c| c.is_whitespace() || self.chars.contains_key(&c))
+    }
+
+    fn advance(&self, code: u32, size: f32) -> f32 {
+        self.font.width(code) as f32 * size * self.h_scale
+    }
+
+    fn space(&self, size: f32) -> f32 {
+        match self.chars.get(&' ') {
+            Some(&c) if self.font.width(c) > 0.0 => self.advance(c, size),
+            _ => 0.25 * size * self.h_scale,
+        }
+    }
+}
+
+/// A line set in the file's own font: its words with where they start.
+struct OwnLine {
+    text: String,
+    words: Vec<(f32, Vec<(u32, f32)>)>,
+}
+
+/// Breaks `text` into lines within the paragraph's width and lines them up
+/// as it is aligned. Words are placed one by one, so nothing depends on the
+/// font's space or on kerning.
+fn own_layout(text: &str, style: &ParaStyle, own: &OwnFont, orig: &[OrigLine]) -> Vec<OwnLine> {
+    let space = own.space(style.size);
+    let justify = style.align == "justify";
+    // The file's own lines must fit again: measured with the font's widths
+    // (which producers round), one can come out a little wider than the
+    // room it took.
+    let mut wider = style.clone();
+    if !justify {
+        for (k, line) in orig.iter().enumerate() {
+            if !own.sets(&line.text) {
+                continue;
+            }
+            let words: Vec<OwnWord> = line.text.split_whitespace().map(|w| OwnWord::new(w, own, style.size)).collect();
+            let natural = words.iter().map(|w| w.width).sum::<f32>() + space * words.len().saturating_sub(1) as f32;
+            let indent = if k == 0 { style.indent } else { 0.0 };
+            wider.width = wider.width.max(natural + indent);
+        }
+        // Grown on the side the text is not lined up on.
+        let extra = wider.width - style.width;
+        match style.align.as_str() {
+            "right" => wider.x -= extra,
+            "center" => wider.x -= extra / 2.0,
+            _ => {}
+        }
+    }
+    let style = &wider;
+    // Justified lines may squeeze their spaces as far as the file's own
+    // lines did (Word and TeX both do), so unchanged lines break where they did.
+    let tightest = if justify { tightest_space(orig, style, own, space) } else { space };
+    let mut lines = own_break(text, style, own, orig, tightest);
+    // A line more than the file had would run into what follows: squeeze
+    // harder if that saves it.
+    if justify && !orig.is_empty() && lines.len() > orig.len() {
+        let tight = own_break(text, style, own, orig, space * SQUEEZE);
+        if tight.len() < lines.len() {
+            lines = tight;
+        }
+    }
+    let width = style.width.max(1.0);
+    let mut out = Vec::new();
+    for (line, first, last) in lines {
+        let indent = if first && style.align != "center" { style.indent } else { 0.0 };
+        let room = width - indent;
+        let gaps = line.len().saturating_sub(1) as f32;
+        let natural: f32 = line.iter().map(|w| w.width).sum::<f32>() + space * gaps;
+        let (start, gap) = match style.align.as_str() {
+            "right" => (style.x + width - natural, space),
+            "center" => (style.x + (width - natural) / 2.0, space),
+            "justify" if gaps > 0.0 && (!last || natural > room) => (style.x + indent, space + (room - natural) / gaps),
+            _ => (style.x + indent, space),
+        };
+        let mut x = start;
+        let mut placed = Vec::new();
+        for w in &line {
+            placed.push((x, w.codes.clone()));
+            x += w.width + gap;
+        }
+        let text = line.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        out.push(OwnLine { text, words: placed });
+    }
+    out
+}
+
+/// A word set in the file's own font.
+#[derive(Clone)]
+struct OwnWord {
+    text: String,
+    /// Codes, each with the kern after it (a share of the size).
+    codes: Vec<(u32, f32)>,
+    width: f32,
+}
+
+impl OwnWord {
+    /// A word in codes: the page's ligatures where they fit, then the
+    /// characters one by one, kerned as the page kerns them.
+    fn new(text: &str, own: &OwnFont, size: f32) -> OwnWord {
+        let chars: Vec<char> = text.chars().collect();
+        let mut codes: Vec<(u32, f32)> = Vec::with_capacity(chars.len());
+        let mut i = 0;
+        while i < chars.len() {
+            if let Some((lig, code)) = own.ligatures.iter().find(|(l, _)| chars[i..].starts_with(l)) {
+                codes.push((*code, 0.0));
+                i += lig.len();
+                continue;
+            }
+            if let Some(&code) = own.chars.get(&chars[i]) {
+                codes.push((code, 0.0));
+            }
+            i += 1;
+        }
+        for k in 1..codes.len() {
+            codes[k - 1].1 = own.kerns.get(&(codes[k - 1].0, codes[k].0)).copied().unwrap_or(0.0);
+        }
+        let width = codes.iter().map(|&(c, kern)| own.advance(c, size) + kern * size).sum();
+        OwnWord { text: text.to_string(), codes, width }
+    }
+}
+
+/// A line's words, whether it starts a paragraph and whether it ends one.
+type BrokenLine = (Vec<OwnWord>, bool, bool);
+
+/// Greedy line breaking with spaces of at least `tightest`; the first line
+/// is shorter by the indent. A word the file broke with a hyphen at a
+/// line's end may be broken at the same place again.
+fn own_break(text: &str, style: &ParaStyle, own: &OwnFont, orig: &[OrigLine], tightest: f32) -> Vec<BrokenLine> {
+    let size = style.size;
+    let width = style.width.max(1.0);
+    let breaks = hyphen_points(orig);
+    let hyphen = own.chars.contains_key(&'-');
+    let mut out: Vec<BrokenLine> = Vec::new();
+    for para in text.split('\n') {
+        let mut queue: std::collections::VecDeque<OwnWord> =
+            para.split_whitespace().map(|w| OwnWord::new(w, own, size)).collect();
+        let mut cur: Vec<OwnWord> = Vec::new();
+        let mut used = 0.0;
+        let mut first = true;
+        while let Some(w) = queue.pop_front() {
+            let room = width - if first { style.indent } else { 0.0 };
+            let need = if cur.is_empty() { w.width } else { used + tightest + w.width };
+            if cur.is_empty() || need <= room + 0.01 {
+                used = need;
+                cur.push(w);
+                continue;
+            }
+            // Broken where the file broke it, if the first part fits.
+            if hyphen && let Some(&at) = breaks.get(&w.text) {
+                let head: String = w.text.chars().take(at).chain(['-']).collect();
+                let tail: String = w.text.chars().skip(at).collect();
+                let head = OwnWord::new(&head, own, size);
+                if used + tightest + head.width <= room + 0.01 {
+                    cur.push(head);
+                    queue.push_front(OwnWord::new(&tail, own, size));
+                    out.push((std::mem::take(&mut cur), first, false));
+                    first = false;
+                    used = 0.0;
+                    continue;
+                }
+            }
+            out.push((std::mem::take(&mut cur), first, false));
+            first = false;
+            used = w.width;
+            cur.push(w);
+        }
+        out.push((cur, first, true));
+    }
+    out
+}
+
+/// Words the file broke with a hyphen at a line's end, joined, with the
+/// length of their first part ("learning" → 5 for "learn-" "ing").
+fn hyphen_points(orig: &[OrigLine]) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    for pair in orig.windows(2) {
+        let (a, b) = (pair[0].text.trim_end(), pair[1].text.trim_start());
+        let broken = a.ends_with('-')
+            && a.chars().rev().nth(1).is_some_and(char::is_alphabetic)
+            && b.chars().next().is_some_and(char::is_lowercase);
+        if let (true, Some(head), Some(tail)) = (broken, a.split_whitespace().last(), b.split_whitespace().next()) {
+            let head = head.trim_end_matches('-');
+            out.insert(format!("{head}{tail}"), head.chars().count());
+        }
+    }
+    out
+}
+
+/// How far a justified line's spaces may shrink to keep the file's line
+/// breaks, at most, as a share of a space.
+const SHRINK: f32 = 0.75;
+
+/// How far they may shrink to keep the paragraph from gaining a line.
+const SQUEEZE: f32 = 0.6;
+
+/// The narrowest space between words in the paragraph's own justified
+/// lines (all but the last), measured in this font; a normal space when
+/// none was narrower.
+fn tightest_space(orig: &[OrigLine], style: &ParaStyle, own: &OwnFont, space: f32) -> f32 {
+    let mut tightest = space;
+    for (k, line) in orig.iter().enumerate().take(orig.len().saturating_sub(1)) {
+        let words: Vec<&str> = line.text.split_whitespace().collect();
+        if words.len() < 2 || !own.sets(&line.text) {
+            continue;
+        }
+        let ink: f32 = words
+            .iter()
+            .flat_map(|w| w.chars())
+            .filter_map(|c| own.chars.get(&c))
+            .map(|&c| own.advance(c, style.size))
+            .sum();
+        let room = style.width - if k == 0 { style.indent } else { 0.0 };
+        let gap = (room - ink) / (words.len() - 1) as f32;
+        tightest = tightest.min(gap - 0.01);
+    }
+    tightest.max(space * SHRINK)
+}
+
+/// A PDF name, with the characters names cannot hold written as #xx.
+fn pdf_name(n: &[u8]) -> String {
+    let mut s = String::from("/");
+    for &b in n {
+        if b.is_ascii_graphic() && !b"()<>[]{}/%#".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("#{b:02X}"));
+        }
+    }
+    s
+}
+
+/// Content operators for lines set in the file's own font, each with its baseline.
+fn own_ops(lines: &[(&OwnLine, f32)], own: &OwnFont, style: &ParaStyle) -> String {
+    use std::fmt::Write;
+    let [r, g, b] = style.color;
+    let mut ops = format!("BT\n{} {} Tf\n{r} {g} {b} rg\n", pdf_name(&own.key), style.size);
+    if (own.h_scale - 1.0).abs() > 1e-3 {
+        let _ = writeln!(ops, "{} Tz", own.h_scale * 100.0);
+    }
+    let space = own.chars.get(&' ').map(|&c| own.font.code_bytes(c));
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    for (line, baseline) in lines {
+        for (k, (x, codes)) in line.words.iter().enumerate() {
+            // Runs of codes between kerns; a kern is a TJ number, in
+            // thousandths of the size, the other way round.
+            let mut parts = String::new();
+            let mut bytes: Vec<u8> = Vec::new();
+            for &(code, kern) in codes {
+                bytes.extend(own.font.code_bytes(code));
+                if kern.abs() > 1e-5 {
+                    let _ = write!(parts, "<{}> {} ", hex(&bytes), -kern * 1000.0 / own.h_scale);
+                    bytes.clear();
+                }
+            }
+            // A space after the word (the next word is placed by itself), so
+            // other readers find the words when they read the text.
+            if k + 1 < line.words.len()
+                && let Some(sp) = &space
+            {
+                bytes.extend(sp);
+            }
+            if !bytes.is_empty() {
+                let _ = write!(parts, "<{}>", hex(&bytes));
+            }
+            let _ = writeln!(ops, "1 0 0 1 {x:.3} {baseline:.3} Tm [{}] TJ", parts.trim_end());
+        }
+    }
+    ops.push_str("ET\n");
+    ops
 }
 
 impl ParaStyle {
@@ -356,9 +764,15 @@ impl Session {
         let c = page_content(&self.base, n)?;
         let lay = layout(&c);
         let edits = list.and_then(|k| self.text_lists.get(k as usize)).cloned().unwrap_or_default();
+        let mut fonts = OwnFonts::new(&c);
         Ok(read_paragraphs(&c, &lay)
             .into_iter()
             .map(|(mut p, _)| {
+                p.own_chars = p.style.own.and_then(|k| fonts.get(&self.base, k)).map(|o| {
+                    let mut v: Vec<char> = o.chars.keys().copied().collect();
+                    v.sort_unstable();
+                    v.into_iter().collect()
+                });
                 if let Some(e) = edits.iter().find(|e| e.id == p.id) {
                     if p.style.family != e.style.family {
                         p.substitute = None;
@@ -431,7 +845,7 @@ impl Session {
     /// Writes the text edits of the pages in `pages` (where each page
     /// dictionary is in `out.objects`, its base page, and its edits).
     pub(super) fn draw_text_edits(&self, pages: &[(usize, u32, u32)], out: &mut Out) -> Result<(), EditError> {
-        let mut texts: Vec<(usize, Vec<Block>)> = Vec::new();
+        let mut texts: Vec<(usize, Vec<Block>, String)> = Vec::new();
         for &(at, n, k) in pages {
             let Some(edits) = self.text_lists.get(k as usize).filter(|e| !e.is_empty()) else { continue };
             let c = page_content(&self.base, n)?;
@@ -450,43 +864,69 @@ impl Session {
             // stay as they are and are not drawn again.
             let mut blocks = Vec::new();
             let mut remove = Vec::new();
+            let mut own_text = String::new();
+            let mut own_fonts = OwnFonts::new(&c);
             for e in edits.iter() {
                 let restyled = e.restyled();
-                let style = e.style.text_style();
+                // The file's own font, unless another face was chosen or the
+                // text has characters it cannot draw.
+                let same_face = e
+                    .orig_style
+                    .as_ref()
+                    .is_none_or(|o| o.family == e.style.family && o.bold == e.style.bold && o.italic == e.style.italic);
+                let own = e
+                    .style
+                    .own
+                    .filter(|_| same_face)
+                    .and_then(|k| own_fonts.get(&self.base, k))
+                    .filter(|o| o.sets(&e.text));
                 let width = e.style.width.max(1.0);
-                let lay = edits_text::layout_with(&e.text, &style, width);
-                for (k, line) in lay.lines.iter().enumerate() {
-                    let text: String = line.glyphs.iter().map(|g| g.text.as_str()).collect();
-                    let same = !restyled && e.lines.get(k).is_some_and(|o| squash(&o.text) == squash(&text));
-                    if same {
-                        continue;
+                let (own_lines, lay) = match &own {
+                    Some(o) => (own_layout(&e.text, &e.style, o, &e.lines), None),
+                    None => (Vec::new(), Some(edits_text::layout_with(&e.text, &e.style.text_style(), width))),
+                };
+                let texts: Vec<String> = match &lay {
+                    Some(lay) => lay.lines.iter().map(|l| l.glyphs.iter().map(|g| g.text.as_str()).collect()).collect(),
+                    None => own_lines.iter().map(|l| l.text.clone()).collect(),
+                };
+                let kept = |k: usize| {
+                    !restyled && e.lines.get(k).zip(texts.get(k)).is_some_and(|(o, t)| squash(&o.text) == squash(t))
+                };
+                // Each changed line on the original line's baseline; with a
+                // new size, every line from the first.
+                let resized = e.orig_style.as_ref().is_some_and(|o| (o.size - e.style.size).abs() > 1e-3);
+                let baseline = |k: usize| match e.lines.get(k) {
+                    _ if resized => e.style.baseline - k as f32 * e.style.spacing,
+                    Some(o) => o.baseline,
+                    None => {
+                        let last = e.lines.last().map_or(e.style.baseline, |o| o.baseline);
+                        last - (k + 1 - e.lines.len()) as f32 * e.style.spacing
                     }
-                    // One line as its own block, on the original line's
-                    // baseline; restyled, every line from the first.
-                    let baseline = match e.lines.get(k) {
-                        _ if restyled => e.style.baseline - k as f32 * e.style.spacing,
-                        Some(o) => o.baseline,
-                        None => {
-                            let last = e.lines.last().map_or(e.style.baseline, |o| o.baseline);
-                            last - (k + 1 - e.lines.len()) as f32 * e.style.spacing
+                };
+                let changed: Vec<usize> = (0..texts.len()).filter(|&k| !kept(k)).collect();
+                match (&own, &lay) {
+                    (Some(o), _) => {
+                        let set: Vec<(&OwnLine, f32)> = changed.iter().map(|&k| (&own_lines[k], baseline(k))).collect();
+                        if !set.is_empty() {
+                            own_text.push_str(&own_ops(&set, o, &e.style));
                         }
-                    };
-                    let one = edits_text::Layout { lines: vec![line.clone()], ..lay.clone() };
-                    let top = baseline + one.first_baseline();
-                    blocks.push((one, e.style.x, top, width, e.style.color));
+                    }
+                    (None, Some(lay)) => {
+                        for &k in &changed {
+                            let one = edits_text::Layout { lines: vec![lay.lines[k].clone()], ..lay.clone() };
+                            let top = baseline(k) + one.first_baseline();
+                            blocks.push((one, e.style.x, top, width, e.style.color));
+                        }
+                    }
+                    _ => {}
                 }
                 for (k, o) in e.lines.iter().enumerate() {
-                    let kept = !restyled
-                        && lay.lines.get(k).is_some_and(|line| {
-                            let text: String = line.glyphs.iter().map(|g| g.text.as_str()).collect();
-                            squash(&o.text) == squash(&text)
-                        });
-                    if !kept {
+                    if !kept(k) {
                         remove.extend(o.glyphs.iter().filter_map(|k| by_key.get(k).copied()));
                     }
                 }
             }
-            if remove.is_empty() && blocks.is_empty() {
+            if remove.is_empty() && blocks.is_empty() && own_text.is_empty() {
                 continue;
             }
             let unique: BTreeSet<(usize, usize)> = remove.iter().map(|g| (g.el, g.g)).collect();
@@ -513,13 +953,13 @@ impl Session {
                 }
             }
             dict.set(b"Contents", Obj::Array(contents));
-            texts.push((at, blocks));
+            texts.push((at, blocks, own_text));
         }
         if texts.is_empty() {
             return Ok(());
         }
         let parts: Vec<Vec<BlockRef>> =
-            texts.iter().map(|(_, b)| b.iter().map(|(l, x, t, w, c)| (l, *x, *t, *w, *c)).collect()).collect();
+            texts.iter().map(|(_, b, _)| b.iter().map(|(l, x, t, w, c)| (l, *x, *t, *w, *c)).collect()).collect();
         let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
         let (ops, fonts) = edits_text::pdf_text_fonts(&refs, FONT_RES);
         let fonts: Vec<(String, Ref)> =
@@ -527,8 +967,8 @@ impl Session {
         let mut open = Dict::default();
         open.set(b"EditsOpen", Obj::Bool(true));
         let open = out.add(Obj::Stream(open, b"q\n".to_vec()));
-        for ((at, _), ops) in texts.iter().zip(ops) {
-            let content = format!("Q\nq\n{ops}Q\n");
+        for ((at, _, own), ops) in texts.iter().zip(ops) {
+            let content = format!("Q\nq\n{ops}{own}Q\n");
             let mut sd = Dict::default();
             sd.set(b"EditsText", Obj::Bool(true));
             sd.set(b"Filter", Obj::name("FlateDecode"));
@@ -603,6 +1043,45 @@ mod tests {
         assert!(s.paragraphs(0).unwrap().iter().all(|q| !q.edited));
     }
 
+    /// The fonts the page's text is drawn in, by resource name.
+    fn fonts_of(path: &std::path::Path) -> Vec<(String, String)> {
+        let f = PdfFile::open(FileSource::open(path).unwrap()).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        c.runs()
+            .map(|r| {
+                (String::from_utf8_lossy(&r.font_key).into_owned(), r.glyphs.iter().map(|g| g.text.as_str()).collect())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_files_own_font_when_it_has_the_characters() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET";
+        let path = temp("text-own.pdf", &pdf_with(src, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let own = p.own_chars.clone().unwrap();
+        assert!(own.contains('q') && own.contains('\u{e9}'), "WinAnsi text: {own}");
+        s.set_paragraph_text(0, &p.id, "The quick red fox jumps over the lazy caf\u{e9} dog.").unwrap();
+        let out = path.with_file_name("text-own-saved.pdf");
+        s.save(&out).unwrap();
+        let runs = fonts_of(&out);
+        assert!(runs.iter().all(|(k, _)| k == "F1"), "set in the file's font: {runs:?}");
+        let text: String = runs.iter().map(|r| r.1.as_str()).collect();
+        assert!(text.contains("red") && text.contains("caf\u{e9}"), "{text}");
+        let after = glyphs_of(&out);
+        let first = after.iter().find(|g| g.0 == "T").unwrap();
+        assert!((first.1 - 72.0).abs() < 0.01 && (first.2 - 700.0).abs() < 0.01, "{first:?}");
+
+        // A character Helvetica's encoding does not have: the installed font.
+        let mut s = crate::Session::open(&path).unwrap();
+        s.set_paragraph_text(0, &p.id, "The quick fox \u{2192} the lazy dog.").unwrap();
+        let out = path.with_file_name("text-own-arrow.pdf");
+        s.save(&out).unwrap();
+        let runs = fonts_of(&out);
+        assert!(runs.iter().any(|(k, _)| k.starts_with(FONT_RES)), "{runs:?}");
+    }
+
     #[test]
     fn a_paragraph_gets_a_new_look() {
         let src = b"BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET             BT /F1 14 Tf 72 640 Td (Heading below) Tj ET";
@@ -646,18 +1125,12 @@ mod tests {
 
     #[test]
     fn hyphenated_breaks_join() {
-        assert_eq!(join_lines(["simplifying no-", "tations. The"].into_iter()), "simplifying notations. The");
-        assert_eq!(
-            join_lines(["the end-", "To-do list"].into_iter()),
-            "the end- To-do list",
-            "a capital follows: kept"
-        );
-        assert_eq!(
-            join_lines(["costs fell -", "slightly"].into_iter()),
-            "costs fell - slightly",
-            "a dash, not a break"
-        );
-        assert_eq!(join_lines(["one", "", "two"].into_iter()), "one two");
+        let join = |l: &[&str]| join_lines(l.iter().map(|t| (*t, false)));
+        assert_eq!(join(&["simplifying no-", "tations. The"]), "simplifying notations. The");
+        assert_eq!(join(&["the end-", "To-do list"]), "the end- To-do list", "a capital follows: kept");
+        assert_eq!(join(&["costs fell -", "slightly"]), "costs fell - slightly", "a dash, not a break");
+        assert_eq!(join(&["one", "", "two"]), "one two");
+        assert_eq!(join_lines([("the invoice.", true), ("The new", false)].into_iter()), "the invoice.\nThe new");
     }
 
     #[test]

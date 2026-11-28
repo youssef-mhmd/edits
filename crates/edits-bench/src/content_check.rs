@@ -554,7 +554,8 @@ fn compare(a: &[u8], b: &[u8], w: u32, h: u32, boxes: &[[i64; 4]]) -> (usize, us
 }
 
 /// `edits-bench text-edit FILE PAGE N TEXT OUT.pdf`: gives paragraph N of
-/// page PAGE new text (TEXT "=" keeps its text, to compare the redraw),
+/// page PAGE new text (TEXT "=" keeps its text, to compare the redraw;
+/// "s/OLD/NEW/" replaces the first OLD),
 /// saves OUT, and writes OUT-before.png, OUT-after.png and OUT-diff.png.
 /// STYLE, as JSON (`{"size": 12, "bold": true}`), gives it a new look too.
 /// Lists the page's paragraphs when N is missing.
@@ -572,7 +573,7 @@ pub fn text_edit(
         for (k, p) in paras.iter().enumerate() {
             let t: String = p.text.chars().take(70).collect();
             println!(
-                "{k:3} {} {:?} {:.1}pt {} {}{}",
+                "{k:3} {} {:?} {:.1}pt {} {}{}{}",
                 p.style.align,
                 p.style.family,
                 p.style.size,
@@ -581,13 +582,28 @@ pub fn text_edit(
                 p.substitute
                     .as_deref()
                     .map(|r| format!(" [{} not installed: {r}]", p.style.pdf_font))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                match &p.own_chars {
+                    Some(c) => format!(" [own font: {} chars]", c.chars().count()),
+                    None => " [own font: none]".into(),
+                }
             );
         }
         return Ok(true);
     };
     let p = paras.get(n).ok_or("no such paragraph")?.clone();
-    let new = if text == "=" { p.text.clone() } else { text.to_string() };
+    let new = if text == "=" {
+        p.text.clone()
+    } else if let Some((from, to)) =
+        text.strip_prefix("s/").and_then(|r| r.strip_suffix('/')).and_then(|r| r.split_once('/'))
+    {
+        if !p.text.contains(from) {
+            return Err(format!("{from:?} is not in the paragraph").into());
+        }
+        p.text.replacen(from, to, 1)
+    } else {
+        text.to_string()
+    };
     let style: Option<edits_edit::StylePatch> =
         style.map(serde_json::from_str).transpose().map_err(|e| format!("STYLE: {e}"))?;
     s.set_paragraph(page, &p.id, Some(&new), style.as_ref()).map_err(|e| e.to_string())?;
@@ -612,6 +628,135 @@ pub fn text_edit(
     write_png(&name("after"), &b, w, h)?;
     write_png(&name("diff"), &diff, w, h)?;
     println!("paragraph {n}: {:?} -> {:?}", p.text, new);
+    let missing: String = match &p.own_chars {
+        Some(own) => new.chars().filter(|c| !c.is_whitespace() && !own.contains(*c)).collect(),
+        None => "(no usable font in the file)".into(),
+    };
+    if missing.is_empty() {
+        println!("set in the file's font {}", p.style.pdf_font);
+    } else {
+        println!("set in {} (not in the file's font: {missing:?})", p.style.family);
+    }
     println!("changed pixels: {inside} inside the paragraph, {outside} outside it");
     Ok(outside == 0)
+}
+
+/// `edits-bench own-check [DIR]`: edited text set in the file's own font.
+/// On sampled pages, every paragraph that font can set is recoloured, which
+/// sets all its lines again in it; then the new glyphs are compared with
+/// the old: each should be on an old glyph of the same character. Shows
+/// how many paragraphs can use the file's font, and how faithfully lines
+/// are set again. Any panic fails.
+pub fn own_check(dir: &Path) -> Res<bool> {
+    const MARK: [f32; 3] = [0.5, 0.0, 0.25];
+    let (mut paras, mut editable, mut own, mut glyphs, mut on, mut near) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut ok = true;
+    let tmp = std::env::temp_dir().join("edits-own-check.pdf");
+    for path in pdf_files(dir)? {
+        let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
+        if name.starts_with("fuzzed") {
+            continue;
+        }
+        let pw = password_for(&path).unwrap_or_default();
+        type Counts = (usize, usize, usize, usize, usize, usize);
+        let res = std::panic::catch_unwind(|| -> Result<Counts, String> {
+            let Ok(mut s) = edits_edit::Session::open_with_password(&path, &pw) else { return Ok((0, 0, 0, 0, 0, 0)) };
+            let n = s.page_count().unwrap_or(0);
+            let step = n.div_ceil(10).max(1);
+            let (mut p_all, mut p_edit, mut p_own) = (0, 0, 0);
+            let mut pages = Vec::new();
+            for page in (0..n).step_by(step as usize) {
+                let Ok(list) = s.paragraphs(page) else { continue };
+                p_all += list.len();
+                let mut any = false;
+                for p in list.iter().filter(|p| p.refused.is_none()) {
+                    p_edit += 1;
+                    let fits = p
+                        .own_chars
+                        .as_ref()
+                        .is_some_and(|o| p.text.chars().all(|c| c.is_whitespace() || o.contains(c)));
+                    if fits {
+                        p_own += 1;
+                        let patch = edits_edit::StylePatch { color: Some(MARK), ..Default::default() };
+                        s.set_paragraph(page, &p.id, None, Some(&patch)).map_err(|e| e.to_string())?;
+                        any = true;
+                    }
+                }
+                if any {
+                    pages.push(page);
+                }
+            }
+            if pages.is_empty() {
+                return Ok((p_all, p_edit, p_own, 0, 0, 0));
+            }
+            s.save(&tmp).map_err(|e| e.to_string())?;
+            let open = |p: &Path| {
+                FileSource::open(p)
+                    .map_err(|e| e.to_string())
+                    .and_then(|f| PdfFile::open_with_password(f, pw.as_bytes()).map_err(|e| e.to_string()))
+            };
+            let (before, after) = (open(&path)?, open(&tmp)?);
+            let (mut g_all, mut g_on, mut g_near) = (0, 0, 0);
+            for page in pages {
+                let (Ok(a), Ok(b)) = (page_content(&before, page), page_content(&after, page)) else { continue };
+                let old: Vec<(&str, f32, f32)> =
+                    a.runs().flat_map(|r| r.glyphs.iter().map(|g| (g.text.as_str(), g.x, g.y))).collect();
+                for r in b.runs().filter(|r| r.fill == MARK) {
+                    for g in &r.glyphs {
+                        if g.text.trim().is_empty() {
+                            continue;
+                        }
+                        g_all += 1;
+                        let at = |d: f32| {
+                            old.iter().any(|o| o.0 == g.text && (o.1 - g.x).abs() < d && (o.2 - g.y).abs() < 0.6)
+                        };
+                        if at(2.0) {
+                            g_near += 1;
+                        }
+                        if at(0.6) {
+                            g_on += 1;
+                        } else if std::env::var_os("EDITS_SHOW_MISSES").is_some() {
+                            let near = old
+                                .iter()
+                                .filter(|o| o.0 == g.text && (o.2 - g.y).abs() < 2.0)
+                                .min_by(|a, b| (a.1 - g.x).abs().total_cmp(&(b.1 - g.x).abs()));
+                            println!("  miss {:?} at ({:.2}, {:.2}); nearest {near:?}", g.text, g.x, g.y);
+                        }
+                    }
+                }
+            }
+            Ok((p_all, p_edit, p_own, g_all, g_on, g_near))
+        });
+        match res {
+            Ok(Ok((a, e, o, g, n, m))) => {
+                if e > 0 {
+                    let pc = |n: usize| if g > 0 { format!("{:.1}%", 100.0 * n as f64 / g as f64) } else { "-".into() };
+                    println!(
+                        "ok    {name}: {a} paragraphs, {e} editable, {o} in the file's font; of {g} glyphs {} in place, {} within 2 pt",
+                        pc(n),
+                        pc(m)
+                    );
+                }
+                (paras, editable, own, glyphs, on, near) =
+                    (paras + a, editable + e, own + o, glyphs + g, on + n, near + m);
+            }
+            Ok(Err(e)) => {
+                println!("FAIL  {name}: {e}");
+                ok = false;
+            }
+            Err(_) => {
+                println!("PANIC {name}");
+                ok = false;
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    println!(
+        "\n{paras} paragraphs, {editable} editable, {own} ({:.1}%) in the file's font; of {glyphs} glyphs set again {:.2}% in place (0.6 pt), {:.2}% within 2 pt",
+        100.0 * own as f64 / editable.max(1) as f64,
+        100.0 * on as f64 / glyphs.max(1) as f64,
+        100.0 * near as f64 / glyphs.max(1) as f64
+    );
+    Ok(ok)
 }

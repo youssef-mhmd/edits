@@ -30,6 +30,9 @@ pub struct ParagraphView {
     /// The font the file uses, and when it is not installed, what is used instead.
     pub pdf_font: String,
     pub substitute: Option<String>,
+    /// The characters the file's own font can draw (text made only of these
+    /// is set in it); None when it cannot be used.
+    pub own_chars: Option<String>,
     pub edited: bool,
 }
 
@@ -64,6 +67,7 @@ pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Re
                 refused: p.refused,
                 pdf_font: p.style.pdf_font,
                 substitute: p.substitute,
+                own_chars: p.own_chars,
                 edited: p.edited,
             });
         }
