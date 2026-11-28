@@ -26,6 +26,7 @@ pub use decor::Decor;
 pub use fields::{FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families};
 pub use ocr::{OcrLayer, OcrWord};
+pub(crate) use pages::page_dict;
 pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

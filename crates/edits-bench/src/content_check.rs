@@ -1,0 +1,284 @@
+//! `edits-bench content-check [DIR]`: edits' content model (edits_edit::content)
+//! against PDFium on every corpus page. For each glyph the model places,
+//! PDFium must have the same character at the same place; and the model
+//! must place the characters PDFium has. Also times the model and lists
+//! what it read only roughly.
+//!
+//! A file fails when fewer than 97% of the model's glyphs sit on a PDFium
+//! character (fuzzed files excepted: they are for crashes). Files whose text
+//! differs are listed as TEXT: PDFium reads some ToUnicode maps its own way,
+//! and Arabic built from parts (letters and separate dots) is M8's.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::time::Instant;
+
+use edits_core::Engine;
+use edits_edit::content::page_content;
+use edits_edit::pdf::{FileSource, PdfFile};
+
+use unicode_normalization::UnicodeNormalization;
+
+use crate::Res;
+use crate::check::{password_for, pdf_files};
+
+/// Pages read per file; long files are sampled evenly.
+const MAX_PAGES: u32 = 60;
+/// Below this share of glyphs found in place, a file is listed as a problem.
+const GOOD: f64 = 0.97;
+
+#[derive(Default)]
+struct Tally {
+    pages: u32,
+    /// Our glyphs with visible text, and how many PDFium has in that place.
+    ours: usize,
+    ours_found: usize,
+    /// PDFium's characters, and how many our glyphs cover.
+    theirs: usize,
+    theirs_found: usize,
+    /// Our glyphs with no known text, and combining marks (not scored).
+    unknown: usize,
+    marks: usize,
+    /// Our glyphs on some PDFium character, whatever its text.
+    located: usize,
+    ms: f64,
+}
+
+pub fn run(dir: &Path) -> Res<bool> {
+    let engine = Engine::start()?;
+    let mut total = Tally::default();
+    let mut problems = Vec::new();
+    let mut warnings: BTreeMap<String, usize> = BTreeMap::new();
+    for path in pdf_files(dir)? {
+        let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
+        let pw = password_for(&path);
+        let ours = FileSource::open(&path).map_err(|e| e.to_string()).and_then(|s| {
+            PdfFile::open_with_password(s, pw.clone().unwrap_or_default().as_bytes()).map_err(|e| e.to_string())
+        });
+        let (Ok(f), Ok(info)) = (ours, engine.open(&path, pw)) else {
+            println!("SKIP       {name}: not readable by both");
+            continue;
+        };
+        let pages = info.page_count;
+        if f.pages().map(|p| p.len() as u32).ok() != Some(pages) {
+            println!("PAGES-DIFF {name}: damaged; edits does not edit it");
+            engine.close(info.doc);
+            continue;
+        }
+        let step = pages.div_ceil(MAX_PAGES).max(1);
+        let mut t = Tally::default();
+        for page in (0..pages).step_by(step as usize) {
+            let start = Instant::now();
+            let content = match page_content(&f, page) {
+                Ok(c) => c,
+                Err(e) => {
+                    println!("FAIL       {name} page {}: {e}", page + 1);
+                    continue;
+                }
+            };
+            t.ms += start.elapsed().as_secs_f64() * 1000.0;
+            t.pages += 1;
+            for w in &content.warnings {
+                // Font names vary; count kinds of warning.
+                let kind = w.split(':').next().unwrap_or(w).split(" in ").next().unwrap_or(w);
+                let kind = kind.split(" for ").next().unwrap_or(kind).to_string();
+                *warnings.entry(kind).or_default() += 1;
+            }
+            let Ok(text) = engine.page_text(info.doc, page, 0) else { continue };
+            // PDFium's characters with boxes, by character.
+            let mut theirs: HashMap<char, Vec<(usize, [f32; 4])>> = HashMap::new();
+            let mut n_theirs = 0;
+            for (i, c) in text.text.chars().enumerate() {
+                let b = &text.boxes[4 * i..4 * i + 4];
+                if c.is_whitespace() || b.iter().all(|v| *v == 0.0) || is_mark(fold(c)) {
+                    continue;
+                }
+                theirs.entry(fold(c)).or_default().push((n_theirs, [b[0], b[1], b[2], b[3]]));
+                n_theirs += 1;
+            }
+            // Our glyphs' centres, as page fractions.
+            let mut glyphs = Vec::new();
+            for run in content.runs() {
+                for g in &run.glyphs {
+                    // No text, or only a control character (some files map
+                    // the parts letters are built from to U+0000).
+                    let Some(c) = g.text.chars().next().filter(|c| !c.is_control()) else {
+                        t.unknown += 1;
+                        continue;
+                    };
+                    if c.is_whitespace() {
+                        continue;
+                    }
+                    if is_mark(fold(c)) {
+                        t.marks += 1;
+                        continue;
+                    }
+                    let cx = (g.bbox[0] + g.bbox[2]) / 2.0;
+                    let cy = (g.bbox[1] + g.bbox[3]) / 2.0;
+                    glyphs.push((fold(c), [cx, cy]));
+                }
+            }
+            let points: Vec<[f32; 2]> = glyphs.iter().map(|(_, p)| *p).collect();
+            let fr = engine.to_fractions(info.doc, page, points).unwrap_or_default();
+            let all: Vec<[f32; 4]> = theirs.values().flatten().map(|(_, b)| *b).collect();
+            let mut covered = vec![false; n_theirs];
+            let mut found = 0;
+            for ((c, _), p) in glyphs.iter().zip(&fr) {
+                if all.iter().any(|b| {
+                    let m = 0.6 * (b[2] - b[0]).abs().max((b[3] - b[1]).abs());
+                    p[0] >= b[0].min(b[2]) - m
+                        && p[0] <= b[0].max(b[2]) + m
+                        && p[1] >= b[1].min(b[3]) - m
+                        && p[1] <= b[1].max(b[3]) + m
+                }) {
+                    t.located += 1;
+                }
+                // The nearest box of the same character within a margin,
+                // one not claimed yet if there is one.
+                let hit = theirs.get(c).and_then(|list| {
+                    let near = |(k, b): &&(usize, [f32; 4])| {
+                        let (w, h) = ((b[2] - b[0]).abs(), (b[3] - b[1]).abs());
+                        let m = 0.6 * w.max(h);
+                        let inside = p[0] >= b[0].min(b[2]) - m
+                            && p[0] <= b[0].max(b[2]) + m
+                            && p[1] >= b[1].min(b[3]) - m
+                            && p[1] <= b[1].max(b[3]) + m;
+                        let d = (p[0] - (b[0] + b[2]) / 2.0).hypot(p[1] - (b[1] + b[3]) / 2.0);
+                        inside.then_some((covered[*k], d))
+                    };
+                    list.iter()
+                        .filter_map(|e| near(&e).map(|key| (key, e)))
+                        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+                        .map(|(_, e)| e)
+                });
+                if let Some((k, _)) = hit {
+                    found += 1;
+                    covered[*k] = true;
+                }
+            }
+            t.ours += glyphs.len();
+            t.ours_found += found;
+            t.theirs += n_theirs;
+            t.theirs_found += covered.iter().filter(|c| **c).count();
+        }
+        engine.close(info.doc);
+        let placed = ratio(t.ours_found, t.ours);
+        let covered = ratio(t.theirs_found, t.theirs);
+        // Positions are the model's job and must hold; text that differs from
+        // PDFium's (odd ToUnicode maps, Arabic built from parts) is shown.
+        let located = ratio(t.located, t.ours);
+        let fuzzed = name.starts_with("fuzzed");
+        let flag = if located < GOOD && !fuzzed {
+            "LOW "
+        } else if placed < GOOD || covered < GOOD {
+            "TEXT"
+        } else {
+            "ok  "
+        };
+        println!(
+            "{flag}       {name}: {} pages, {:.1} ms/page, placed {:.1}% of {} (on a character {:.1}%), covers {:.1}% of PDFium's {}{}",
+            t.pages,
+            t.ms / t.pages.max(1) as f64,
+            placed * 100.0,
+            t.ours,
+            ratio(t.located, t.ours) * 100.0,
+            covered * 100.0,
+            t.theirs,
+            if t.unknown > 0 { format!(", {} glyphs without text", t.unknown) } else { String::new() }
+        );
+        if flag == "LOW " && (t.ours > 0 || t.theirs > 0) {
+            problems.push(name);
+        }
+        total.pages += t.pages;
+        total.ours += t.ours;
+        total.ours_found += t.ours_found;
+        total.theirs += t.theirs;
+        total.theirs_found += t.theirs_found;
+        total.ms += t.ms;
+        total.unknown += t.unknown;
+        total.marks += t.marks;
+        total.located += t.located;
+    }
+    println!();
+    println!(
+        "{} pages, {:.1} ms/page: placed {:.2}% of {} glyphs; covers {:.2}% of PDFium's {} characters",
+        total.pages,
+        total.ms / total.pages.max(1) as f64,
+        ratio(total.ours_found, total.ours) * 100.0,
+        total.ours,
+        ratio(total.theirs_found, total.theirs) * 100.0,
+        total.theirs
+    );
+    println!(
+        "on a PDFium character: {:.2}%; {} glyphs without text, {} combining marks (not scored)",
+        ratio(total.located, total.ours) * 100.0,
+        total.unknown,
+        total.marks
+    );
+    for (w, n) in &warnings {
+        println!("  {n:5} pages: {w}");
+    }
+    if !problems.is_empty() {
+        println!("glyphs off PDFium's characters (below {:.0}%): {}", GOOD * 100.0, problems.join(", "));
+    }
+    Ok(problems.is_empty())
+}
+
+/// A character as compared: its compatibility form's first character, so
+/// Arabic presentation forms and ligatures match their letters.
+fn fold(c: char) -> char {
+    c.to_string().nfkc().next().unwrap_or(c)
+}
+
+/// Combining marks: placed by their font at an offset the model does not
+/// know without the glyph outlines, so they are not scored.
+fn is_mark(c: char) -> bool {
+    matches!(c as u32, 0x0300..=0x036F | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED | 0xFE20..=0xFE2F)
+}
+
+fn ratio(a: usize, b: usize) -> f64 {
+    if b == 0 { 1.0 } else { a as f64 / b as f64 }
+}
+
+/// `edits-bench content FILE [PAGE]`: the content model of one page, run by run.
+pub fn dump(path: &Path, page: u32) -> Res<bool> {
+    use edits_edit::content::Element;
+    let pw = password_for(path).unwrap_or_default();
+    let f = PdfFile::open_with_password(FileSource::open(path)?, pw.as_bytes()).map_err(|e| e.to_string())?;
+    let c = page_content(&f, page).map_err(|e| e.to_string())?;
+    for w in &c.warnings {
+        println!("warning: {w}");
+    }
+    for e in &c.elements {
+        match e {
+            Element::Text(r) => {
+                let g = &r.glyphs[0];
+                println!(
+                    "text {:?} {:.1}pt {} {:?}{}{} mode {} at ({:.1}, {:.1}) codes {:?}",
+                    r.text(),
+                    r.size,
+                    r.font.name,
+                    r.font.kind,
+                    if r.font.embedded { " embedded" } else { "" },
+                    if r.font.subset { " subset" } else { "" },
+                    r.mode,
+                    g.x,
+                    g.y,
+                    r.glyphs.iter().take(6).map(|g| g.code).collect::<Vec<_>>()
+                );
+            }
+            Element::Image(i) => {
+                println!("image {:?} {:?}", i.name.as_ref().map(|n| String::from_utf8_lossy(n).into_owned()), i.bbox)
+            }
+            Element::Form { bbox, name, .. } => println!("form {} {:?}", String::from_utf8_lossy(name), bbox),
+            Element::Path(p) => println!(
+                "path {:?}{}{}",
+                p.bbox,
+                if p.fill { " fill" } else { "" },
+                if p.stroke { " stroke" } else { "" }
+            ),
+            Element::Shading(_) => println!("shading"),
+        }
+    }
+    Ok(true)
+}

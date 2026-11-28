@@ -14,6 +14,8 @@
 //! edits-bench save FILE                        incremental save timing, on a copy (PRD 7)
 //! edits-bench text-check [DIR]                  page text against tests/text (reading order regressions)
 //! edits-bench check [DIR]                          open and render every corpus file, one process each
+//! edits-bench content FILE [PAGE]                one page's content model, run by run
+//! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
 //! edits-bench ocr-parity [TESTS] [IMAGES]       edits-ocr against arabic-ocr's stored output (tests/ocr)
@@ -23,6 +25,7 @@
 
 mod app;
 mod check;
+mod content_check;
 mod core_bench;
 mod corpus;
 mod ocr;
@@ -123,6 +126,14 @@ fn main() -> ExitCode {
         "check" => check::run_all(&dir_arg(&args)),
         "pdf-check" => check::pdf_all(&dir_arg(&args)),
         "pages-check" => check::pages_all(&dir_arg(&args)),
+        "content-check" => content_check::run(&dir_arg(&args)),
+        "content" => match args.first() {
+            Some(f) => content_check::dump(
+                Path::new(f),
+                args.get(1).and_then(|p| p.parse::<u32>().ok()).unwrap_or(1).saturating_sub(1),
+            ),
+            None => Err("content needs FILE [PAGE]".into()),
+        },
         "forms-check" => check::forms_all(&dir_arg(&args), args.get(1).map(Path::new)),
         "lopdf-check" => check::lopdf_all(&dir_arg(&args)),
         "ocr-parity" => ocr::parity(

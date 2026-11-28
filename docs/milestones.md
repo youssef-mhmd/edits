@@ -213,7 +213,7 @@ Notes:
 
 ## M7: Edit existing content (release 0.7)
 
-- [ ] Content model: parse page content into text runs, images and paths, with positions
+- [x] Content model: parse page content into text runs, images and paths, with positions *(`edits_edit::content`: operators with their operands and byte spans; fonts (simple, Type0 with CMaps, Type3), ToUnicode, encodings and glyph names, the standard fonts' widths; text runs glyph by glyph, images, form objects, paths and shadings, each with the operators that drew it)*
 - [ ] Group runs into lines and paragraphs
 - [ ] Edit Latin text in place: insert, delete, restyle; reflow inside the paragraph
 - [ ] Font handling: use the embedded or installed font, otherwise the nearest match with a notice
@@ -222,6 +222,10 @@ Notes:
 - [ ] Edits do not damage the rest of the page (visual comparison tests on the corpus)
 
 Done when: a typo can be fixed and a sentence rewritten in typical Word-exported and LaTeX PDFs, with the result visually clean.
+
+Notes:
+- `edits-bench content-check` compares the content model with PDFium on every corpus page (2026-11-28: 1,263 pages, 3.4 ms a page). 99.81% of the model's glyphs sit on a PDFium character, and 98.7% of those with text have PDFium's text there. Text differs where PDFium reads a ToUnicode map its own way, and in Arabic files that build letters from dotless shapes and separate dots (M8). Combining marks are not scored: without the glyph outlines their ink's place is not known. `edits-bench content FILE PAGE` prints one page's model.
+- The standard fonts' widths (for files that use Helvetica, Times or Courier without /Widths) are in `content/base14.rs`, made by `scripts/gen-base14.py` from Arial and Times New Roman.
 
 ## M8: Arabic text editing (release 0.8)
 
