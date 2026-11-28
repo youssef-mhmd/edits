@@ -530,6 +530,16 @@ fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Res<()> {
 /// Pixels that differ between two renders, inside and outside `boxes`
 /// (pixel rectangles), and a picture of the differences.
 fn compare(a: &[u8], b: &[u8], w: u32, h: u32, boxes: &[[i64; 4]]) -> (usize, usize, Vec<u8>) {
+    compare_at(a, b, w, h, boxes, 24)
+}
+
+/// Differences of smoothing at the edges of shapes and letters (a page
+/// written again can be smoothed a little differently, up to about 56 of
+/// 255); a letter or line appearing or going changes pixels by far more.
+const SMOOTHING: i32 = 64;
+
+/// As `compare`, counting pixels that differ by more than `least`.
+fn compare_at(a: &[u8], b: &[u8], w: u32, h: u32, boxes: &[[i64; 4]], least: i32) -> (usize, usize, Vec<u8>) {
     let (mut inside, mut outside) = (0, 0);
     let mut diff = a.to_vec();
     for y in 0..h as i64 {
@@ -540,7 +550,7 @@ fn compare(a: &[u8], b: &[u8], w: u32, h: u32, boxes: &[[i64; 4]]) -> (usize, us
             for k in 0..3 {
                 diff[i + k] = 255 - (255 - a[i + k]) / 4;
             }
-            if d > 24 {
+            if d > least {
                 diff[i..i + 3].copy_from_slice(&[230, 20, 20]);
                 if boxes.iter().any(|r| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]) {
                     inside += 1;
@@ -757,6 +767,194 @@ pub fn own_check(dir: &Path) -> Res<bool> {
         100.0 * own as f64 / editable.max(1) as f64,
         100.0 * on as f64 / glyphs.max(1) as f64,
         100.0 * near as f64 / glyphs.max(1) as f64
+    );
+    Ok(ok)
+}
+
+/// One edit of `damage_check`: what it is, and the boxes (user space) it may change.
+type Damage = (String, Vec<[f32; 4]>);
+
+/// An edit of `damage_check`, made on a fresh session of the original file.
+type DamageEdit = Box<dyn Fn(&mut edits_edit::Session) -> Option<Damage>>;
+
+/// `edits-bench damage-check [DIR] [OUT]`: edits do not damage the rest of
+/// the page. On up to three pages of each file, each of these is made on
+/// the original file, saved and rendered: a word of a paragraph written
+/// with its letters reversed (same width, so the line stays), an object
+/// moved, the same object deleted, a link added, a bookmark added. No pixel
+/// may change outside the edited boxes (links and bookmarks: none at all).
+/// Pages that fail are written to OUT (default: the temp folder) as
+/// before, after and difference pictures.
+pub fn damage_check(dir: &Path, out_dir: Option<&Path>) -> Res<bool> {
+    use edits_edit::{BookmarkOp, LinkChange, ObjChange, Target};
+    let engine = Engine::start()?;
+    let out_dir = out_dir.map(Path::to_path_buf).unwrap_or_else(|| std::env::temp_dir().join("edits-damage"));
+    std::fs::create_dir_all(&out_dir)?;
+    let tmp = std::env::temp_dir().join("edits-damage-check.pdf");
+    let (mut tests, mut failed, mut skipped) = (BTreeMap::<String, usize>::new(), 0usize, 0usize);
+    let mut ok = true;
+    for path in pdf_files(dir)? {
+        let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
+        if name.starts_with("fuzzed") {
+            continue;
+        }
+        let pw = password_for(&path).unwrap_or_default();
+        let Ok(s) = edits_edit::Session::open_with_password(&path, &pw) else { continue };
+        let n = s.page_count().unwrap_or(0);
+        if n == 0 {
+            continue;
+        }
+        let step = n.div_ceil(3).max(1);
+        let Ok(before_info) = engine.open(&path, password_for(&path)) else { continue };
+        for page in (0..n).step_by(step as usize).take(3) {
+            let Some(size) = before_info.pages.get(page as usize).copied() else { continue };
+            let w = 700u32;
+            let h = ((w as f32) * size.h / size.w).round().clamp(1.0, 4096.0) as u32;
+            let render = |doc| {
+                engine
+                    .render(
+                        edits_core::RenderSpec { doc, page, page_w: w, page_h: h, x: 0, y: 0, w, h, rotation: 0 },
+                        0,
+                    )
+                    .map(|t| t.rgba)
+            };
+            let Ok(before) = render(before_info.doc) else { continue };
+            let mut edits: Vec<DamageEdit> = Vec::new();
+            edits.push(Box::new(move |s| {
+                let paras = s.paragraphs(page).ok()?;
+                // Mixed fonts and sizes take the main style (a known limit).
+                for p in paras.iter().filter(|p| p.refused.is_none() && !p.mixed) {
+                    let Some(word) = p
+                        .text
+                        .split_whitespace()
+                        .find(|w| w.chars().count() >= 5 && w.chars().all(char::is_alphabetic))
+                    else {
+                        continue;
+                    };
+                    let rev: String = word.chars().rev().collect();
+                    if rev == word {
+                        continue;
+                    }
+                    let text = p.text.replacen(word, &rev, 1);
+                    s.set_paragraph_text(page, &p.id, &text).ok()?;
+                    // A line more at most, below.
+                    let b = p.bbox;
+                    return Some(("text".into(), vec![[b[0], b[1] - p.style.spacing, b[2], b[3]]]));
+                }
+                None
+            }));
+            let pick = move |s: &edits_edit::Session| {
+                let objs = s.page_objects(page).ok()?;
+                let page_area = size.w * size.h;
+                let area = |b: &[f32; 4]| (b[2] - b[0]) * (b[3] - b[1]);
+                ["image", "form", "path"].iter().find_map(|k| {
+                    objs.iter()
+                        .find(|o| {
+                            o.kind == *k
+                                && o.refused.is_none()
+                                && area(&o.bbox) > 50.0
+                                && area(&o.bbox) < 0.6 * page_area
+                        })
+                        .cloned()
+                })
+            };
+            edits.push(Box::new(move |s| {
+                let o = pick(s)?;
+                let b = o.bbox;
+                let to = [b[0] + 12.0, b[1] - 12.0, b[2] + 12.0, b[3] - 12.0];
+                s.set_page_object(page, &o.id, &ObjChange::Place { rect: to }).ok()?;
+                Some((format!("move {}", o.kind), vec![b, to]))
+            }));
+            edits.push(Box::new(move |s| {
+                let o = pick(s)?;
+                s.set_page_object(page, &o.id, &ObjChange::Delete).ok()?;
+                Some((format!("delete {}", o.kind), vec![o.bbox]))
+            }));
+            edits.push(Box::new(move |s| {
+                let change = LinkChange {
+                    rect: Some([20.0, 20.0, 120.0, 40.0]),
+                    target: Some(Target::Uri { uri: "https://example.com/".into() }),
+                    delete: false,
+                };
+                s.set_link(page, None, change).ok()?;
+                Some(("link".into(), Vec::new()))
+            }));
+            edits.push(Box::new(move |s| {
+                s.edit_bookmarks(BookmarkOp::Add { at: vec![0], title: "Check".into(), page, top: None }).ok()?;
+                Some(("bookmark".into(), Vec::new()))
+            }));
+            for edit in &edits {
+                let Ok(mut s) = edits_edit::Session::open_with_password(&path, &pw) else { continue };
+                let Some((what, boxes)) = edit(&mut s) else {
+                    skipped += 1;
+                    continue;
+                };
+                let kind = what.split(' ').next().unwrap_or("").to_string();
+                *tests.entry(kind).or_default() += 1;
+                let fail = |why: String| {
+                    println!("FAIL  {name} page {}: {what}: {why}", page + 1);
+                };
+                if let Err(e) = s.save(&tmp) {
+                    fail(format!("saving: {e}"));
+                    failed += 1;
+                    ok = false;
+                    continue;
+                }
+                let self_check = std::env::var_os("EDITS_DAMAGE_SELF").is_some();
+                let reopen: &Path = if self_check { &path } else { &tmp };
+                let Ok(after_info) = engine.open(reopen, password_for(&path)) else {
+                    fail("the saved file does not open".into());
+                    failed += 1;
+                    ok = false;
+                    continue;
+                };
+                let after = render(after_info.doc);
+                engine.close(after_info.doc);
+                let Ok(after) = after else {
+                    fail("the saved page does not render".into());
+                    failed += 1;
+                    ok = false;
+                    continue;
+                };
+                // The boxes in pixels, with room for strokes and smoothing.
+                let m = 4.0;
+                let mut rects = Vec::new();
+                for b in &boxes {
+                    let Ok(fr) =
+                        engine.to_fractions(before_info.doc, page, vec![[b[0] - m, b[1] - m], [b[2] + m, b[3] + m]])
+                    else {
+                        continue;
+                    };
+                    let px = |v: f32, side: u32| (v * side as f32) as i64;
+                    rects.push([
+                        px(fr[0][0].min(fr[1][0]), w) - 1,
+                        px(fr[0][1].min(fr[1][1]), h) - 1,
+                        px(fr[0][0].max(fr[1][0]), w) + 1,
+                        px(fr[0][1].max(fr[1][1]), h) + 1,
+                    ]);
+                }
+                let (_, outside, diff) = compare_at(&before, &after, w, h, &rects, SMOOTHING);
+                if outside > 0 {
+                    failed += 1;
+                    ok = false;
+                    let safe: String =
+                        name.chars().map(|c| if c.is_alphanumeric() || c == '.' { c } else { '_' }).collect();
+                    let stem = format!("{safe}-p{}-{}", page + 1, what.replace(' ', "-"));
+                    let file = |s: &str| out_dir.join(format!("{stem}-{s}.png"));
+                    write_png(&file("before"), &before, w, h)?;
+                    write_png(&file("after"), &after, w, h)?;
+                    write_png(&file("diff"), &diff, w, h)?;
+                    fail(format!("{outside} pixels changed outside the edit"));
+                }
+            }
+        }
+        engine.close(before_info.doc);
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let total: usize = tests.values().sum();
+    println!(
+        "\n{total} edits ({}), {failed} changed the page outside the edit; {skipped} pages had nothing of a kind to edit",
+        tests.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ")
     );
     Ok(ok)
 }

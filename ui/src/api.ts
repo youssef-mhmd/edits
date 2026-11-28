@@ -569,6 +569,8 @@ export interface ParagraphView {
   substitute: string | null;
   /** The characters the file's own font can draw (text made only of these is set in it). */
   own_chars: string | null;
+  /** Parts are in another font or size; a changed line takes the main style. */
+  mixed: boolean;
   edited: boolean;
 }
 

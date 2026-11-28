@@ -33,6 +33,8 @@ pub struct ParagraphView {
     /// The characters the file's own font can draw (text made only of these
     /// is set in it); None when it cannot be used.
     pub own_chars: Option<String>,
+    /// Parts are in another font or size (a changed line takes the main style).
+    pub mixed: bool,
     pub edited: bool,
 }
 
@@ -68,6 +70,7 @@ pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Re
                 pdf_font: p.style.pdf_font,
                 substitute: p.substitute,
                 own_chars: p.own_chars,
+                mixed: p.mixed,
                 edited: p.edited,
             });
         }

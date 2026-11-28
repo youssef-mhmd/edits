@@ -209,6 +209,13 @@ pub(crate) fn page_dict<S: Source>(f: &PdfFile<S>, page: Ref) -> Result<Dict, Pd
         }
         parent = pd.get(b"Parent").and_then(Obj::as_ref);
     }
+    // Contents written as a reference to an array: the array itself, so
+    // streams can be added to it (an array inside an array draws nothing).
+    if let Some(Obj::Ref(r)) = d.get(b"Contents").cloned()
+        && let Ok(a @ Obj::Array(_)) = f.get(r)
+    {
+        d.set(b"Contents", a);
+    }
     for k in [&b"MediaBox"[..], b"CropBox", b"Rotate"] {
         // Values written once as references are read now.
         if let Some(Obj::Ref(r)) = d.get(k).cloned() {

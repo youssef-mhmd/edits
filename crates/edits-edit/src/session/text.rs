@@ -57,6 +57,9 @@ pub struct OrigLine {
     pub baseline: f32,
     /// Its glyphs: content stream, operator, glyph in the operator.
     pub glyphs: Vec<[u32; 3]>,
+    /// It ends in a forced break (`forced_breaks`).
+    #[serde(default)]
+    pub forced: bool,
 }
 
 /// A paragraph's new text.
@@ -157,6 +160,9 @@ pub struct Paragraph {
     /// The characters the file's own font can draw. Text made only of these
     /// (and spaces) is set in it; other text in `style.family`.
     pub own_chars: Option<String>,
+    /// Parts are in another font or size; a line that changes is set in
+    /// the paragraph's main style.
+    pub mixed: bool,
     pub edited: bool,
 }
 
@@ -230,11 +236,21 @@ pub(super) fn family_for(pdf_name: &str) -> (String, bool) {
 /// line's end ("no-" then "tations") is one word again. A line marked as
 /// ending in a forced break is followed by a line break.
 fn join_lines<'a>(lines: impl Iterator<Item = (&'a str, bool)>) -> String {
+    join_ranges(lines).0
+}
+
+/// As `join_lines`, with where each line is in the text: its first and
+/// last character (not counting a line-end hyphen that was taken out), and
+/// whether it had one. Empty lines have an empty range.
+fn join_ranges<'a>(lines: impl Iterator<Item = (&'a str, bool)>) -> (String, Vec<(usize, usize, bool)>) {
     let mut text = String::new();
+    let mut chars = 0;
     let mut forced = false;
+    let mut ranges: Vec<(usize, usize, bool)> = Vec::new();
     for (line, ends) in lines {
         let line = line.trim();
         if line.is_empty() {
+            ranges.push((chars, chars, false));
             continue;
         }
         let broken = !forced
@@ -243,13 +259,53 @@ fn join_lines<'a>(lines: impl Iterator<Item = (&'a str, bool)>) -> String {
             && line.chars().next().is_some_and(char::is_lowercase);
         if broken {
             text.pop();
+            chars -= 1;
+            if let Some(r) = ranges.iter_mut().rev().find(|r| r.1 > r.0) {
+                r.1 -= 1;
+                r.2 = true;
+            }
         } else if !text.is_empty() {
             text.push(if forced { '\n' } else { ' ' });
+            chars += 1;
         }
+        let n = line.chars().count();
+        ranges.push((chars, chars + n, false));
         text.push_str(line);
+        chars += n;
         forced = ends;
     }
-    text
+    (text, ranges)
+}
+
+/// The paragraph's lines with the new text, when the change stays inside
+/// one line: that line's new text, the others as they were. None when the
+/// change crosses lines (then the paragraph is broken into lines afresh).
+fn local_lines(e: &TextEdit) -> Option<Vec<String>> {
+    let (old, ranges) = join_ranges(e.lines.iter().map(|l| (l.text.as_str(), l.forced)));
+    let old: Vec<char> = old.chars().collect();
+    let new: Vec<char> = e.text.chars().collect();
+    if old == new {
+        return None;
+    }
+    let pre = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let max_suf = old.len().min(new.len()) - pre;
+    let suf = old.iter().rev().zip(new.iter().rev()).take(max_suf).take_while(|(a, b)| a == b).count();
+    let (a, b) = (pre, old.len() - suf);
+    let k = ranges.iter().position(|r| r.0 <= a && b <= r.1 && r.1 > r.0)?;
+    let delta = new.len() as isize - old.len() as isize;
+    let end = (ranges[k].1 as isize + delta) as usize;
+    let mid: String = new.get(ranges[k].0..end)?.iter().collect();
+    if mid.contains('\n') || mid.trim().is_empty() {
+        return None;
+    }
+    let piece = |r: &(usize, usize, bool), s: String| if r.2 { s + "-" } else { s };
+    Some(
+        ranges
+            .iter()
+            .enumerate()
+            .map(|(j, r)| if j == k { piece(r, mid.clone()) } else { piece(r, old[r.0..r.1].iter().collect()) })
+            .collect(),
+    )
 }
 
 /// Which lines end in a forced break: a line that stops short of the
@@ -308,6 +364,12 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
                 e.0 += 1;
             }
         }
+        // Text in another font or size: set in the main style when its line changes.
+        let mixed = counts.len() > 1
+            || refs.iter().any(|g| {
+                matches!(c.elements.get(g.el), Some(Element::Text(run))
+                    if (run.size - first.size).abs() > 0.08 * first.size && !run.glyphs[g.g].text.trim().is_empty())
+            });
         let ((pdf_font, bold, italic), (_, color, own)) = counts
             .into_iter()
             .max_by_key(|(_, (n, _, _))| *n)
@@ -343,14 +405,17 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             own,
         };
         let forced = forced_breaks(&lines, p.align, right);
-        let text = join_lines(lines.iter().map(|l| l.text.as_str()).zip(forced));
-        let para = Paragraph { id, text, bbox: p.bbox, style, refused, substitute, own_chars: None, edited: false };
+        let text = join_lines(lines.iter().map(|l| l.text.as_str()).zip(forced.iter().copied()));
+        let para =
+            Paragraph { id, text, bbox: p.bbox, style, refused, substitute, own_chars: None, mixed, edited: false };
         let orig = lines
             .iter()
-            .map(|l| OrigLine {
+            .zip(&forced)
+            .map(|(l, &f)| OrigLine {
                 text: l.text.clone(),
                 baseline: l.baseline,
                 glyphs: l.glyphs.iter().filter_map(|g| key(c, g)).collect(),
+                forced: f,
             })
             .collect();
         out.push((para, orig));
@@ -479,7 +544,13 @@ struct OwnLine {
 /// Breaks `text` into lines within the paragraph's width and lines them up
 /// as it is aligned. Words are placed one by one, so nothing depends on the
 /// font's space or on kerning.
-fn own_layout(text: &str, style: &ParaStyle, own: &OwnFont, orig: &[OrigLine]) -> Vec<OwnLine> {
+fn own_layout(
+    text: &str,
+    style: &ParaStyle,
+    own: &OwnFont,
+    orig: &[OrigLine],
+    fixed: Option<&[String]>,
+) -> Option<Vec<OwnLine>> {
     let space = own.space(style.size);
     let justify = style.align == "justify";
     // The file's own lines must fit again: measured with the font's widths
@@ -508,10 +579,28 @@ fn own_layout(text: &str, style: &ParaStyle, own: &OwnFont, orig: &[OrigLine]) -
     // Justified lines may squeeze their spaces as far as the file's own
     // lines did (Word and TeX both do), so unchanged lines break where they did.
     let tightest = if justify { tightest_space(orig, style, own, space) } else { space };
-    let mut lines = own_break(text, style, own, orig, tightest);
+    let mut lines = match fixed {
+        // The file's lines, one changed: each must fit as it is.
+        Some(fixed) => {
+            let mut out = Vec::new();
+            for (k, t) in fixed.iter().enumerate() {
+                let words: Vec<OwnWord> = t.split_whitespace().map(|w| OwnWord::new(w, own, style.size)).collect();
+                let first = k == 0 || orig.get(k - 1).is_some_and(|o| o.forced);
+                let need = words.iter().map(|w| w.width).sum::<f32>() + tightest * words.len().saturating_sub(1) as f32;
+                let room = style.width.max(1.0) - if first { style.indent } else { 0.0 };
+                if need > room + 0.01 {
+                    return None;
+                }
+                let last = k + 1 == fixed.len() || orig.get(k).is_some_and(|o| o.forced);
+                out.push((words, first, last));
+            }
+            out
+        }
+        None => own_break(text, style, own, orig, tightest),
+    };
     // A line more than the file had would run into what follows: squeeze
     // harder if that saves it.
-    if justify && !orig.is_empty() && lines.len() > orig.len() {
+    if fixed.is_none() && justify && !orig.is_empty() && lines.len() > orig.len() {
         let tight = own_break(text, style, own, orig, space * SQUEEZE);
         if tight.len() < lines.len() {
             lines = tight;
@@ -539,7 +628,7 @@ fn own_layout(text: &str, style: &ParaStyle, own: &OwnFont, orig: &[OrigLine]) -
         let text = line.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
         out.push(OwnLine { text, words: placed });
     }
-    out
+    Some(out)
 }
 
 /// A word set in the file's own font.
@@ -890,9 +979,31 @@ impl Session {
                     .and_then(|k| own_fonts.get(&self.base, k))
                     .filter(|o| o.sets(&e.text));
                 let width = e.style.width.max(1.0);
+                // A change inside one line keeps the file's line breaks (and
+                // so every other line), when that line still fits.
+                let fixed = if restyled { None } else { local_lines(e) };
+                let installed = |fixed: Option<&[String]>| {
+                    let style = e.style.text_style();
+                    if let Some(fx) = fixed {
+                        let mut lay = edits_text::layout_with(&fx.join("\n"), &style, width);
+                        if lay.lines.len() == fx.len() {
+                            for (k, line) in lay.lines.iter_mut().enumerate() {
+                                line.first = k == 0 || e.lines.get(k - 1).is_some_and(|o| o.forced);
+                                line.last = k + 1 == fx.len() || e.lines.get(k).is_some_and(|o| o.forced);
+                            }
+                            return lay;
+                        }
+                    }
+                    edits_text::layout_with(&e.text, &style, width)
+                };
                 let (own_lines, lay) = match &own {
-                    Some(o) => (own_layout(&e.text, &e.style, o, &e.lines), None),
-                    None => (Vec::new(), Some(edits_text::layout_with(&e.text, &e.style.text_style(), width))),
+                    Some(o) => {
+                        match fixed.as_deref().and_then(|fx| own_layout(&e.text, &e.style, o, &e.lines, Some(fx))) {
+                            Some(lines) => (lines, None),
+                            None => (own_layout(&e.text, &e.style, o, &e.lines, None).unwrap_or_default(), None),
+                        }
+                    }
+                    None => (Vec::new(), Some(installed(fixed.as_deref()))),
                 };
                 let texts: Vec<String> = match &lay {
                     Some(lay) => lay.lines.iter().map(|l| l.glyphs.iter().map(|g| g.text.as_str()).collect()).collect(),
@@ -1154,6 +1265,48 @@ mod tests {
         s.undo().unwrap();
         let q = s.paragraphs(0).unwrap().into_iter().find(|q| q.id == p.id).unwrap();
         assert!(!q.edited && q.text == p.text);
+    }
+
+    #[test]
+    fn a_change_inside_one_line_keeps_the_lines() {
+        let edit = |lines: &[&str], text: &str| {
+            let lines: Vec<OrigLine> = lines
+                .iter()
+                .map(|t| OrigLine { text: t.to_string(), baseline: 0.0, glyphs: vec![], forced: false })
+                .collect();
+            let style = ParaStyle {
+                x: 0.0,
+                indent: 0.0,
+                baseline: 0.0,
+                width: 100.0,
+                size: 10.0,
+                spacing: 12.0,
+                align: "left".into(),
+                color: [0.0; 3],
+                family: String::new(),
+                bold: false,
+                italic: false,
+                pdf_font: String::new(),
+                own: None,
+            };
+            local_lines(&TextEdit { id: String::new(), lines, text: text.into(), style, orig_style: None })
+        };
+        let lines = ["The quick brown fox", "jumps over the", "lazy dog."];
+        assert_eq!(
+            edit(&lines, "The quick brown fox jumps under the lazy dog."),
+            Some(vec!["The quick brown fox".into(), "jumps under the".into(), "lazy dog.".into()])
+        );
+        assert_eq!(
+            edit(&lines, "The quick brown fox jumps over the lazy cat."),
+            Some(vec!["The quick brown fox".into(), "jumps over the".into(), "lazy cat.".into()])
+        );
+        assert_eq!(edit(&lines, "The quick brown wolf jumps over a lazy dog."), None, "two lines change");
+        // A word broken with a hyphen keeps its break.
+        let lines = ["simplifying no-", "tations here"];
+        assert_eq!(
+            edit(&lines, "simplifying notations there"),
+            Some(vec!["simplifying no-".into(), "tations there".into()])
+        );
     }
 
     #[test]

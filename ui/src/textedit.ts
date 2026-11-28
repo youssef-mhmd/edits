@@ -243,6 +243,7 @@ export class TextEdits {
         ? t("etext.missing", { font: p.pdf_font, chars: missing.slice(0, 6).join(" "), family: p.substitute })
         : t("etext.substitute", { font: p.pdf_font, family: p.substitute });
     }
+    if (ed.para.mixed) text = text ? `${text} · ${t("etext.mixed")}` : t("etext.mixed");
     ed.note.textContent = text;
     ed.note.hidden = text === "";
   }
