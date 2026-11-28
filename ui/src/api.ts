@@ -513,6 +513,33 @@ export interface ItemsChanged extends Changed {
   items: ItemView[];
 }
 
+/** A paragraph already on a page (M7): geometry in page fractions, sizes in points. */
+export interface ParagraphView {
+  id: string;
+  text: string;
+  rect: [number, number, number, number];
+  size: number;
+  spacing: number;
+  /** First-line indent, as a fraction of the page width. */
+  indent: number;
+  align: "left" | "right" | "center" | "justify";
+  color: number[];
+  family: string;
+  bold: boolean;
+  italic: boolean;
+  /** Why it cannot be edited; null when it can. */
+  refused: "form" | "invisible" | "rtl" | "turned" | "unknown" | null;
+  /** The font the file uses, and when it is not installed, what is used instead. */
+  pdf_font: string;
+  substitute: string | null;
+  edited: boolean;
+}
+
+export const paragraphsPage = (doc: number, page: number) =>
+  invoke<ParagraphView[]>("paragraphs_page", { doc, page });
+export const paragraphSet = (doc: number, page: number, id: string, text: string) =>
+  invoke<Changed>("paragraph_set", { doc, page, id, text });
+
 export const itemsPage = (doc: number, page: number) => invoke<ItemView[]>("items_page", { doc, page });
 export const itemsSet = (doc: number, page: number, items: ItemView[]) =>
   invoke<ItemsChanged>("items_set", { doc, page, items });

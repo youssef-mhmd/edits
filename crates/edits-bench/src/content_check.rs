@@ -570,7 +570,10 @@ pub fn text_edit(path: &Path, page: u32, n: Option<usize>, text: Option<&str>, o
                 p.style.size,
                 t,
                 p.refused.as_deref().map(|r| format!(" [refused: {r}]")).unwrap_or_default(),
-                p.font_note.as_deref().map(|r| format!(" [{r}]")).unwrap_or_default()
+                p.substitute
+                    .as_deref()
+                    .map(|r| format!(" [{} not installed: {r}]", p.style.pdf_font))
+                    .unwrap_or_default()
             );
         }
         return Ok(true);

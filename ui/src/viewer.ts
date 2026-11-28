@@ -32,6 +32,7 @@ import {
   type TableData,
 } from "./api";
 import { ItemLayer, isItemTool, type ItemDefaults, type ItemTool } from "./items";
+import { TextEdits } from "./textedit";
 import { t as tr } from "./i18n.svelte";
 import { caretAt, cleanCopy, lineAt, overText, rangeRects, wordAt, type LoadedText } from "./textgeom";
 
@@ -75,6 +76,8 @@ export type Tool =
   | "cross"
   | "sign"
   | "snip"
+  /** Edit text already on the page. */
+  | "etext"
   | ItemTool;
 
 /** Tools that place something where the page is clicked (or a box is dragged). */
@@ -391,6 +394,14 @@ export class Viewer {
     editTable: (it) => this.onEditTable(this.itemPage(it), it),
     defaults: () => this.itemDefaults(),
     margins: () => this.margins,
+  });
+  /** Text already on the page, edited in place. */
+  readonly textEdits: TextEdits = new TextEdits({
+    doc: () => this.info.doc,
+    zoom: () => this._zoom,
+    layer: (i) => this.views.get(i)?.ilayer ?? null,
+    changed: (c) => this.onItemsChanged(c),
+    error: (e) => this.onError(e),
   });
   private _tool: Tool = "select";
   /** Stroke width (points), fill and opacity for drawing tools. */
@@ -933,6 +944,7 @@ export class Viewer {
    * removed, undone). What is on screen stays until the new renders arrive.
    */
   invalidatePages(pages: number[]) {
+    this.textEdits.forget(pages);
     for (const i of pages) {
       this.pageVer.set(i, this.ver(i) + 1);
       this.previewBlobs.delete(i);
@@ -1326,6 +1338,12 @@ export class Viewer {
     if (!at) return;
     e.preventDefault();
     this.scroller.focus();
+    if (this._tool === "etext") {
+      if (!this.editor) return;
+      this.selectAnnot(null);
+      void this.textEdits.down(at.page, at.fx, at.fy);
+      return;
+    }
     if (isItemTool(this._tool)) {
       if (!this.editor) return;
       this.selectAnnot(null);
@@ -1415,6 +1433,13 @@ export class Viewer {
   /** The text cursor over text, so it is clear what can be selected. */
   private onHover(e: MouseEvent) {
     if (this.dragging || this.gesture) return;
+    if (this._tool === "etext") {
+      this.scroller.style.cursor = "text";
+      const at = this.pointToPage(e.clientX, e.clientY);
+      if (at) void this.textEdits.hover(at.page, at.fx, at.fy);
+      else this.textEdits.clearHover();
+      return;
+    }
     if (this._tool !== "select") {
       this.scroller.style.cursor = "crosshair";
       return;
@@ -1583,12 +1608,16 @@ export class Viewer {
   }
 
   set tool(t: Tool) {
+    if (t !== "etext") {
+      this.textEdits.finish();
+      this.textEdits.clearHover();
+    }
     this._tool = t;
     if (t !== "select") {
       this.selectAnnot(null);
       this.items.clear();
     }
-    this.scroller.style.cursor = t === "select" ? "" : "crosshair";
+    this.scroller.style.cursor = t === "select" ? "" : t === "etext" ? "text" : "crosshair";
   }
 
   get selectedAnnot(): AnnotView | null {

@@ -347,6 +347,38 @@ body,
   margin-top: -0.5px;
 }
 
+/* Editing text already on the page (textedit.ts): the paragraph under the
+   pointer, a note on the font, and the editor. */
+.ilayer > .tpara {
+  position: absolute;
+  outline: 1.5px dashed var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.ilayer > .tpara.refused {
+  outline-color: var(--muted);
+  background: none;
+}
+
+.ilayer > .tnote {
+  position: absolute;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--note-bg);
+  border: 1px solid var(--note-border);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ilayer > .iedit.tedit {
+  border-radius: 2px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
 /* Writing in a text box: the editor covers the drawn text. */
 .ilayer > .iedit {
   position: absolute;

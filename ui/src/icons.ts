@@ -130,6 +130,10 @@ export const ICONS: Record<string, { hue?: Hue; parts: Part[] }> = {
   chevron: { parts: [p("M5.5 8l4.5 4.5L14.5 8")] },
   close: { parts: [p("M5.5 5.5l9 9M14.5 5.5l-9 9")] },
   delete: { hue: "red", parts: [p("M3.5 5.5h13M8 5.5V3.5h4v2"), p("M5 5.5l1 11h8l1-11", true)] },
+  editText: {
+    hue: "blue",
+    parts: [p("M3 5V3.5h9V5M7.5 3.5v13M5.5 16.5h4"), p("M14 6h3M15.5 6v9M14 15h3", true)],
+  },
   monitor: { hue: "teal", parts: [p("M2.5 3.5h15v10h-15z"), p("M7 17h6M10 13.5V17", true)] },
   sun: {
     hue: "yellow",

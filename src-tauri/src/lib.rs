@@ -15,6 +15,7 @@ mod pages;
 mod shm;
 mod state;
 mod text;
+mod textedit;
 mod tiles;
 
 use std::path::PathBuf;
@@ -275,6 +276,8 @@ pub fn run() {
             state::load_signatures,
             state::save_signatures,
             state::picture_data_url,
+            textedit::paragraphs_page,
+            textedit::paragraph_set,
             items::items_page,
             items::items_set,
             items::item_picture,

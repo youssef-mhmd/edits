@@ -1647,6 +1647,16 @@
               >
                 <Icon name="snip" /><span class="lbl">{t("rib.snip")}</span>
               </button>
+              <button
+                class="big"
+                class:active={tool === "etext"}
+                aria-pressed={tool === "etext"}
+                title={t("tool.etext")}
+                aria-label={t("tool.etext")}
+                onclick={() => setTool("etext")}
+              >
+                <Icon name="editText" /><span class="lbl">{t("rib.etext")}</span>
+              </button>
               <button class="big" onclick={() => void openFind()} title={t("rib.findTitle")}>
                 <Icon name="find" />{t("rib.find")}
               </button>
@@ -1891,7 +1901,8 @@
                 />
               </div>
             {/if}
-            {#if (tool !== "select" && !itemTool) || selAnnot}<span class="sep"></span>{/if}
+            {#if (tool !== "select" && tool !== "etext" && !itemTool) || selAnnot}<span class="sep"
+              ></span>{/if}
             {#if selAnnot}
               <span class="ctx-kind">
                 {t(`kind.${selAnnot.kind}` as "kind.other")}{#if selAnnot.author}<span
@@ -1902,7 +1913,7 @@
                   </span>{/if}
               </span>
             {/if}
-            {#if (!selAnnot && tool !== "select" && tool !== "snip" && !itemTool) || (selAnnot && ["ink", "line", "square", "circle"].includes(selAnnot.kind))}
+            {#if (!selAnnot && tool !== "select" && tool !== "snip" && tool !== "etext" && !itemTool) || (selAnnot && ["ink", "line", "square", "circle"].includes(selAnnot.kind))}
               <label class="ctx-width">
                 {t("ctx.width")}
                 <select

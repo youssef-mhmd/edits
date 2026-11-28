@@ -79,10 +79,12 @@ pub struct Paragraph {
     /// [x0, y0, x1, y1], user space.
     pub bbox: [f32; 4],
     pub style: ParaStyle,
-    /// Why it cannot be edited; None when it can.
+    /// Why it cannot be edited ("form", "invisible", "rtl", "turned",
+    /// "unknown"); None when it can.
     pub refused: Option<String>,
-    /// The file's font is not installed: what the text is set in instead.
-    pub font_note: Option<String>,
+    /// The file's font (`style.pdf_font`) is not installed: the family the
+    /// text is set in instead.
+    pub substitute: Option<String>,
     pub edited: bool,
 }
 
@@ -148,6 +150,28 @@ pub(super) fn family_for(pdf_name: &str) -> (String, bool) {
     (fallback.to_string(), false)
 }
 
+/// A paragraph's lines as one text: a word broken with a hyphen at a
+/// line's end ("no-" then "tations") is one word again.
+fn join_lines<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let mut text = String::new();
+    for line in lines {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let broken = text.ends_with('-')
+            && text.chars().rev().nth(1).is_some_and(char::is_alphabetic)
+            && line.chars().next().is_some_and(char::is_lowercase);
+        if broken {
+            text.pop();
+        } else if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(line);
+    }
+    text
+}
+
 /// The page's paragraphs with their style, lines and whether they can be edited.
 fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLine>)> {
     let mut out = Vec::new();
@@ -159,18 +183,19 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
         let Some(id) = first.glyphs.first().and_then(|g| key(c, g)) else { continue };
         let id = format!("{}.{}.{}", id[0], id[1], id[2]);
         let refused = if keys.len() != refs.len() {
-            Some("the text is inside a form object".to_string())
+            Some("form")
         } else if first.invisible {
-            Some("the text is invisible (recognised text)".to_string())
+            Some("invisible")
         } else if first.rtl {
-            Some("right-to-left text comes with Arabic editing".to_string())
+            Some("rtl")
         } else if (first.dir[0] - 1.0).abs() > 1e-3 {
-            Some("the text is turned".to_string())
+            Some("turned")
         } else if lines.iter().any(|l| l.text.contains('\u{FFFD}')) {
-            Some("some of its characters are not known".to_string())
+            Some("unknown")
         } else {
             None
-        };
+        }
+        .map(String::from);
         // The font most of the paragraph is in, and its colour.
         let mut counts: HashMap<(String, bool, bool), (usize, [f32; 3])> = HashMap::new();
         for g in &refs {
@@ -182,7 +207,7 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
         let ((pdf_font, bold, italic), (_, color)) =
             counts.into_iter().max_by_key(|(_, (n, _))| *n).unwrap_or(((String::new(), false, false), (0, [0.0; 3])));
         let (family, same) = family_for(&pdf_font);
-        let font_note = (!same).then(|| format!("{pdf_font} is not installed: the text is set in {family}"));
+        let substitute = (!same).then(|| family.clone());
         // Where lines start and end.
         let body = if lines.len() > 1 { &lines[1..] } else { &lines[..] };
         let x = body.iter().map(|l| l.start).fold(f32::INFINITY, f32::min);
@@ -210,8 +235,8 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             italic,
             pdf_font,
         };
-        let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
-        let para = Paragraph { id, text, bbox: p.bbox, style, refused, font_note, edited: false };
+        let text = join_lines(lines.iter().map(|l| l.text.as_str()));
+        let para = Paragraph { id, text, bbox: p.bbox, style, refused, substitute, edited: false };
         let orig = lines
             .iter()
             .map(|l| OrigLine {
@@ -296,7 +321,7 @@ impl Session {
                     .find(|(p, _)| p.id == id)
                     .ok_or_else(|| EditError::Pages("that paragraph is not on the page".into()))?;
                 if let Some(why) = p.refused {
-                    return Err(EditError::Pages(format!("this paragraph cannot be edited: {why}")));
+                    return Err(EditError::Pages(format!("this paragraph cannot be edited ({why})")));
                 }
                 edits.push(TextEdit { id: id.to_string(), lines, text, style: p.style });
             }
@@ -477,6 +502,22 @@ mod tests {
         // Undo brings the old text back.
         s.undo().unwrap();
         assert!(s.paragraphs(0).unwrap().iter().all(|q| !q.edited));
+    }
+
+    #[test]
+    fn hyphenated_breaks_join() {
+        assert_eq!(join_lines(["simplifying no-", "tations. The"].into_iter()), "simplifying notations. The");
+        assert_eq!(
+            join_lines(["the end-", "To-do list"].into_iter()),
+            "the end- To-do list",
+            "a capital follows: kept"
+        );
+        assert_eq!(
+            join_lines(["costs fell -", "slightly"].into_iter()),
+            "costs fell - slightly",
+            "a dash, not a break"
+        );
+        assert_eq!(join_lines(["one", "", "two"].into_iter()), "one two");
     }
 
     #[test]
