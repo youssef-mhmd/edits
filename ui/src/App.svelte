@@ -37,9 +37,18 @@
     fieldSet,
     flattenDoc,
     fontFamilies,
+    itemPicture,
+    objectSet,
+    linkSet,
+    bookmarkEdit,
     docMargins,
     newDocument,
     type ItemView,
+    type ObjectView,
+    type LinkView,
+    type EditTarget,
+    type BookmarkOp,
+    type ParagraphView,
     type TableData,
     type TextStyle,
     ocrAvailable,
@@ -77,6 +86,7 @@
   import HeaderDialog from "./HeaderDialog.svelte";
   import OcrDialog from "./OcrDialog.svelte";
   import ItemBar from "./ItemBar.svelte";
+  import ParaBar from "./ParaBar.svelte";
   import TableDialog from "./TableDialog.svelte";
   import NewDocDialog from "./NewDocDialog.svelte";
   import PicturesDialog from "./PicturesDialog.svelte";
@@ -239,6 +249,17 @@
   let newOpen = $state(false);
   // Page items: the chosen ones, installed fonts (read once), the table being edited.
   let selItems: ItemView[] = $state.raw([]);
+  // The paragraph open in "Edit text", with its look so far.
+  let editPara: ParagraphView | null = $state.raw(null);
+  // The picture or drawing chosen with "Edit objects".
+  let editObj: { page: number; obj: ObjectView } | null = $state.raw(null);
+  // The link chosen with "Links", and which kind of target its bar shows.
+  let editLink: { page: number; obj: LinkView } | null = $state.raw(null);
+  let linkKind: "page" | "uri" = $state("page");
+  $effect(() => {
+    const k = editLink?.obj.target.type;
+    untrack(() => (linkKind = k === "uri" ? "uri" : "page"));
+  });
   // The ribbon's chosen tab. Choosing page items shows their Format tab;
   // when nothing is chosen any more, the tab chosen before comes back.
   let ribbon: RibbonTab = $state("home");
@@ -246,7 +267,7 @@
   let ribbonBefore: RibbonTab = "home";
   let ribbonSwitched = $state(false);
   $effect(() => {
-    const chosen = selItems.length > 0;
+    const chosen = selItems.length > 0 || editPara !== null || editObj !== null || editLink !== null;
     untrack(() => {
       if (chosen && ribbon !== "format") {
         ribbonBefore = ribbon;
@@ -510,6 +531,17 @@
       selItems = items;
       if (items.length) loadFonts();
     };
+    v.onParagraph = (p) => {
+      if (id !== activeId) return;
+      editPara = p;
+      if (p) loadFonts();
+    };
+    v.onObject = (o) => {
+      if (id === activeId) editObj = o;
+    };
+    v.onLink = (o) => {
+      if (id === activeId) editLink = o;
+    };
     v.pickPicture = async () => {
       const r = await pickFile({ filters: [{ name: "JPEG, PNG", extensions: ["jpg", "jpeg", "png"] }] });
       return typeof r === "string" ? r : null;
@@ -687,6 +719,7 @@
     edit(async (tab, v) => {
       changed(tab.id, await editUndo(v.info.doc));
       v.reloadFields();
+      reloadOutline(tab.id);
     });
   }
 
@@ -694,7 +727,23 @@
     edit(async (tab, v) => {
       changed(tab.id, await editRedo(v.info.doc));
       v.reloadFields();
+      reloadOutline(tab.id);
     });
+  }
+
+  /** Reads tab `tabId`'s bookmarks again (after they changed). */
+  function reloadOutline(tabId: number) {
+    const v = tabs.find((x) => x.id === tabId)?.viewer;
+    if (!v) return;
+    void loadOutline(v.info.doc)
+      .then((o) => patchTab(tabId, { outline: o }))
+      .catch(() => {});
+  }
+
+  /** Changes the active tab's bookmarks. */
+  function editBookmarks(op: BookmarkOp) {
+    const id = activeId;
+    void runEdit(id, (doc) => bookmarkEdit(doc, op)).then(() => reloadOutline(id));
   }
 
   function setTool(t: Tool) {
@@ -750,6 +799,25 @@
     syncDrawStyle();
     if (selAnnot && (selAnnot.kind === "square" || selAnnot.kind === "circle"))
       restyle({ fill: selAnnot.fill ? null : selAnnot.color });
+  }
+
+  /** Gives the chosen link another target. */
+  function retargetLink(target: EditTarget) {
+    viewer?.linkEdits.apply((doc, page, id) => linkSet(doc, page, id, { target }));
+  }
+
+  /** Draws the chosen picture with another one, picked from a file. */
+  async function replaceObject() {
+    const v = viewer;
+    if (!v || !editObj) return;
+    try {
+      const path = await v.pickPicture();
+      if (!path) return;
+      const pic = await itemPicture(v.info.doc, path);
+      v.objEdits.apply((doc, page, id) => objectSet(doc, page, id, { type: "replace", picture: pic.image }));
+    } catch (e) {
+      error = String(e);
+    }
   }
 
   function deleteSelected() {
@@ -1180,6 +1248,7 @@
     const turn = (forward: boolean) => () => (forward ? v.nextPage() : v.prevPage());
     const screen = (dir: number) => () => scrollBy(dir * v.scroller.clientHeight * 0.9);
     if (!e.altKey && !v.hasSelection && v.items.key(e, v.currentPage())) return () => {};
+    if (!e.altKey && !e.ctrlKey && v.boxEdits?.key(e)) return () => {};
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c" && v.hasSelection)
       return () => void copySelection(v);
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "z") return () => undo();
@@ -1580,7 +1649,7 @@
       <div class="ribbon">
         <div class="rtabs" role="tablist" aria-label={t("rib.tabs")}>
           {#each RIBBON_TABS as id (id)}
-            {#if id !== "format" || selItems.length}
+            {#if id !== "format" || selItems.length || editPara || editObj || editLink}
               <button
                 class="rtab"
                 class:on={ribbon === id}
@@ -1646,6 +1715,26 @@
                 onclick={() => setTool("snip")}
               >
                 <Icon name="snip" /><span class="lbl">{t("rib.snip")}</span>
+              </button>
+              <button
+                class="big"
+                class:active={tool === "etext"}
+                aria-pressed={tool === "etext"}
+                title={t("tool.etext")}
+                aria-label={t("tool.etext")}
+                onclick={() => setTool("etext")}
+              >
+                <Icon name="editText" /><span class="lbl">{t("rib.etext")}</span>
+              </button>
+              <button
+                class="big"
+                class:active={tool === "eobj"}
+                aria-pressed={tool === "eobj"}
+                title={t("tool.eobj")}
+                aria-label={t("tool.eobj")}
+                onclick={() => setTool("eobj")}
+              >
+                <Icon name="editObject" /><span class="lbl">{t("rib.eobj")}</span>
               </button>
               <button class="big" onclick={() => void openFind()} title={t("rib.findTitle")}>
                 <Icon name="find" />{t("rib.find")}
@@ -1800,6 +1889,17 @@
                 </button>
                 {#if id === "itable"}<span class="sep"></span>{/if}
               {/each}
+              <span class="sep"></span>
+              <button
+                class="big"
+                class:active={tool === "elink"}
+                aria-pressed={tool === "elink"}
+                title={t("tool.elink")}
+                aria-label={t("tool.elink")}
+                onclick={() => setTool("elink")}
+              >
+                <Icon name="link" /><span class="lbl">{t("rib.elink")}</span>
+              </button>
             </div>
             <!-- View -->
             <div class="panel" hidden={ribbon !== "view"}>
@@ -1890,8 +1990,72 @@
                   onedittable={(it) => (tableEdit = { page: viewer?.currentPage() ?? 0, item: it })}
                 />
               </div>
+            {:else if editPara && viewer}
+              <div class="panel" hidden={ribbon !== "format"}>
+                <ParaBar para={editPara} edits={viewer.textEdits} {fonts} />
+              </div>
+            {:else if editObj && viewer}
+              <div class="panel" hidden={ribbon !== "format"}>
+                <span class="objbar" role="group" aria-label={t("eobj.bar")}>
+                  <span class="ctx-kind">{t(`eobj.kind.${editObj.obj.kind}` as Key)}</span>
+                  {#if editObj.obj.kind === "image"}
+                    <button onclick={() => void replaceObject()}>
+                      <Icon name="pictures" /><span class="lbl">{t("eobj.replace")}</span>
+                    </button>
+                  {/if}
+                  <button onclick={() => viewer?.objEdits.remove()}>
+                    <Icon name="delete" /><span class="lbl">{t("eobj.delete")}</span>
+                  </button>
+                  <span class="ctx-hint">{t("eobj.hint")}</span>
+                </span>
+              </div>
+            {:else if editLink && viewer}
+              {@const target = editLink.obj.target}
+              <div class="panel" hidden={ribbon !== "format"}>
+                <span class="objbar" role="group" aria-label={t("elink.bar")}>
+                  <span class="ctx-kind">{t("elink.bar")}</span>
+                  <select bind:value={linkKind} aria-label={t("elink.bar")}>
+                    <option value="page">{t("elink.page")}</option>
+                    <option value="uri">{t("elink.web")}</option>
+                  </select>
+                  {#if linkKind === "page"}
+                    <input
+                      class="linkpage"
+                      type="number"
+                      min="1"
+                      max={viewer.info.page_count}
+                      value={target.type === "page" ? target.page + 1 : ""}
+                      title={t("elink.pageNo")}
+                      aria-label={t("elink.pageNo")}
+                      onchange={(e) => {
+                        const n = Math.round(Number(e.currentTarget.value));
+                        if (n >= 1 && n <= (viewer?.info.page_count ?? 0))
+                          retargetLink({ type: "page", page: n - 1, top: null });
+                      }}
+                    />
+                  {:else}
+                    <input
+                      class="linkuri"
+                      type="url"
+                      placeholder={t("elink.uri")}
+                      value={target.type === "uri" ? target.uri : ""}
+                      aria-label={t("elink.web")}
+                      onchange={(e) => {
+                        const u = e.currentTarget.value.trim();
+                        if (u) retargetLink({ type: "uri", uri: u });
+                      }}
+                    />
+                  {/if}
+                  <button onclick={() => viewer?.linkEdits.remove()}>
+                    <Icon name="delete" /><span class="lbl">{t("eobj.delete")}</span>
+                  </button>
+                  <span class="ctx-hint">{t("elink.hint")}</span>
+                </span>
+              </div>
             {/if}
-            {#if (tool !== "select" && !itemTool) || selAnnot}<span class="sep"></span>{/if}
+            {#if (tool !== "select" && tool !== "etext" && tool !== "eobj" && tool !== "elink" && !itemTool) || selAnnot}<span
+                class="sep"
+              ></span>{/if}
             {#if selAnnot}
               <span class="ctx-kind">
                 {t(`kind.${selAnnot.kind}` as "kind.other")}{#if selAnnot.author}<span
@@ -1902,7 +2066,7 @@
                   </span>{/if}
               </span>
             {/if}
-            {#if (!selAnnot && tool !== "select" && tool !== "snip" && !itemTool) || (selAnnot && ["ink", "line", "square", "circle"].includes(selAnnot.kind))}
+            {#if (!selAnnot && tool !== "select" && tool !== "snip" && tool !== "etext" && tool !== "eobj" && tool !== "elink" && !itemTool) || (selAnnot && ["ink", "line", "square", "circle"].includes(selAnnot.kind))}
               <label class="ctx-width">
                 {t("ctx.width")}
                 <select
@@ -1995,6 +2159,8 @@
           {comments}
           selected={selAnnot?.id ?? null}
           oncomment={showComment}
+          editable={!!viewer?.editor}
+          onbookmark={(op) => editBookmarks(op)}
         />
       {/key}
     {/if}
@@ -2706,6 +2872,27 @@
   }
   .ctx-kind {
     font-weight: 600;
+  }
+  .objbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .objbar select,
+  .objbar input {
+    height: 30px;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--ribbon);
+    color: var(--text);
+    font: inherit;
+  }
+  .linkpage {
+    width: 5em;
+  }
+  .linkuri {
+    width: 22em;
   }
   .ctx-by {
     font-weight: 400;

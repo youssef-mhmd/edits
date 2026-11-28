@@ -164,7 +164,7 @@ pub struct Item {
 }
 
 /// Every installed font edits can embed, read once.
-fn system_fonts() -> &'static [edits_text::system::FontFace] {
+pub(super) fn system_fonts() -> &'static [edits_text::system::FontFace] {
     static F: OnceLock<Vec<edits_text::system::FontFace>> = OnceLock::new();
     F.get_or_init(edits_text::system::fonts)
 }
@@ -205,6 +205,7 @@ impl TextStyle {
                 _ => Align::Start,
             },
             rtl: self.rtl,
+            indent: 0.0,
         }
     }
 

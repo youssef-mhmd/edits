@@ -59,6 +59,16 @@ pub struct PageSlot {
     /// `Session::item_lists`); None keeps what the page has.
     #[serde(default)]
     pub items: Option<u32>,
+    /// Paragraphs given new text (index into `Session::text_lists`).
+    #[serde(default)]
+    pub text: Option<u32>,
+    /// Images, form objects and paths moved, resized, replaced or deleted
+    /// (index into `Session::object_lists`).
+    #[serde(default)]
+    pub objects: Option<u32>,
+    /// Links added, changed or deleted (index into `Session::link_lists`).
+    #[serde(default)]
+    pub links: Option<u32>,
 }
 
 impl PageSlot {
@@ -95,6 +105,9 @@ pub(super) fn identity(n: u32) -> Vec<PageSlot> {
             decor: Vec::new(),
             ocr: None,
             items: None,
+            text: None,
+            objects: None,
+            links: None,
         })
         .collect()
 }
@@ -109,6 +122,9 @@ pub(super) fn is_identity(order: &[PageSlot], n: u32) -> bool {
                 && s.decor.is_empty()
                 && s.ocr.is_none()
                 && s.items.is_none()
+                && s.text.is_none()
+                && s.objects.is_none()
+                && s.links.is_none()
         })
 }
 
@@ -193,6 +209,13 @@ pub(crate) fn page_dict<S: Source>(f: &PdfFile<S>, page: Ref) -> Result<Dict, Pd
         }
         parent = pd.get(b"Parent").and_then(Obj::as_ref);
     }
+    // Contents written as a reference to an array: the array itself, so
+    // streams can be added to it (an array inside an array draws nothing).
+    if let Some(Obj::Ref(r)) = d.get(b"Contents").cloned()
+        && let Ok(a @ Obj::Array(_)) = f.get(r)
+    {
+        d.set(b"Contents", a);
+    }
     for k in [&b"MediaBox"[..], b"CropBox", b"Rotate"] {
         // Values written once as references are read now.
         if let Some(Obj::Ref(r)) = d.get(k).cloned() {
@@ -208,7 +231,7 @@ pub(crate) fn page_dict<S: Source>(f: &PdfFile<S>, page: Ref) -> Result<Dict, Pd
         Some(r) => f.resolve(r)?.as_dict().cloned().unwrap_or_default(),
         None => Dict::default(),
     };
-    for k in [&b"Font"[..], b"ExtGState"] {
+    for k in [&b"Font"[..], b"ExtGState", b"XObject"] {
         if let Some(Obj::Ref(r)) = res.get(k).cloned() {
             res.set(k, f.get(r)?);
         }
@@ -480,6 +503,9 @@ impl Session {
                 decor: Vec::new(),
                 ocr: None,
                 items: None,
+                text: None,
+                objects: None,
+                links: None,
             })
             .collect();
         order.splice(at..at, slots);
@@ -687,7 +713,11 @@ impl Session {
         let mut recognised: Vec<(usize, u32)> = Vec::new();
         // Pages with items: where their dictionary is, and the items.
         let mut itemed: Vec<(usize, Arc<Vec<super::Item>>)> = Vec::new();
+        // Pages with edited text: where their dictionary is, the base page, the edits.
+        let mut edited: Vec<super::text::ContentEdits> = Vec::new();
         let mut foreign_seen: HashSet<(u32, u32)> = HashSet::new();
+        // Pages with links to write once every page has its object.
+        let mut linked: Vec<(Ref, Vec<(Ref, super::links::LinkEdit)>)> = Vec::new();
         for s in order {
             // The page object, its dictionary, its annotations now, and whether to write it.
             let (page_ref, mut dict, mut list, write) = match &s.src {
@@ -718,6 +748,9 @@ impl Session {
                             || !s.decor.is_empty()
                             || s.ocr.is_some()
                             || s.items.is_some()
+                            || s.text.is_some()
+                            || s.objects.is_some()
+                            || s.links.is_some()
                             || self.flattened
                             || touched.contains(&s.key);
                         let dict = if write { page_dict(&self.base, r)? } else { raw };
@@ -806,6 +839,12 @@ impl Session {
             if !write {
                 continue;
             }
+            if let Some(k) = s.links {
+                let planned = self.plan_links(k, &mut list, &mut out);
+                if !planned.is_empty() {
+                    linked.push((page_ref, planned));
+                }
+            }
             // Annotations that change on this page.
             for (id, e) in &self.entries {
                 let a = e.annot();
@@ -874,6 +913,12 @@ impl Session {
                     decorated.push((out.objects.len(), decor::lay_out(&ds, frame, index, order.len())));
                 }
             }
+            if structural
+                && (s.text.is_some() || s.objects.is_some())
+                && let PageSrc::Base(n) = s.src
+            {
+                edited.push((out.objects.len(), n, s.text, s.objects));
+            }
             if structural && let Some(k) = s.ocr {
                 recognised.push((out.objects.len(), k));
             }
@@ -886,6 +931,13 @@ impl Session {
                 }
             }
             out.objects.push((page_ref, Obj::Dict(dict)));
+        }
+        for (page, links) in &linked {
+            self.write_links(*page, links, &|key| page_refs.get(&key).copied(), &mut out);
+        }
+        // Edited text first: it rewrites the page's own content streams.
+        if !edited.is_empty() {
+            self.draw_content_edits(&edited, &mut out).map_err(|e| PdfError::Damaged(e.to_string()))?;
         }
         if !recognised.is_empty() {
             self.draw_ocr(&recognised, &mut out);
@@ -913,7 +965,7 @@ impl Session {
                 for k in [&b"Outlines"[..], b"StructTreeRoot", b"MarkInfo", b"PageLabels", b"OpenAction", b"PageMode"] {
                     c.remove(k);
                 }
-            } else {
+            } else if self.outline_at.is_none() {
                 self.retarget_outline(order, &base_pages, &page_refs, &mut out)?;
                 // Page labels are given by position: after pages move they
                 // would name the wrong pages, so readers number pages plainly.
@@ -923,6 +975,11 @@ impl Session {
                     cat.get_or_insert_with(|| catalog.as_dict().cloned().unwrap_or_default()).remove(b"PageLabels");
                 }
             }
+        }
+        // Bookmarks changed in this session: written afresh.
+        if !export && let Some(outline) = self.write_outline(&page_refs, &mut out) {
+            cat.get_or_insert_with(|| catalog.as_dict().cloned().unwrap_or_default())
+                .set(b"Outlines", Obj::Ref(outline));
         }
         self.field_objects(&mut out, &mut cat, catalog.as_dict())?;
         if self.flattened {

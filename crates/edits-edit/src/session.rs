@@ -16,17 +16,26 @@ use crate::model::{Annot, AnnotId};
 use crate::pdf::object::encode_text;
 use crate::pdf::{Dict, FileSource, Obj, PdfError, PdfFile, Ref, write};
 
+mod bookmarks;
 mod decor;
 mod fields;
 mod flatten;
 mod items;
+mod links;
+mod objects;
 mod ocr;
 mod pages;
+mod text;
+pub use bookmarks::{Bookmark, BookmarkOp};
 pub use decor::Decor;
 pub use fields::{FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families};
+pub use links::{LinkChange, LinkEdit, PageLink, Target};
+pub use objects::{ObjChange, ObjEdit, PageObject};
 pub use ocr::{OcrLayer, OcrWord};
+pub(crate) use pages::page_dict;
 pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
+pub use text::{ParaStyle, Paragraph, StylePatch, TextEdit};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
@@ -83,6 +92,11 @@ enum Command {
     Pages {
         from: usize,
         to: usize,
+    },
+    /// The bookmarks changed (indexes into `Session::outlines`; None: the file's own).
+    Outline {
+        from: Option<usize>,
+        to: Option<usize>,
     },
 }
 
@@ -148,6 +162,16 @@ pub struct Recovery {
     #[serde(default)]
     item_lists: Vec<Arc<Vec<Item>>>,
     #[serde(default)]
+    text_lists: Vec<Arc<Vec<TextEdit>>>,
+    #[serde(default)]
+    object_lists: Vec<Arc<Vec<ObjEdit>>>,
+    #[serde(default)]
+    link_lists: Vec<Arc<Vec<LinkEdit>>>,
+    #[serde(default)]
+    outlines: Vec<Arc<Vec<Bookmark>>>,
+    #[serde(default)]
+    outline_at: Option<usize>,
+    #[serde(default)]
     next_item: u32,
     #[serde(default)]
     field_values: Vec<(Ref, fields::FieldEntry)>,
@@ -198,6 +222,16 @@ pub struct Session {
     ocr: Vec<Arc<OcrLayer>>,
     /// Page items lists (each change makes a new one).
     item_lists: Vec<Arc<Vec<Item>>>,
+    /// Edited paragraphs' lists (each change makes a new one).
+    text_lists: Vec<Arc<Vec<TextEdit>>>,
+    /// Lists of objects moved, resized, replaced or deleted.
+    object_lists: Vec<Arc<Vec<ObjEdit>>>,
+    /// Lists of links added, changed or deleted.
+    link_lists: Vec<Arc<Vec<LinkEdit>>>,
+    /// Bookmark trees, one per change; `outline_at` is the current one
+    /// (None: the file's own outline).
+    outlines: Vec<Arc<Vec<Bookmark>>>,
+    outline_at: Option<usize>,
     /// Items saved in the base file, by base page, read when first asked for.
     saved: HashMap<u32, Option<Vec<Item>>>,
     next_item: u32,
@@ -254,6 +288,11 @@ impl Session {
             decors: Vec::new(),
             ocr: Vec::new(),
             item_lists: Vec::new(),
+            text_lists: Vec::new(),
+            object_lists: Vec::new(),
+            link_lists: Vec::new(),
+            outlines: Vec::new(),
+            outline_at: None,
             saved: HashMap::new(),
             next_item: 0,
             redraw: BTreeSet::new(),
@@ -319,6 +358,11 @@ impl Session {
             decors: self.decors.clone(),
             ocr: self.ocr.clone(),
             item_lists: self.item_lists.clone(),
+            text_lists: self.text_lists.clone(),
+            object_lists: self.object_lists.clone(),
+            link_lists: self.link_lists.clone(),
+            outlines: self.outlines.clone(),
+            outline_at: self.outline_at,
             next_item: self.next_item,
             field_values: fields::to_list(&self.field_values),
             flattened: self.flattened,
@@ -369,6 +413,11 @@ impl Session {
             self.decors = r.decors;
             self.ocr = r.ocr;
             self.item_lists = r.item_lists;
+            self.text_lists = r.text_lists;
+            self.object_lists = r.object_lists;
+            self.link_lists = r.link_lists;
+            self.outlines = r.outlines;
+            self.outline_at = r.outline_at.filter(|&k| k < self.outlines.len());
             self.next_item = r.next_item;
             self.reindex();
             self.layout_changed = true;
@@ -534,6 +583,10 @@ impl Session {
                     .filter(|f| f.obj == obj)
                     .flat_map(|f| f.widgets.iter().map(|w| w.page))
                     .collect()
+            }
+            Command::Outline { from, to } => {
+                self.outline_at = if backwards { from } else { to };
+                Vec::new()
             }
             Command::Flatten { on } => {
                 self.flattened = on != backwards;

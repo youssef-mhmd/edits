@@ -8,13 +8,16 @@ mod bench;
 mod edit;
 mod forms;
 mod items;
+mod linkedit;
 mod nav;
+mod objedit;
 mod ocr;
 mod pages;
 #[cfg(windows)]
 mod shm;
 mod state;
 mod text;
+mod textedit;
 mod tiles;
 
 use std::path::PathBuf;
@@ -275,6 +278,13 @@ pub fn run() {
             state::load_signatures,
             state::save_signatures,
             state::picture_data_url,
+            textedit::paragraphs_page,
+            textedit::paragraph_set,
+            objedit::objects_page,
+            objedit::object_set,
+            linkedit::links_page,
+            linkedit::link_set,
+            linkedit::bookmark_edit,
             items::items_page,
             items::items_set,
             items::item_picture,

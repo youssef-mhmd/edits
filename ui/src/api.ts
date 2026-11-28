@@ -77,6 +77,41 @@ export interface Link {
 }
 
 export const outline = (doc: number) => invoke<OutlineItem[]>("outline", { doc });
+
+/** Where an edited link or bookmark goes (M7): a page index and the top of the view (points), or a web address. */
+export type EditTarget =
+  | { type: "page"; page: number; top: number | null }
+  | { type: "uri"; uri: string }
+  | { type: "other"; what: string };
+
+/** A link as it can be edited: its box in page fractions. */
+export interface LinkView {
+  id: string;
+  rect: number[];
+  target: EditTarget;
+  edited: boolean;
+}
+
+export interface LinkChange {
+  rect?: number[];
+  target?: EditTarget;
+  delete?: boolean;
+}
+
+export const linksPage = (doc: number, page: number) => invoke<LinkView[]>("links_page", { doc, page });
+/** Changes link `id`, or adds one when `id` is null; returns the link's id. */
+export const linkSet = (doc: number, page: number, id: string | null, change: LinkChange) =>
+  invoke<Changed & { id: string }>("link_set", { doc, page, id, change });
+
+/** A change to the bookmarks; paths are indexes from the top level down. */
+export type BookmarkOp =
+  | { op: "add"; at: number[]; title: string; page: number; top: number | null }
+  | { op: "rename"; path: number[]; title: string }
+  | { op: "retarget"; path: number[]; page: number; top: number | null }
+  | { op: "delete"; path: number[] }
+  | { op: "move"; path: number[]; to: number[] };
+
+export const bookmarkEdit = (doc: number, op: BookmarkOp) => invoke<Changed>("bookmark_edit", { doc, op });
 export const pageLinks = (doc: number, page: number) => invoke<Link[]>("page_links", { doc, page });
 export const loadState = () => invoke<unknown>("load_state");
 export const saveState = (state: unknown) => invoke<void>("save_state", { state });
@@ -512,6 +547,69 @@ export interface ItemView {
 export interface ItemsChanged extends Changed {
   items: ItemView[];
 }
+
+/** A paragraph already on a page (M7): geometry in page fractions, sizes in points. */
+export interface ParagraphView {
+  id: string;
+  text: string;
+  rect: [number, number, number, number];
+  size: number;
+  spacing: number;
+  /** First-line indent, as a fraction of the page width. */
+  indent: number;
+  align: "left" | "right" | "center" | "justify";
+  color: number[];
+  family: string;
+  bold: boolean;
+  italic: boolean;
+  /** Why it cannot be edited; null when it can. */
+  refused: "form" | "invisible" | "rtl" | "turned" | "unknown" | null;
+  /** The font the file uses, and when it is not installed, what is used instead. */
+  pdf_font: string;
+  substitute: string | null;
+  /** The characters the file's own font can draw (text made only of these is set in it). */
+  own_chars: string | null;
+  /** Parts are in another font or size; a changed line takes the main style. */
+  mixed: boolean;
+  edited: boolean;
+}
+
+export const paragraphsPage = (doc: number, page: number) =>
+  invoke<ParagraphView[]>("paragraphs_page", { doc, page });
+/** A change of a paragraph's look; fields left out stay as they are. */
+export interface ParaStylePatch {
+  family?: string;
+  bold?: boolean;
+  italic?: boolean;
+  size?: number;
+  color?: number[];
+  align?: ParagraphView["align"];
+}
+/** New text, a new look, or both (one undo step). */
+export const paragraphSet = (
+  doc: number,
+  page: number,
+  id: string,
+  text: string | null,
+  style: ParaStylePatch | null = null,
+) => invoke<Changed>("paragraph_set", { doc, page, id, text, style });
+
+/** A picture, form object or path on a page (M7), its box in page fractions. */
+export interface ObjectView {
+  id: string;
+  kind: "image" | "form" | "path";
+  rect: number[];
+  /** Why it cannot be changed; null when it can. */
+  refused: "clip" | null;
+  edited: boolean;
+}
+
+export type ObjectChange =
+  { type: "place"; rect: number[] } | { type: "delete" } | { type: "replace"; picture: number };
+
+export const objectsPage = (doc: number, page: number) => invoke<ObjectView[]>("objects_page", { doc, page });
+export const objectSet = (doc: number, page: number, id: string, change: ObjectChange) =>
+  invoke<Changed>("object_set", { doc, page, id, change });
 
 export const itemsPage = (doc: number, page: number) => invoke<ItemView[]>("items_page", { doc, page });
 export const itemsSet = (doc: number, page: number, items: ItemView[]) =>

@@ -29,9 +29,14 @@ import {
   type Transport,
   type Changed,
   type ItemView,
+  type LinkView,
+  type ObjectView,
+  type ParagraphView,
   type TableData,
 } from "./api";
 import { ItemLayer, isItemTool, type ItemDefaults, type ItemTool } from "./items";
+import { BoxEdits, linkSource, objectSource, type Box as EditBox } from "./objedit";
+import { TextEdits } from "./textedit";
 import { t as tr } from "./i18n.svelte";
 import { caretAt, cleanCopy, lineAt, overText, rangeRects, wordAt, type LoadedText } from "./textgeom";
 
@@ -75,6 +80,12 @@ export type Tool =
   | "cross"
   | "sign"
   | "snip"
+  /** Edit text already on the page. */
+  | "etext"
+  /** Move, resize, replace or delete pictures and drawings on the page. */
+  | "eobj"
+  /** Add, move, resize, retarget or delete links. */
+  | "elink"
   | ItemTool;
 
 /** Tools that place something where the page is clicked (or a box is dragged). */
@@ -354,6 +365,12 @@ export class Viewer {
   onItemsChanged: (c: Changed) => void = () => {};
   /** The chosen page items changed. */
   onItemSelection: (items: ItemView[]) => void = () => {};
+  /** The paragraph open for writing (with its look so far), or null. */
+  onParagraph: (p: ParagraphView | null) => void = () => {};
+  /** The chosen picture or drawing of "Edit objects", or null. */
+  onObject: (o: { page: number; obj: ObjectView } | null) => void = () => {};
+  /** The chosen link of "Links", or null. */
+  onLink: (o: { page: number; obj: LinkView } | null) => void = () => {};
   /** Asks for a picture file for a picture item. */
   pickPicture: () => Promise<string | null> = async () => null;
   /** Opens the table editor for a table item on `page`. */
@@ -392,6 +409,44 @@ export class Viewer {
     defaults: () => this.itemDefaults(),
     margins: () => this.margins,
   });
+  /** Text already on the page, edited in place. */
+  readonly textEdits: TextEdits = new TextEdits({
+    doc: () => this.info.doc,
+    zoom: () => this._zoom,
+    layer: (i) => this.views.get(i)?.ilayer ?? null,
+    changed: (c) => this.onItemsChanged(c),
+    error: (e) => this.onError(e),
+    editing: (p) => this.onParagraph(p),
+  });
+  /** Pictures and drawings already on the page, moved, resized, replaced or deleted. */
+  readonly objEdits = new BoxEdits<ObjectView>(
+    {
+      doc: () => this.info.doc,
+      layer: (i) => this.views.get(i)?.ilayer ?? null,
+      changed: (c) => this.onItemsChanged(c),
+      error: (e) => this.onError(e),
+      chosen: (o) => this.onObject(o),
+    },
+    objectSource,
+  );
+  /** Links, added, moved, resized, given another target or deleted. */
+  readonly linkEdits = new BoxEdits<LinkView>(
+    {
+      doc: () => this.info.doc,
+      layer: (i) => this.views.get(i)?.ilayer ?? null,
+      changed: (c) => this.onItemsChanged(c),
+      error: (e) => this.onError(e),
+      chosen: (o) => this.onLink(o),
+    },
+    linkSource,
+  );
+
+  /** The box tool in use ("Edit objects" or "Links"), if any. */
+  get boxEdits(): BoxEdits<EditBox> | null {
+    if (this._tool === "eobj") return this.objEdits as unknown as BoxEdits<EditBox>;
+    if (this._tool === "elink") return this.linkEdits as unknown as BoxEdits<EditBox>;
+    return null;
+  }
   private _tool: Tool = "select";
   /** Stroke width (points), fill and opacity for drawing tools. */
   drawStyle: { width: number; fill: number[] | null; color: number[] } = {
@@ -446,6 +501,9 @@ export class Viewer {
     if (active === this.active) return;
     this.active = active;
     if (!active) {
+      this.textEdits.finish();
+      this.objEdits.clear();
+      this.linkEdits.clear();
       this.hiddenAt = this.position();
       cancelAnimationFrame(this.frame);
       this.frame = 0;
@@ -933,7 +991,15 @@ export class Viewer {
    * removed, undone). What is on screen stays until the new renders arrive.
    */
   invalidatePages(pages: number[]) {
+    this.textEdits.forget(pages);
+    this.objEdits.forget(pages);
+    this.linkEdits.forget(pages);
     for (const i of pages) {
+      // Links may have changed too.
+      if (this.links.has(i)) {
+        this.links.delete(i);
+        if (this.views.has(i)) this.loadLinks(i);
+      }
       this.pageVer.set(i, this.ver(i) + 1);
       this.previewBlobs.delete(i);
       this.errors.delete(i);
@@ -1326,6 +1392,19 @@ export class Viewer {
     if (!at) return;
     e.preventDefault();
     this.scroller.focus();
+    if (this._tool === "etext") {
+      if (!this.editor) return;
+      this.selectAnnot(null);
+      void this.textEdits.down(at.page, at.fx, at.fy);
+      return;
+    }
+    const boxes = this.boxEdits;
+    if (boxes) {
+      if (!this.editor) return;
+      this.selectAnnot(null);
+      void boxes.down(at.page, at.fx, at.fy, e);
+      return;
+    }
     if (isItemTool(this._tool)) {
       if (!this.editor) return;
       this.selectAnnot(null);
@@ -1383,6 +1462,11 @@ export class Viewer {
   }
 
   private onDrag = (e: MouseEvent) => {
+    const boxes = this.boxEdits;
+    if (boxes?.busy) {
+      boxes.drag(e);
+      return;
+    }
     if (this.items.busy) {
       const at = this.pointToPage(e.clientX, e.clientY);
       if (at) this.items.drag(at.page, at.fx, at.fy, e);
@@ -1405,6 +1489,7 @@ export class Viewer {
   };
 
   private onMouseUp = () => {
+    this.boxEdits?.up();
     if (this.items.busy) this.items.up();
     this.dragging = false;
     const g = this.gesture;
@@ -1415,6 +1500,21 @@ export class Viewer {
   /** The text cursor over text, so it is clear what can be selected. */
   private onHover(e: MouseEvent) {
     if (this.dragging || this.gesture) return;
+    if (this._tool === "etext") {
+      this.scroller.style.cursor = "text";
+      const at = this.pointToPage(e.clientX, e.clientY);
+      if (at) void this.textEdits.hover(at.page, at.fx, at.fy);
+      else this.textEdits.clearHover();
+      return;
+    }
+    const boxes = this.boxEdits;
+    if (boxes) {
+      this.scroller.style.cursor = "default";
+      const at = this.pointToPage(e.clientX, e.clientY);
+      if (at) void boxes.hover(at.page, at.fx, at.fy);
+      else boxes.clearHover();
+      return;
+    }
     if (this._tool !== "select") {
       this.scroller.style.cursor = "crosshair";
       return;
@@ -1583,12 +1683,19 @@ export class Viewer {
   }
 
   set tool(t: Tool) {
+    if (t !== "etext") {
+      this.textEdits.finish();
+      this.textEdits.clearHover();
+    }
+    if (t !== "eobj") this.objEdits.clear();
+    if (t !== "elink") this.linkEdits.clear();
     this._tool = t;
     if (t !== "select") {
       this.selectAnnot(null);
       this.items.clear();
     }
-    this.scroller.style.cursor = t === "select" ? "" : "crosshair";
+    this.scroller.style.cursor =
+      t === "select" ? "" : t === "etext" ? "text" : t === "eobj" || t === "elink" ? "default" : "crosshair";
   }
 
   get selectedAnnot(): AnnotView | null {
@@ -2134,7 +2241,8 @@ export class Viewer {
       a.href = target.kind === "uri" ? target.uri : "#";
       a.addEventListener("click", (e) => {
         e.preventDefault();
-        this.follow(target);
+        // Other tools work on the page under the link.
+        if (this._tool === "select") this.follow(target);
       });
       v.el.append(a);
       return a;

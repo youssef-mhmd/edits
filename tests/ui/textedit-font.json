@@ -1,0 +1,41 @@
+[
+  {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button')].find(b => b.getAttribute('aria-label') === label || b.title === label); __viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => window.__p = p.find(q => q.text.startsWith('Department of the Treasury'))); 1",
+    "wait": 1500,
+    "log": "[__p.text, __p.pdf_font, __p.substitute, (__p.own_chars ?? '').length]"
+  },
+  {
+    "drag": "(() => { const r = __p.rect; const [x, y] = __pp(0, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2); return [x, y, x, y]; })()",
+    "wait": 800,
+    "log": "[!!document.querySelector('.tedit'), document.querySelector('.tnote')?.hidden]"
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); a.value = a.value.replace('Service', 'Agency'); a.dispatchEvent(new Event('input')); 1",
+    "wait": 200,
+    "log": "[document.querySelector('.tnote')?.hidden]"
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); a.value = a.value + ' \u2192'; a.dispatchEvent(new Event('input')); 1",
+    "wait": 200,
+    "log": "[document.querySelector('.tnote')?.hidden, document.querySelector('.tnote')?.textContent]",
+    "shot": "textedit-font-1-missing"
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); a.value = a.value.replace(' \u2192', ''); a.dispatchEvent(new Event('input')); 1",
+    "wait": 200,
+    "log": "[document.querySelector('.tnote')?.hidden]"
+  },
+  {
+    "key": "Enter",
+    "ctrl": true,
+    "vk": 13,
+    "wait": 2500,
+    "log": "[!!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error']",
+    "shot": "textedit-font-2-saved"
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__q = p.find(q => q.edited)); 1",
+    "wait": 800,
+    "log": "[__q?.text]"
+  }
+]
