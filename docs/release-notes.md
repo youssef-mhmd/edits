@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.8.0 (2026-11-29)
+
+Edit Arabic text.
+
+- Edit text now works on Arabic paragraphs, and on paragraphs that mix Arabic with English and numbers. You write right to left, and the cursor moves through mixed text as it is shown.
+- Letters are joined and shaped properly. Only the lines you change are drawn again; the rest of the page stays exactly as it was.
+- When the file's Arabic font is not on your computer, edits picks the closest one you have, by style (Naskh, Kufi and sans, Ruqaa, Nastaliq) and by how wide it sets the text, and tells you which.
+- Correct scanned pages: with Edit text, click a line of a scanned page (edits recognises the page first if needed), fix the words, and the line is covered and written again in the scan's ink colour, on its baseline, at the size of its letters. Search then finds the corrected text.
+- Arabic text from PDFs made by Word and by Chrome reads back in the right order: presentation forms, lam-alef, diacritics on the right letter, brackets the right way round, and letters drawn in pieces (Noto Naskh in Chrome) are read as letters.
+
 ## 0.7.0 (2026-11-28)
 
 Edit what is already in a PDF.

@@ -249,6 +249,8 @@ Notes:
 
 Done when: the M7 test passes for Arabic PDFs from Word and from common Arabic publishing tools, and a line in a scanned page can be corrected.
 
+Release 0.8 published 2026-11-29 (notes in [release-notes.md](release-notes.md)). As for 0.7, files saved with the new edits were not opened in Chrome, Edge or Acrobat Reader before the release; check them.
+
 Status 2026-11-29: done. Every item is ticked: Arabic paragraphs in Word documents and in Chrome-made files (Noto Naskh, letters drawn in parts) are edited in place with only the changed lines drawn again, and a line on a scanned page is corrected (tests/ui/scan-edit.json).
 
 Notes:
