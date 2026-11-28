@@ -123,6 +123,28 @@ pub fn rewrite_page(
     content: &super::PageContent,
     remove: &[super::layout::GlyphRef],
 ) -> Result<BTreeMap<usize, Vec<u8>>, String> {
+    rewrite_page_with(content, remove, &[])
+}
+
+/// Operators of a page content stream to write as something else.
+#[derive(Debug, Clone)]
+pub struct Splice {
+    /// The page's content stream.
+    pub stream: usize,
+    /// Operator indexes in it.
+    pub ops: std::ops::Range<usize>,
+    /// What to write instead; `{}` stands for the operators' own bytes.
+    pub with: String,
+}
+
+/// As `rewrite_page`, and with `splices` written in place of their
+/// operators. A splice may not overlap another or a text operator that
+/// loses glyphs.
+pub fn rewrite_page_with(
+    content: &super::PageContent,
+    remove: &[super::layout::GlyphRef],
+    splices: &[Splice],
+) -> Result<BTreeMap<usize, Vec<u8>>, String> {
     use super::{Element, StreamId};
     let mut per_stream: BTreeMap<usize, BTreeMap<usize, BTreeSet<usize>>> = BTreeMap::new();
     for g in remove {
@@ -130,24 +152,62 @@ pub fn rewrite_page(
         let StreamId::Page(s) = run.src.stream else { return Err("the text is inside a form object".into()) };
         per_stream.entry(s).or_default().entry(run.src.ops.start).or_default().insert(g.g);
     }
+    let mut streams: BTreeSet<usize> = per_stream.keys().copied().collect();
+    streams.extend(splices.iter().map(|s| s.stream));
     let mut out = BTreeMap::new();
-    for (s, remove) in per_stream {
+    for s in streams {
         let data = content.data.get(s).ok_or("no such stream")?;
         let ops = super::lex::ops(data);
-        let runs: BTreeMap<usize, &TextRun> = content
-            .elements
-            .iter()
-            .filter_map(|e| match e {
-                Element::Text(r) if r.src.stream == StreamId::Page(s) && remove.contains_key(&r.src.ops.start) => {
-                    Some((r.src.ops.start, r))
-                }
-                _ => None,
-            })
-            .collect();
-        let (bytes, kept) = remove_glyphs(data, &ops, &runs, &remove);
-        if !kept.is_empty() {
-            return Err(format!("{} text operators could not be rewritten", kept.len()));
+        // Byte spans to write again, each with its new bytes.
+        let mut edits: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+        if let Some(remove) = per_stream.get(&s) {
+            for (&i, glyphs) in remove {
+                let run = content.elements.iter().find_map(|e| match e {
+                    Element::Text(r) if r.src.stream == StreamId::Page(s) && r.src.ops.start == i => Some(r),
+                    _ => None,
+                });
+                let (Some(op), Some(run)) = (ops.get(i), run) else {
+                    return Err("a text operator could not be found".into());
+                };
+                let text = rewrite_op(op, run, glyphs).ok_or("a text operator could not be rewritten")?;
+                edits.push((op.span.0, op.span.1, text.into_bytes()));
+            }
         }
+        for sp in splices.iter().filter(|sp| sp.stream == s) {
+            let (Some(first), Some(last)) = (ops.get(sp.ops.start), sp.ops.end.checked_sub(1).and_then(|e| ops.get(e)))
+            else {
+                return Err("an object's operators could not be found".into());
+            };
+            let (a, b) = (first.span.0, last.span.1);
+            if a > b || b > data.len() {
+                return Err("an object's operators could not be found".into());
+            }
+            let mut with = Vec::new();
+            match sp.with.split_once("{}") {
+                Some((pre, post)) => {
+                    with.extend_from_slice(pre.as_bytes());
+                    with.extend_from_slice(&data[a..b]);
+                    with.extend_from_slice(post.as_bytes());
+                }
+                None => with.extend_from_slice(sp.with.as_bytes()),
+            }
+            edits.push((a, b, with));
+        }
+        edits.sort_by_key(|e| e.0);
+        let mut bytes = Vec::with_capacity(data.len());
+        let mut at = 0;
+        for (a, b, with) in edits {
+            if a < at {
+                return Err("two edits of the same operators".into());
+            }
+            bytes.extend_from_slice(&data[at..a]);
+            // Kept apart from the operators around them.
+            bytes.push(b' ');
+            bytes.extend_from_slice(&with);
+            bytes.push(b' ');
+            at = b;
+        }
+        bytes.extend_from_slice(&data[at..]);
         out.insert(s, bytes);
     }
     Ok(out)

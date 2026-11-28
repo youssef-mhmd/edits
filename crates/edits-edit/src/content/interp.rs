@@ -16,6 +16,16 @@ pub type Matrix = [f64; 6];
 
 pub const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
+/// The matrix that undoes `m`; None when it squashes the plane flat.
+pub fn invert(m: &Matrix) -> Option<Matrix> {
+    let det = m[0] * m[3] - m[1] * m[2];
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let (a, b, c, d) = (m[3] / det, -m[1] / det, -m[2] / det, m[0] / det);
+    Some([a, b, c, d, -(m[4] * a + m[5] * c), -(m[4] * b + m[5] * d)])
+}
+
 /// `a` then `b` (row vectors, as PDF writes them: [x y 1] × M).
 pub fn mul(a: &Matrix, b: &Matrix) -> Matrix {
     [
@@ -114,6 +124,8 @@ pub struct Interp<'f, S: Source> {
     forms_open: HashSet<Ref>,
     path: BBox,
     path_start: Option<usize>,
+    /// `W` or `W*` came with the path being built.
+    path_clip: bool,
     glyphs: usize,
     pub elements: Vec<Element>,
     pub warnings: Vec<String>,
@@ -131,6 +143,7 @@ impl<'f, S: Source> Interp<'f, S> {
             forms_open: HashSet::new(),
             path: BBox::empty(),
             path_start: None,
+            path_clip: false,
             glyphs: 0,
             elements: Vec::new(),
             warnings: Vec::new(),
@@ -292,16 +305,19 @@ impl<'f, S: Source> Interp<'f, S> {
                 let start = self.path_start.take().unwrap_or(i);
                 let bbox = std::mem::replace(&mut self.path, BBox::empty());
                 let name = op.name.as_slice();
+                let clip = std::mem::take(&mut self.path_clip);
                 if name != b"n" && !bbox.is_empty() {
                     self.elements.push(Element::Path(PathEl {
                         bbox: bbox.f32(),
                         stroke: matches!(name, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*"),
                         fill: !matches!(name, b"S" | b"s"),
+                        clip,
+                        ctm: self.gs.ctm,
                         src: Self::src(stream, start..i + 1),
                     }));
                 }
             }
-            b"W" | b"W*" => {}
+            b"W" | b"W*" => self.path_clip = true,
             b"sh" => {
                 self.elements.push(Element::Shading(Self::src(stream, i..i + 1)));
             }
@@ -495,6 +511,7 @@ impl<'f, S: Source> Interp<'f, S> {
                 self.elements.push(Element::Form {
                     bbox: bbox.f32(),
                     name: name.clone(),
+                    ctm: self.gs.ctm,
                     src: Self::src(stream, i..i + 1),
                 });
                 let Some(r) = r else { return };

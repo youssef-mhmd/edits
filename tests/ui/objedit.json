@@ -1,0 +1,56 @@
+[
+  {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button')].find(b => b.getAttribute('aria-label') === label || b.title === label); __viewer.fitPage(); __viewer.goToPage(0); __btn('Move, resize, replace or delete pictures and drawings on the page').click(); __viewer.objEdits.objects(0).then(o => { window.__o = o; window.__img = o.find(x => x.kind === 'image'); const inside = (x, y, r) => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]; const area = r => (r[2] - r[0]) * (r[3] - r[1]); const r = __img.rect; for (let fy = r[1] + 0.05; fy < r[3]; fy += 0.03) for (let fx = r[0] + 0.05; fx < r[2]; fx += 0.03) { if (!o.some(x => x !== __img && inside(fx, fy, x.rect) && area(x.rect) < area(r))) { window.__at = [fx, fy]; return; } } }); 1",
+    "wait": 1500,
+    "log": "[__viewer.tool, __o.length, __o.map(o => o.kind).join(','), __img.rect.map(v => v.toFixed(3)), __at.map(v => v.toFixed(3))]"
+  },
+  {
+    "drag": "(() => { const [x, y] = __pp(0, __at[0], __at[1]); return [x, y, x, y]; })()",
+    "wait": 800,
+    "log": "[!!document.querySelector('.tobj.chosen'), document.querySelector('.rtab.on')?.textContent.trim(), document.querySelector('.objbar')?.textContent.trim().slice(0, 40)]",
+    "shot": "objedit-1-chosen"
+  },
+  {
+    "drag": "(() => { const [x, y] = __pp(0, __at[0], __at[1]); return [x, y, x + 60, y + 40]; })()",
+    "wait": 2500,
+    "log": "[document.querySelector('.toast')?.textContent ?? 'no error', !!document.querySelector('.tab .dirty')]",
+    "shot": "objedit-2-moved"
+  },
+  {
+    "eval": "__viewer.objEdits.objects(0).then(o => window.__m = o.find(x => x.id === __img.id)); 1",
+    "wait": 800,
+    "log": "[__m.edited, (__m.rect[0] - __img.rect[0]).toFixed(3), (__m.rect[1] - __img.rect[1]).toFixed(3), ((__m.rect[2] - __m.rect[0]) - (__img.rect[2] - __img.rect[0])).toFixed(4)]"
+  },
+  {
+    "key": "Delete",
+    "vk": 46,
+    "wait": 2500,
+    "log": "[!!document.querySelector('.tobj.chosen'), document.querySelector('.toast')?.textContent ?? 'no error']"
+  },
+  {
+    "eval": "__viewer.objEdits.objects(0).then(o => window.__d = o); 1",
+    "wait": 800,
+    "log": "[__d.length, __d.some(x => x.id === __img.id)]",
+    "shot": "objedit-3-deleted"
+  },
+  {
+    "eval": "__btn('Undo').click(); 1",
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.objEdits.objects(0).then(o => window.__u = o.find(x => x.id === __img.id)); 1",
+    "wait": 800,
+    "log": "[!!__u, __u?.edited, (__u.rect[0] - __img.rect[0]).toFixed(3)]"
+  },
+  {
+    "drag": "(() => { const r = __u.rect; const [x, y] = __pp(0, __at[0] + (r[0] - __img.rect[0]), __at[1] + (r[1] - __img.rect[1])); return [x, y, x, y]; })()",
+    "wait": 800,
+    "log": "[!!document.querySelector('.tobj.chosen')]"
+  },
+  {
+    "eval": "__viewer.pickPicture = async () => 'src-tauri/icons/128x128.png'; [...document.querySelectorAll('.objbar button')].find(b => b.textContent.includes('Replace')).click(); 1",
+    "wait": 2500,
+    "log": "[document.querySelector('.toast')?.textContent ?? 'no error']",
+    "shot": "objedit-4-replaced"
+  }
+]

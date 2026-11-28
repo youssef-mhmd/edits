@@ -362,6 +362,52 @@ body,
   background: none;
 }
 
+/* "Edit objects": the object under the pointer, and the chosen one with its corners. */
+.ilayer > .tobj {
+  position: absolute;
+  outline: 1.5px dashed var(--accent);
+  outline-offset: 1px;
+}
+
+.ilayer > .tobj.refused {
+  outline-color: var(--muted);
+}
+
+.ilayer > .tobj.chosen {
+  outline-style: solid;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.ilayer > .tobj > .ograb {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  margin: -5px;
+  border: 1.5px solid var(--accent);
+  border-radius: 2px;
+  background: var(--ribbon);
+}
+
+.tobj > .ograb.nw {
+  left: 0;
+  top: 0;
+}
+
+.tobj > .ograb.ne {
+  right: 0;
+  top: 0;
+}
+
+.tobj > .ograb.se {
+  right: 0;
+  bottom: 0;
+}
+
+.tobj > .ograb.sw {
+  left: 0;
+  bottom: 0;
+}
+
 .ilayer > .tnote {
   position: absolute;
   padding: 2px 8px;

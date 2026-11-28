@@ -118,6 +118,10 @@ pub struct PathEl {
     pub bbox: [f32; 4],
     pub stroke: bool,
     pub fill: bool,
+    /// The path also sets the clip (`W`): what follows depends on it.
+    pub clip: bool,
+    /// User space at its operators (the CTM).
+    pub ctm: Matrix,
     /// From the first path operator to the painting operator.
     pub src: Src,
 }
@@ -130,6 +134,8 @@ pub enum Element {
     Form {
         bbox: [f32; 4],
         name: Vec<u8>,
+        /// User space at the `Do` (the CTM, before the form's /Matrix).
+        ctm: Matrix,
         src: Src,
     },
     Path(PathEl),

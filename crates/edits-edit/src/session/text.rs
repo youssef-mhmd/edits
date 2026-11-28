@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::pages::{Out, PageSrc};
 use super::{EditError, Session, deflate, font_objects};
 use crate::content::layout::{Align, GlyphRef, Layout, layout};
-use crate::content::{Element, PageContent, StreamId, page_content, rewrite::rewrite_page};
+use crate::content::{Element, PageContent, StreamId, page_content, rewrite::rewrite_page_with};
 use crate::pdf::{Dict, Obj, Ref};
 
 /// How a paragraph is set, in PDF user space of its page.
@@ -163,6 +163,10 @@ pub struct Paragraph {
 /// A block of set text: layout, left, top, width, colour (as `edits_text::Blocks`).
 type Block = (edits_text::Layout, f32, f32, f32, [f32; 3]);
 type BlockRef<'a> = (&'a edits_text::Layout, f32, f32, f32, [f32; 3]);
+
+/// A page's content edits: its dictionary in `Out::objects`, its base page,
+/// its text edits and its object edits (indexes into the session's lists).
+pub(super) type ContentEdits = (usize, u32, Option<u32>, Option<u32>);
 
 /// The resource-name prefix of fonts for edited text.
 const FONT_RES: &str = "EditsE";
@@ -842,12 +846,17 @@ impl Session {
         Ok(())
     }
 
-    /// Writes the text edits of the pages in `pages` (where each page
-    /// dictionary is in `out.objects`, its base page, and its edits).
-    pub(super) fn draw_text_edits(&self, pages: &[(usize, u32, u32)], out: &mut Out) -> Result<(), EditError> {
+    /// Writes the text and object edits of the pages in `pages` (where each
+    /// page dictionary is in `out.objects`, its base page, its text edits and
+    /// its object edits).
+    pub(super) fn draw_content_edits(&self, pages: &[ContentEdits], out: &mut Out) -> Result<(), EditError> {
         let mut texts: Vec<(usize, Vec<Block>, String)> = Vec::new();
-        for &(at, n, k) in pages {
-            let Some(edits) = self.text_lists.get(k as usize).filter(|e| !e.is_empty()) else { continue };
+        for &(at, n, tk, ok) in pages {
+            let edits = tk.and_then(|k| self.text_lists.get(k as usize)).cloned().unwrap_or_default();
+            let objects = ok.and_then(|k| self.object_lists.get(k as usize)).cloned().unwrap_or_default();
+            if edits.is_empty() && objects.is_empty() {
+                continue;
+            }
             let c = page_content(&self.base, n)?;
             // Glyph keys back to the model's glyphs.
             let mut by_key: HashMap<[u32; 3], GlyphRef> = HashMap::new();
@@ -926,12 +935,13 @@ impl Session {
                     }
                 }
             }
-            if remove.is_empty() && blocks.is_empty() && own_text.is_empty() {
+            let (splices, pictures) = self.object_splices(&c, &objects);
+            if remove.is_empty() && blocks.is_empty() && own_text.is_empty() && splices.is_empty() {
                 continue;
             }
             let unique: BTreeSet<(usize, usize)> = remove.iter().map(|g| (g.el, g.g)).collect();
             let remove: Vec<GlyphRef> = unique.into_iter().map(|(el, g)| GlyphRef { el, g }).collect();
-            let new_streams = rewrite_page(&c, &remove).map_err(EditError::Pages)?;
+            let new_streams = rewrite_page_with(&c, &remove, &splices).map_err(EditError::Pages)?;
             let mut replaced: HashMap<Ref, Ref> = HashMap::new();
             for (s, bytes) in new_streams {
                 let Some(Some(old)) = c.streams.get(s) else { continue };
@@ -953,7 +963,30 @@ impl Session {
                 }
             }
             dict.set(b"Contents", Obj::Array(contents));
-            texts.push((at, blocks, own_text));
+            if !pictures.is_empty() {
+                let refs: Vec<(String, Ref)> = pictures
+                    .iter()
+                    .filter_map(|(name, n)| {
+                        let img = self.images.get(*n as usize)?;
+                        Some((name.clone(), super::image_objects(img, &mut |o| out.add(o))))
+                    })
+                    .collect();
+                let Obj::Dict(dict) = &mut out.objects[at].1 else { continue };
+                let mut res = dict.get(b"Resources").and_then(Obj::as_dict).cloned().unwrap_or_default();
+                let mut xd = match res.get(b"XObject") {
+                    Some(Obj::Dict(d)) => d.clone(),
+                    Some(o) => self.base.resolve(o).ok().and_then(|o| o.as_dict().cloned()).unwrap_or_default(),
+                    None => Dict::default(),
+                };
+                for (name, r) in refs {
+                    xd.set(name.as_bytes(), Obj::Ref(r));
+                }
+                res.set(b"XObject", Obj::Dict(xd));
+                dict.set(b"Resources", Obj::Dict(res));
+            }
+            if !blocks.is_empty() || !own_text.is_empty() {
+                texts.push((at, blocks, own_text));
+            }
         }
         if texts.is_empty() {
             return Ok(());

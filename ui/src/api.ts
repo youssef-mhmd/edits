@@ -557,6 +557,23 @@ export const paragraphSet = (
   style: ParaStylePatch | null = null,
 ) => invoke<Changed>("paragraph_set", { doc, page, id, text, style });
 
+/** A picture, form object or path on a page (M7), its box in page fractions. */
+export interface ObjectView {
+  id: string;
+  kind: "image" | "form" | "path";
+  rect: number[];
+  /** Why it cannot be changed; null when it can. */
+  refused: "clip" | null;
+  edited: boolean;
+}
+
+export type ObjectChange =
+  { type: "place"; rect: number[] } | { type: "delete" } | { type: "replace"; picture: number };
+
+export const objectsPage = (doc: number, page: number) => invoke<ObjectView[]>("objects_page", { doc, page });
+export const objectSet = (doc: number, page: number, id: string, change: ObjectChange) =>
+  invoke<Changed>("object_set", { doc, page, id, change });
+
 export const itemsPage = (doc: number, page: number) => invoke<ItemView[]>("items_page", { doc, page });
 export const itemsSet = (doc: number, page: number, items: ItemView[]) =>
   invoke<ItemsChanged>("items_set", { doc, page, items });

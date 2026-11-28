@@ -9,6 +9,7 @@ mod edit;
 mod forms;
 mod items;
 mod nav;
+mod objedit;
 mod ocr;
 mod pages;
 #[cfg(windows)]
@@ -278,6 +279,8 @@ pub fn run() {
             state::picture_data_url,
             textedit::paragraphs_page,
             textedit::paragraph_set,
+            objedit::objects_page,
+            objedit::object_set,
             items::items_page,
             items::items_set,
             items::item_picture,

@@ -37,9 +37,11 @@
     fieldSet,
     flattenDoc,
     fontFamilies,
+    itemPicture,
     docMargins,
     newDocument,
     type ItemView,
+    type ObjectView,
     type ParagraphView,
     type TableData,
     type TextStyle,
@@ -243,6 +245,8 @@
   let selItems: ItemView[] = $state.raw([]);
   // The paragraph open in "Edit text", with its look so far.
   let editPara: ParagraphView | null = $state.raw(null);
+  // The picture or drawing chosen with "Edit objects".
+  let editObj: { page: number; obj: ObjectView } | null = $state.raw(null);
   // The ribbon's chosen tab. Choosing page items shows their Format tab;
   // when nothing is chosen any more, the tab chosen before comes back.
   let ribbon: RibbonTab = $state("home");
@@ -250,7 +254,7 @@
   let ribbonBefore: RibbonTab = "home";
   let ribbonSwitched = $state(false);
   $effect(() => {
-    const chosen = selItems.length > 0 || editPara !== null;
+    const chosen = selItems.length > 0 || editPara !== null || editObj !== null;
     untrack(() => {
       if (chosen && ribbon !== "format") {
         ribbonBefore = ribbon;
@@ -519,6 +523,9 @@
       editPara = p;
       if (p) loadFonts();
     };
+    v.onObject = (o) => {
+      if (id === activeId) editObj = o;
+    };
     v.pickPicture = async () => {
       const r = await pickFile({ filters: [{ name: "JPEG, PNG", extensions: ["jpg", "jpeg", "png"] }] });
       return typeof r === "string" ? r : null;
@@ -759,6 +766,20 @@
     syncDrawStyle();
     if (selAnnot && (selAnnot.kind === "square" || selAnnot.kind === "circle"))
       restyle({ fill: selAnnot.fill ? null : selAnnot.color });
+  }
+
+  /** Draws the chosen picture with another one, picked from a file. */
+  async function replaceObject() {
+    const v = viewer;
+    if (!v || !editObj) return;
+    try {
+      const path = await v.pickPicture();
+      if (!path) return;
+      const pic = await itemPicture(v.info.doc, path);
+      v.objEdits.replace(pic.image);
+    } catch (e) {
+      error = String(e);
+    }
   }
 
   function deleteSelected() {
@@ -1189,6 +1210,7 @@
     const turn = (forward: boolean) => () => (forward ? v.nextPage() : v.prevPage());
     const screen = (dir: number) => () => scrollBy(dir * v.scroller.clientHeight * 0.9);
     if (!e.altKey && !v.hasSelection && v.items.key(e, v.currentPage())) return () => {};
+    if (!e.altKey && !e.ctrlKey && tool === "eobj" && v.objEdits.key(e)) return () => {};
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c" && v.hasSelection)
       return () => void copySelection(v);
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "z") return () => undo();
@@ -1589,7 +1611,7 @@
       <div class="ribbon">
         <div class="rtabs" role="tablist" aria-label={t("rib.tabs")}>
           {#each RIBBON_TABS as id (id)}
-            {#if id !== "format" || selItems.length || editPara}
+            {#if id !== "format" || selItems.length || editPara || editObj}
               <button
                 class="rtab"
                 class:on={ribbon === id}
@@ -1665,6 +1687,16 @@
                 onclick={() => setTool("etext")}
               >
                 <Icon name="editText" /><span class="lbl">{t("rib.etext")}</span>
+              </button>
+              <button
+                class="big"
+                class:active={tool === "eobj"}
+                aria-pressed={tool === "eobj"}
+                title={t("tool.eobj")}
+                aria-label={t("tool.eobj")}
+                onclick={() => setTool("eobj")}
+              >
+                <Icon name="editObject" /><span class="lbl">{t("rib.eobj")}</span>
               </button>
               <button class="big" onclick={() => void openFind()} title={t("rib.findTitle")}>
                 <Icon name="find" />{t("rib.find")}
@@ -1913,8 +1945,24 @@
               <div class="panel" hidden={ribbon !== "format"}>
                 <ParaBar para={editPara} edits={viewer.textEdits} {fonts} />
               </div>
+            {:else if editObj && viewer}
+              <div class="panel" hidden={ribbon !== "format"}>
+                <span class="objbar" role="group" aria-label={t("eobj.bar")}>
+                  <span class="ctx-kind">{t(`eobj.kind.${editObj.obj.kind}` as Key)}</span>
+                  {#if editObj.obj.kind === "image"}
+                    <button onclick={() => void replaceObject()}>
+                      <Icon name="pictures" /><span class="lbl">{t("eobj.replace")}</span>
+                    </button>
+                  {/if}
+                  <button onclick={() => viewer?.objEdits.remove()}>
+                    <Icon name="delete" /><span class="lbl">{t("eobj.delete")}</span>
+                  </button>
+                  <span class="ctx-hint">{t("eobj.hint")}</span>
+                </span>
+              </div>
             {/if}
-            {#if (tool !== "select" && tool !== "etext" && !itemTool) || selAnnot}<span class="sep"
+            {#if (tool !== "select" && tool !== "etext" && tool !== "eobj" && !itemTool) || selAnnot}<span
+                class="sep"
               ></span>{/if}
             {#if selAnnot}
               <span class="ctx-kind">
@@ -1926,7 +1974,7 @@
                   </span>{/if}
               </span>
             {/if}
-            {#if (!selAnnot && tool !== "select" && tool !== "snip" && tool !== "etext" && !itemTool) || (selAnnot && ["ink", "line", "square", "circle"].includes(selAnnot.kind))}
+            {#if (!selAnnot && tool !== "select" && tool !== "snip" && tool !== "etext" && tool !== "eobj" && !itemTool) || (selAnnot && ["ink", "line", "square", "circle"].includes(selAnnot.kind))}
               <label class="ctx-width">
                 {t("ctx.width")}
                 <select
@@ -2730,6 +2778,11 @@
   }
   .ctx-kind {
     font-weight: 600;
+  }
+  .objbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   .ctx-by {
     font-weight: 400;
