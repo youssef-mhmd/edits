@@ -126,6 +126,9 @@ pub struct Interp<'f, S: Source> {
     path_start: Option<usize>,
     /// `W` or `W*` came with the path being built.
     path_clip: bool,
+    /// Open marked content: for each level, its /ActualText and the first
+    /// element drawn inside it.
+    marked: Vec<(Option<String>, usize)>,
     glyphs: usize,
     pub elements: Vec<Element>,
     pub warnings: Vec<String>,
@@ -144,6 +147,7 @@ impl<'f, S: Source> Interp<'f, S> {
             path: BBox::empty(),
             path_start: None,
             path_clip: false,
+            marked: Vec::new(),
             glyphs: 0,
             elements: Vec::new(),
             warnings: Vec::new(),
@@ -318,6 +322,31 @@ impl<'f, S: Source> Interp<'f, S> {
                 }
             }
             b"W" | b"W*" => self.path_clip = true,
+            // Marked content: /ActualText gives the text of what is drawn
+            // inside (producers use it where glyphs and letters do not match
+            // one to one: Chrome draws an Arabic letter as its dotless body
+            // and its dots, each mapped to nothing).
+            b"BMC" => self.marked.push((None, self.elements.len())),
+            b"BDC" => {
+                let props = match op.args.last() {
+                    Some(Obj::Dict(d)) => Some(d.clone()),
+                    Some(Obj::Name(n)) => self
+                        .sub(res, b"Properties")
+                        .and_then(|p| p.get(n).cloned())
+                        .and_then(|o| self.f.resolve(&o).ok().and_then(|o| o.as_dict().cloned())),
+                    _ => None,
+                };
+                let actual = props
+                    .and_then(|p| p.get(b"ActualText").cloned())
+                    .and_then(|o| self.f.resolve(&o).ok())
+                    .and_then(|o| o.text());
+                self.marked.push((actual, self.elements.len()));
+            }
+            b"EMC" => {
+                if let Some((Some(text), start)) = self.marked.pop() {
+                    self.actual_text(start, text);
+                }
+            }
             b"sh" => {
                 self.elements.push(Element::Shading(Self::src(stream, i..i + 1)));
             }
@@ -434,7 +463,12 @@ impl<'f, S: Source> Interp<'f, S> {
                     for (code, len) in font.codes(s) {
                         let trm = mul(&mul(&scale, &self.tm), &self.gs.ctm);
                         let w0 = font.width(code);
-                        let gb = BBox::of(&trm, [0.0, font.descent, w0, font.ascent]);
+                        // A mark's box is where its ink is (it has no advance).
+                        let (x0, x1) = match font.mark_ink.get(&code) {
+                            Some(&(a, b)) => (a as f64, b as f64),
+                            None => (0.0, w0),
+                        };
+                        let gb = BBox::of(&trm, [x0, font.descent, x1, font.ascent]);
                         let origin = apply(&trm, 0.0, 0.0);
                         let spacing = tc + if len == 1 && code == 32 { tw } else { 0.0 };
                         let tx = (w0 * size + spacing) * th;
@@ -447,6 +481,7 @@ impl<'f, S: Source> Interp<'f, S> {
                             code,
                             len: len as u8,
                             text: font.text(code).unwrap_or_default(),
+                            part: false,
                             x: origin.0 as f32,
                             y: origin.1 as f32,
                             adv: adv as f32,
@@ -479,6 +514,45 @@ impl<'f, S: Source> Interp<'f, S> {
             src,
             state: super::TextState { size, char_spacing: tc, word_spacing: tw, h_scale: th },
         })
+    }
+
+    /// Gives the text runs drawn since element `start` the text `text`:
+    /// the widest glyph takes it, the others become parts of it. Only for
+    /// glyphs on one baseline: a span over lines is left as it is.
+    fn actual_text(&mut self, start: usize, text: String) {
+        let mut glyphs: Vec<(usize, usize)> = Vec::new();
+        let mut base: Option<(f32, f32)> = None;
+        for (el, e) in self.elements.iter().enumerate().skip(start) {
+            let Element::Text(run) = e else { continue };
+            for (g, glyph) in run.glyphs.iter().enumerate() {
+                let (along, size) = (glyph.y, run.size.max(0.1));
+                match base {
+                    None => base = Some((along, size)),
+                    Some((b, s)) if (b - along).abs() > s => return,
+                    _ => {}
+                }
+                glyphs.push((el, g));
+            }
+            if glyphs.len() > 64 {
+                return;
+            }
+        }
+        let Some(&body) = glyphs.iter().max_by(|a, b| {
+            let adv = |&(el, g): &(usize, usize)| match &self.elements[el] {
+                Element::Text(r) => r.glyphs[g].adv,
+                _ => 0.0,
+            };
+            adv(a).total_cmp(&adv(b))
+        }) else {
+            return;
+        };
+        for (el, g) in glyphs {
+            if let Element::Text(run) = &mut self.elements[el] {
+                let glyph = &mut run.glyphs[g];
+                glyph.part = (el, g) != body;
+                glyph.text = if (el, g) == body { text.clone() } else { String::new() };
+            }
+        }
     }
 
     fn xobject(&mut self, op: &Op, i: usize, res: &Dict, stream: &StreamId, depth: usize) {

@@ -367,6 +367,8 @@ export class Viewer {
   onItemSelection: (items: ItemView[]) => void = () => {};
   /** The paragraph open for writing (with its look so far), or null. */
   onParagraph: (p: ParagraphView | null) => void = () => {};
+  /** "Edit text" was pressed on a page with no text (a scan not recognised yet). */
+  onNoText: (page: number) => void = () => {};
   /** The chosen picture or drawing of "Edit objects", or null. */
   onObject: (o: { page: number; obj: ObjectView } | null) => void = () => {};
   /** The chosen link of "Links", or null. */
@@ -417,6 +419,7 @@ export class Viewer {
     changed: (c) => this.onItemsChanged(c),
     error: (e) => this.onError(e),
     editing: (p) => this.onParagraph(p),
+    noText: (page) => this.onNoText(page),
   });
   /** Pictures and drawings already on the page, moved, resized, replaced or deleted. */
   readonly objEdits = new BoxEdits<ObjectView>(
@@ -1028,6 +1031,7 @@ export class Viewer {
 
   /** Forgets the text of `pages` (it changed, as when text was recognised on them). */
   forgetText(pages: number[]) {
+    this.textEdits.forget(pages);
     for (const i of pages) {
       this.texts.delete(i);
       this.textLoads.delete(i);

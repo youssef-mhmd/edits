@@ -226,6 +226,212 @@ fn decrypt(data: &[u8], mut r: u16) -> Vec<u8> {
         .collect()
 }
 
+/// What a font program says about glyphs a file's Unicode map leaves out
+/// (or maps to nothing, as some producers do for the glyphs their shaping
+/// made): text by code, and letters drawn as several glyphs (a dotless
+/// shape and its dots, as Noto Naskh draws them) as groups of codes.
+#[derive(Debug, Default)]
+pub struct Recovered {
+    pub text: HashMap<u32, String>,
+    /// Codes drawn together for one text; the first is the letter's body.
+    pub parts: Vec<(Vec<u32>, String)>,
+}
+
+/// Where the ink of a font's combining marks is, left to right, as a share
+/// of the size from the glyph's origin, by code. Marks have no advance and
+/// are drawn over a letter to one side of their origin, so the origin alone
+/// does not say which letter they belong to.
+pub fn mark_ink<S: Source>(
+    f: &PdfFile<S>,
+    dict: &crate::pdf::Dict,
+    font: &Font,
+    codes: &[u32],
+) -> HashMap<u32, (f32, f32)> {
+    let mut out = HashMap::new();
+    let desc = if font.kind == FontKind::Type0 {
+        match dict.get(b"DescendantFonts").and_then(|o| f.resolve(o).ok()) {
+            Some(Obj::Array(a)) => dict_of(f, a.first()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let owner = desc.as_ref().unwrap_or(dict);
+    let Some(fd) = dict_of(f, owner.get(b"FontDescriptor")) else { return out };
+    let Some(data) =
+        ["FontFile2", "FontFile3"].iter().find_map(|k| fd.get(k.as_bytes()).and_then(|o| stream_data(f, o)))
+    else {
+        return out;
+    };
+    let Ok(face) = Face::parse(&data, 0) else { return out };
+    let upem = face.units_per_em().max(1) as f32;
+    let gid = cid_to_gid(f, owner);
+    for &code in codes {
+        let g = match font.kind {
+            FontKind::Type0 => gid(font.cid_of(code)).map(GlyphId),
+            _ => simple_gid(&face, font, code),
+        };
+        if let Some(b) = g.and_then(|g| face.glyph_bounding_box(g)) {
+            out.insert(code, (b.x_min as f32 / upem, b.x_max as f32 / upem));
+        }
+    }
+    out
+}
+
+/// Most glyphs a font is searched for (against hostile files).
+const MAX_GLYPHS: u16 = 20_000;
+
+/// Text for a font's glyphs from its embedded TrueType or OpenType program:
+/// its character map read backwards, then its substitutions (contextual
+/// forms, ligatures, one glyph made of several) followed back to the
+/// letters they came from. None when the font has no such program.
+pub fn recover<S: Source>(f: &PdfFile<S>, dict: &crate::pdf::Dict, font: &Font) -> Option<Recovered> {
+    use ttf_parser::gsub::{SingleSubstitution, SubstitutionSubtable};
+    let desc = if font.kind == FontKind::Type0 {
+        match dict.get(b"DescendantFonts").and_then(|o| f.resolve(o).ok()) {
+            Some(Obj::Array(a)) => dict_of(f, a.first()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let owner = desc.as_ref().unwrap_or(dict);
+    let fd = dict_of(f, owner.get(b"FontDescriptor"))?;
+    let data = ["FontFile2", "FontFile3"].iter().find_map(|k| fd.get(k.as_bytes()).and_then(|o| stream_data(f, o)))?;
+    let face = Face::parse(&data, 0).ok()?;
+    let n = face.number_of_glyphs().min(MAX_GLYPHS);
+
+    // Glyph to code.
+    let mut code_of: HashMap<u16, u32> = HashMap::new();
+    if font.kind == FontKind::Type0 {
+        let gid = cid_to_gid(f, owner);
+        for code in 0..(n as u32 * 4).min(65_536) {
+            if let Some(g) = gid(font.cid_of(code)).filter(|g| *g < n) {
+                code_of.entry(g).or_insert(code);
+            }
+        }
+    } else {
+        for code in 0..=255 {
+            if let Some(g) = simple_gid(&face, font, code).filter(|g| g.0 < n) {
+                code_of.entry(g.0).or_insert(code);
+            }
+        }
+    }
+
+    // Glyph to text: the character map backwards (plain letters before
+    // presentation forms), then substitutions followed back.
+    let mut text: HashMap<u16, String> = HashMap::new();
+    if let Some(cmap) = face.tables().cmap {
+        let mut best: HashMap<u16, char> = HashMap::new();
+        for sub in cmap.subtables {
+            if !sub.is_unicode() {
+                continue;
+            }
+            sub.codepoints(|cp| {
+                let (Some(c), Some(g)) = (char::from_u32(cp), sub.glyph_index(cp)) else { return };
+                let form = |c: char| matches!(c as u32, 0xFB50..=0xFDFF | 0xFE70..=0xFEFF);
+                let e = best.entry(g.0).or_insert(c);
+                if form(*e) && !form(c) || form(*e) == form(c) && c < *e {
+                    *e = c;
+                }
+            });
+        }
+        text.extend(best.into_iter().map(|(g, c)| (g, super::layout::letters(&c.to_string()))));
+    }
+    let mut parts: Vec<(Vec<u16>, u16)> = Vec::new();
+    if let Some(gsub) = face.tables().gsub {
+        let mut singles: Vec<(u16, u16)> = Vec::new();
+        let mut ligatures: Vec<(Vec<u16>, u16)> = Vec::new();
+        for lookup in gsub.lookups {
+            for sub in lookup.subtables.into_iter::<SubstitutionSubtable>() {
+                match sub {
+                    SubstitutionSubtable::Single(s) => {
+                        for g in 0..n {
+                            let id = ttf_parser::GlyphId(g);
+                            let out = match s {
+                                SingleSubstitution::Format1 { coverage, delta } => {
+                                    coverage.get(id).map(|_| (g as i32 + delta as i32) as u16)
+                                }
+                                SingleSubstitution::Format2 { coverage, substitutes } => {
+                                    coverage.get(id).and_then(|k| substitutes.get(k)).map(|o| o.0)
+                                }
+                            };
+                            if let Some(o) = out.filter(|o| *o < n) {
+                                singles.push((g, o));
+                            }
+                        }
+                    }
+                    SubstitutionSubtable::Multiple(m) => {
+                        for g in 0..n {
+                            let Some(k) = m.coverage.get(ttf_parser::GlyphId(g)) else { continue };
+                            let Some(seq) = m.sequences.get(k) else { continue };
+                            let seq: Vec<u16> = seq.substitutes.into_iter().map(|o| o.0).collect();
+                            if seq.len() > 1 && seq.iter().all(|o| *o < n) {
+                                parts.push((seq, g));
+                            } else if let [o] = seq.as_slice() {
+                                singles.push((g, *o));
+                            }
+                        }
+                    }
+                    SubstitutionSubtable::Ligature(l) => {
+                        for g in 0..n {
+                            let Some(k) = l.coverage.get(ttf_parser::GlyphId(g)) else { continue };
+                            let Some(set) = l.ligature_sets.get(k) else { continue };
+                            for lig in set {
+                                let mut seq = vec![g];
+                                seq.extend(lig.components.into_iter().map(|o| o.0));
+                                ligatures.push((seq, lig.glyph.0));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Followed back until nothing more is learnt (forms of forms).
+        for _ in 0..6 {
+            let before = text.len();
+            for &(from, to) in &singles {
+                if !text.contains_key(&to)
+                    && let Some(t) = text.get(&from).cloned()
+                {
+                    text.insert(to, t);
+                }
+            }
+            for (seq, lig) in &ligatures {
+                if !text.contains_key(lig) {
+                    let t: Option<String> = seq.iter().map(|g| text.get(g).cloned()).collect();
+                    if let Some(t) = t {
+                        text.insert(*lig, t);
+                    }
+                }
+            }
+            if text.len() == before {
+                break;
+            }
+        }
+    }
+    let mut out = Recovered::default();
+    for (g, t) in &text {
+        if let Some(&code) = code_of.get(g)
+            && !t.is_empty()
+        {
+            out.text.insert(code, t.clone());
+        }
+    }
+    for (seq, from) in parts {
+        let (Some(t), Some(codes)) =
+            (text.get(&from), seq.iter().map(|g| code_of.get(g).copied()).collect::<Option<Vec<u32>>>())
+        else {
+            continue;
+        };
+        out.parts.push((codes, t.clone()));
+    }
+    // Longer groups first: a letter with two dots before one with one.
+    out.parts.sort_by_key(|(c, _)| std::cmp::Reverse(c.len()));
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

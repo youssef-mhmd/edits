@@ -616,7 +616,27 @@ pub fn text_edit(
     };
     let style: Option<edits_edit::StylePatch> =
         style.map(serde_json::from_str).transpose().map_err(|e| format!("STYLE: {e}"))?;
-    s.set_paragraph(page, &p.id, Some(&new), style.as_ref()).map_err(|e| e.to_string())?;
+    if p.scan {
+        // Recognised text on a scan: covered and written again, in the
+        // paper's and the ink's colours as the page shows them.
+        let engine = Engine::start()?;
+        let info = engine.open(path, password_for(path))?;
+        let size = *info.pages.get(page as usize).ok_or("no such page")?;
+        let l = edits_core::sample::look(&engine, info.doc, page, size, p.bbox)?;
+        engine.close(info.doc);
+        println!("scan: {l:?}");
+        let look =
+            edits_edit::ScanLook { paper: l.paper, ink: l.ink, ink_box: l.ink_box, baseline: l.baseline, tall: l.tall };
+        s.set_scan_text(page, &p.id, &new, &look).map_err(|e| e.to_string())?;
+        if let Some(q) = s.paragraphs(page).map_err(|e| e.to_string())?.into_iter().find(|q| q.id == p.id) {
+            println!(
+                "scan line {:?}: set in {} at {:.1} pt, baseline {:.1}, colour {:?}",
+                p.bbox, q.style.family, q.style.size, q.style.baseline, q.style.color
+            );
+        }
+    } else {
+        s.set_paragraph(page, &p.id, Some(&new), style.as_ref()).map_err(|e| e.to_string())?;
+    }
     s.save(out).map_err(|e| e.to_string())?;
     let engine = Engine::start()?;
     let (a, w, h, doc) = render_page(&engine, path, page, 1200)?;
@@ -957,4 +977,85 @@ pub fn damage_check(dir: &Path, out_dir: Option<&Path>) -> Res<bool> {
         tests.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ")
     );
     Ok(ok)
+}
+
+/// `edits-bench arabic-check [DIR]`: the content model's right-to-left
+/// lines in reading order (`Line::logical`) against the reader's page text
+/// (PDFium's characters put in reading order by edits-core). Presentation
+/// forms are read as the letters they show on both sides, and runs of
+/// white space as one space. A line counts as found when its text is in the
+/// page text, or in FILE.txt when there is one (the text the file was made
+/// from, as for the Arabic Word documents). Lines with characters whose text is not known are counted apart.
+/// `EDITS_SHOW_MISSES=1` lists the lines not found.
+pub fn arabic_check(dir: &Path) -> Res<bool> {
+    use edits_edit::content::layout::{layout, letters};
+    let engine = Engine::start()?;
+    let show = std::env::var_os("EDITS_SHOW_MISSES").is_some();
+    let squash = |s: &str| letters(s).split_whitespace().collect::<Vec<_>>().join(" ");
+    let (mut lines_all, mut found, mut unknown, mut pages_done) = (0usize, 0usize, 0usize, 0usize);
+    for path in pdf_files(dir)? {
+        let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
+        if name.starts_with("fuzzed") {
+            continue;
+        }
+        let pw = password_for(&path).unwrap_or_default();
+        let Ok(f) = FileSource::open(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| PdfFile::open_with_password(s, pw.as_bytes()).map_err(|e| e.to_string()))
+        else {
+            continue;
+        };
+        let n = f.pages().map(|p| p.len() as u32).unwrap_or(0);
+        let Ok(info) = engine.open(&path, password_for(&path)) else { continue };
+        let step = n.div_ceil(10).max(1);
+        let (mut file_lines, mut file_found, mut file_unknown) = (0, 0, 0);
+        // The text the file was made from, when it is known (FILE.txt).
+        let source = std::fs::read_to_string(path.with_extension("txt")).ok().map(|t| squash(&t));
+        for page in (0..n).step_by(step as usize) {
+            let Ok(c) = page_content(&f, page) else { continue };
+            let lay = layout(&c);
+            let rtl: Vec<_> = lay.lines.iter().filter(|l| l.rtl && !l.invisible).collect();
+            if rtl.is_empty() {
+                continue;
+            }
+            let page_text = match &source {
+                Some(s) => s.clone(),
+                None => {
+                    let Ok(t) = engine.page_text(info.doc, page, 0) else { continue };
+                    squash(&t.text)
+                }
+            };
+            pages_done += 1;
+            for l in rtl {
+                let want = squash(&l.logical);
+                if want.chars().count() < 3 {
+                    continue;
+                }
+                if want.contains('\u{FFFD}') {
+                    file_unknown += 1;
+                    continue;
+                }
+                file_lines += 1;
+                if page_text.contains(&want) {
+                    file_found += 1;
+                } else if show {
+                    println!("  miss p{}: {want}", page + 1);
+                }
+            }
+        }
+        engine.close(info.doc);
+        if file_lines + file_unknown > 0 {
+            println!(
+                "{:5.1}%  {name}: {file_found} of {file_lines} right-to-left lines found{}; {file_unknown} with unknown characters",
+                100.0 * file_found as f64 / file_lines.max(1) as f64,
+                if source.is_some() { " in its source text" } else { "" }
+            );
+        }
+        (lines_all, found, unknown) = (lines_all + file_lines, found + file_found, unknown + file_unknown);
+    }
+    println!(
+        "\n{pages_done} pages: {found} of {lines_all} right-to-left lines ({:.2}%) are in the reader's text; {unknown} lines have characters whose text is not known",
+        100.0 * found as f64 / lines_all.max(1) as f64
+    );
+    Ok(true)
 }

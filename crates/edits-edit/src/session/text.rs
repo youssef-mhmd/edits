@@ -44,6 +44,9 @@ pub struct ParaStyle {
     pub italic: bool,
     /// The font the file used.
     pub pdf_font: String,
+    /// The paragraph reads right to left (its lines start at the right).
+    #[serde(default)]
+    pub rtl: bool,
     /// A glyph drawn in that font (content stream, operator, glyph): the
     /// text is set in the file's own font when it can draw every character.
     #[serde(default)]
@@ -60,6 +63,9 @@ pub struct OrigLine {
     /// It ends in a forced break (`forced_breaks`).
     #[serde(default)]
     pub forced: bool,
+    /// Its box (left, bottom, right, top), user space.
+    #[serde(default)]
+    pub bbox: [f32; 4],
 }
 
 /// A paragraph's new text.
@@ -75,6 +81,10 @@ pub struct TextEdit {
     /// (`style` then sets every line again).
     #[serde(default)]
     pub orig_style: Option<ParaStyle>,
+    /// Recognised text on a scan: what covers the old line (every line is
+    /// written again over it).
+    #[serde(default)]
+    pub scan: Option<super::scan::ScanCover>,
 }
 
 /// A change of a paragraph's look; fields left out stay as they are.
@@ -163,6 +173,9 @@ pub struct Paragraph {
     /// Parts are in another font or size; a line that changes is set in
     /// the paragraph's main style.
     pub mixed: bool,
+    /// Recognised text on a scanned page: corrected by covering the line
+    /// and writing it again (`Session::set_scan_text`).
+    pub scan: bool,
     pub edited: bool,
 }
 
@@ -230,6 +243,132 @@ pub(super) fn family_for(pdf_name: &str) -> (String, bool) {
         "Arial"
     };
     (fallback.to_string(), false)
+}
+
+/// Installed fonts that stand in for Arabic fonts of each style, by the
+/// words their names carry. The first class whose words a name has wins;
+/// Naskh (the common book style) is the default.
+const ARABIC_CLASSES: &[(&[&str], &[&str])] = &[
+    // Nastaliq (Urdu, Persian).
+    (&["nastaliq", "nastaleeq", "jameel", "urdu"], &["Urdu Typesetting"]),
+    // Calligraphic: Ruqaa, Diwani, Thuluth.
+    (
+        &["ruqaa", "ruqa", "diwani", "thuluth", "thulth", "reem", "aldhabi", "andalus", "mohanad"],
+        &["Aldhabi", "Andalus", "Arabic Typesetting"],
+    ),
+    // Kufi and sans: geometric, even strokes.
+    (
+        &[
+            "kufi",
+            "sans",
+            "cairo",
+            "tajawal",
+            "almarai",
+            "dubai",
+            "din",
+            "frutiger",
+            "helvetica",
+            "tahoma",
+            "segoe",
+            "plex",
+            "gess",
+            "hacen",
+            "droid",
+            "harmattan",
+            "changa",
+            "mada",
+            "messiri",
+            "lalezar",
+            "rubik",
+            "arial",
+            "transparent",
+            "neue",
+            "myriad",
+            "univers",
+            "calibri",
+            "verdana",
+            "janna",
+            "bahij",
+            "vazir",
+            "sahel",
+            "shabnam",
+            "samim",
+            "estedad",
+            "iransans",
+            "yekan",
+            "bukra",
+            "greta",
+            "ibm",
+        ],
+        &["Segoe UI", "Tahoma", "Arial", "IBM Plex Sans Arabic"],
+    ),
+    // Naskh: the book style (Noto Naskh, Amiri, Lotus, Adobe Arabic...).
+    (&[], &["Sakkal Majalla", "Simplified Arabic", "Traditional Arabic", "Arabic Typesetting", "Times New Roman"]),
+];
+
+/// The installed family to set an Arabic paragraph in, for a PDF font name,
+/// and whether it is the same family. The same family if it is installed
+/// with Arabic letters; else, of the installed Arabic fonts of the name's
+/// style, the one that sets `sample` (a line of the paragraph, `width`
+/// points wide in the file at `size`) closest to that width; else the
+/// bundled IBM Plex Sans Arabic.
+pub(super) fn arabic_family(
+    pdf_name: &str,
+    bold: bool,
+    italic: bool,
+    sample: &str,
+    size: f32,
+    width: f32,
+) -> (String, bool) {
+    let faces = super::items::system_fonts();
+    let base = pdf_name.split(['-', ',', '+']).next().unwrap_or(pdf_name);
+    let squash = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let mut want = squash(base);
+    for suffix in ["psmt", "mt", "ps", "bold", "regular", "italic"] {
+        if want.len() > suffix.len() + 2 && want.ends_with(suffix) {
+            want.truncate(want.len() - suffix.len());
+        }
+    }
+    if let Some(f) = faces.iter().find(|f| f.arabic && squash(&f.family) == want) {
+        return (f.family.clone(), true);
+    }
+    // Arial's Arabic letters are Arabic Transparent's.
+    if want == "arabictransparent" && faces.iter().any(|f| f.arabic && f.family == "Arial") {
+        return ("Arial".into(), true);
+    }
+    let class = ARABIC_CLASSES
+        .iter()
+        .find(|(words, _)| words.is_empty() || words.iter().any(|w| want.contains(w)))
+        .map_or(&[][..], |(_, fonts)| *fonts);
+    // Of those installed, the one whose width for the sample is nearest.
+    let mut best: Option<(f32, String)> = None;
+    let sample = sample.trim();
+    for family in class {
+        let Some(face) = edits_text::system::pick(faces, family, bold, italic).filter(|f| f.arabic) else { continue };
+        let Ok(font) = edits_text::load(&face.path, face.index) else { continue };
+        let fit = if sample.is_empty() || width <= 0.0 {
+            0.0
+        } else {
+            let style = edits_text::Style {
+                font,
+                size: size.clamp(1.0, 400.0),
+                line_height: 1.2,
+                align: edits_text::Align::Start,
+                rtl: Some(true),
+                indent: 0.0,
+            };
+            let lay = edits_text::layout_with(sample, &style, 1.0e6);
+            let w: f32 = lay.lines.iter().map(|l| l.width).sum();
+            if w <= 0.0 { f32::INFINITY } else { (width / w).ln().abs() }
+        };
+        if best.as_ref().is_none_or(|(b, _)| fit < *b) {
+            best = Some((fit, face.family.clone()));
+        }
+    }
+    match best {
+        Some((_, family)) => (family, false),
+        None => ("IBM Plex Sans Arabic".into(), false),
+    }
 }
 
 /// A paragraph's lines as one text: a word broken with a hyphen at a
@@ -327,10 +466,38 @@ fn forced_breaks(lines: &[&crate::content::layout::Line], align: Align, right: f
     out
 }
 
+/// A picture lies under `bbox` (its middle is on one): the page is a scan.
+fn over_picture(c: &PageContent, bbox: [f32; 4]) -> bool {
+    let (x, y) = ((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0);
+    c.elements.iter().any(
+        |e| matches!(e, Element::Image(im) if x >= im.bbox[0] && x <= im.bbox[2] && y >= im.bbox[1] && y <= im.bbox[3]),
+    )
+}
+
 /// The page's paragraphs with their style, lines and whether they can be edited.
 fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLine>)> {
     let mut out = Vec::new();
+    // Recognised text on a scan is corrected line by line: each line is
+    // measured on the page on its own.
+    let mut paragraphs: Vec<crate::content::layout::Paragraph> = Vec::new();
     for p in &lay.paragraphs {
+        let first = &lay.lines[p.lines[0]];
+        if p.lines.len() > 1 && first.invisible && over_picture(c, p.bbox) {
+            for &i in &p.lines {
+                let l = &lay.lines[i];
+                let align = if l.rtl { Align::Right } else { Align::Left };
+                paragraphs.push(crate::content::layout::Paragraph {
+                    lines: vec![i],
+                    bbox: l.bbox,
+                    align,
+                    spacing: 0.0,
+                });
+            }
+        } else {
+            paragraphs.push(p.clone());
+        }
+    }
+    for p in &paragraphs {
         let lines: Vec<&crate::content::layout::Line> = p.lines.iter().map(|&i| &lay.lines[i]).collect();
         let first = lines[0];
         let refs: Vec<GlyphRef> = lines.iter().flat_map(|l| l.glyphs.iter().copied()).collect();
@@ -339,10 +506,8 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
         let id = format!("{}.{}.{}", id[0], id[1], id[2]);
         let refused = if keys.len() != refs.len() {
             Some("form")
-        } else if first.invisible {
+        } else if first.invisible && !over_picture(c, p.bbox) {
             Some("invisible")
-        } else if first.rtl {
-            Some("rtl")
         } else if (first.dir[0] - 1.0).abs() > 1e-3 {
             Some("turned")
         } else if lines.iter().any(|l| l.text.contains('\u{FFFD}')) {
@@ -374,13 +539,32 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             .into_iter()
             .max_by_key(|(_, (n, _, _))| *n)
             .unwrap_or(((String::new(), false, false), (0, [0.0; 3], None)));
-        let (family, same) = family_for(&pdf_font);
+        let (family, same) = if first.rtl {
+            // Matched by style, then by how wide the paragraph's longest line sets.
+            let longest = lines.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))).unwrap_or(&first);
+            arabic_family(&pdf_font, bold, italic, &longest.logical, first.size, longest.end - longest.start)
+        } else {
+            family_for(&pdf_font)
+        };
         let substitute = (!same).then(|| family.clone());
-        // Where lines start and end.
+        // Where lines start and end, from where they start: a right-to-left
+        // paragraph is measured mirrored (its lines start at the right) and
+        // its box turned back after.
+        let rtl = first.rtl;
+        let views: Vec<crate::content::layout::Line> =
+            lines.iter().map(|l| crate::content::layout::from_start(l)).collect();
+        let full = lines;
+        let lines: Vec<&crate::content::layout::Line> = views.iter().collect();
+        let first = lines[0];
+        let align = match (rtl, p.align) {
+            (true, Align::Left) => Align::Right,
+            (true, Align::Right) => Align::Left,
+            (_, a) => a,
+        };
         let body = if lines.len() > 1 { &lines[1..] } else { &lines[..] };
         let x = body.iter().map(|l| l.start).fold(f32::INFINITY, f32::min);
         let right = lines.iter().map(|l| l.end).fold(f32::NEG_INFINITY, f32::max);
-        let (x, width) = match p.align {
+        let (x, width) = match align {
             Align::Center => {
                 let centre = lines.iter().map(|l| (l.start + l.end) / 2.0).sum::<f32>() / lines.len() as f32;
                 let half = lines.iter().map(|l| (l.end - l.start) / 2.0).fold(0.0, f32::max);
@@ -388,7 +572,8 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             }
             _ => (x.min(first.start), right - x.min(first.start)),
         };
-        let indent = if p.align == Align::Center || lines.len() == 1 { 0.0 } else { first.start - x };
+        let indent = if align == Align::Center || lines.len() == 1 { 0.0 } else { first.start - x };
+        let x = if rtl { -(x + width) } else { x };
         let style = ParaStyle {
             x,
             indent,
@@ -403,21 +588,42 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             italic,
             pdf_font,
             own,
+            rtl,
         };
-        let forced = forced_breaks(&lines, p.align, right);
-        let text = join_lines(lines.iter().map(|l| l.text.as_str()).zip(forced.iter().copied()));
-        let para =
-            Paragraph { id, text, bbox: p.bbox, style, refused, substitute, own_chars: None, mixed, edited: false };
+        let forced = forced_breaks(&lines, align, right);
+        let lines = full;
+        let text = join_lines(lines.iter().map(|l| l.logical.as_str()).zip(forced.iter().copied()));
+        let para = Paragraph {
+            id,
+            text,
+            bbox: p.bbox,
+            style,
+            refused,
+            substitute,
+            own_chars: None,
+            mixed,
+            scan: first.invisible,
+            edited: false,
+        };
         let orig = lines
             .iter()
             .zip(&forced)
             .map(|(l, &f)| OrigLine {
-                text: l.text.clone(),
+                text: l.logical.clone(),
                 baseline: l.baseline,
                 glyphs: l.glyphs.iter().filter_map(|g| key(c, g)).collect(),
                 forced: f,
+                bbox: l.bbox,
             })
-            .collect();
+            .collect::<Vec<OrigLine>>();
+        // On a scan the invisible text's size is its box's: the line's look
+        // is estimated from the box instead (measured when it is corrected).
+        let mut para = para;
+        if para.scan {
+            let boxes: Vec<[f32; 4]> = orig.iter().map(|l| l.bbox).collect();
+            para.style = super::scan::scan_style(&boxes, &para.text, [0.0; 3], None);
+            para.substitute = None;
+        }
         out.push((para, orig));
     }
     out
@@ -817,7 +1023,7 @@ fn own_ops(lines: &[(&OwnLine, f32)], own: &OwnFont, style: &ParaStyle) -> Strin
 }
 
 impl ParaStyle {
-    fn text_style(&self) -> edits_text::Style {
+    pub(super) fn text_style(&self) -> edits_text::Style {
         let plex = if self.bold { edits_text::DEFAULT_BOLD } else { edits_text::DEFAULT_FONT };
         let font = edits_text::system::pick(super::items::system_fonts(), &self.family, self.bold, self.italic)
             .and_then(|f| edits_text::load(&f.path, f.index).ok())
@@ -833,7 +1039,7 @@ impl ParaStyle {
                 "justify" => edits_text::Align::Justify,
                 _ => edits_text::Align::Left,
             },
-            rtl: Some(false),
+            rtl: Some(self.rtl),
             indent: self.indent,
         }
     }
@@ -858,7 +1064,7 @@ impl Session {
         let lay = layout(&c);
         let edits = list.and_then(|k| self.text_lists.get(k as usize)).cloned().unwrap_or_default();
         let mut fonts = OwnFonts::new(&c);
-        Ok(read_paragraphs(&c, &lay)
+        let mut out: Vec<Paragraph> = read_paragraphs(&c, &lay)
             .into_iter()
             .map(|(mut p, _)| {
                 p.own_chars = p.style.own.and_then(|k| fonts.get(&self.base, k)).map(|o| {
@@ -876,7 +1082,37 @@ impl Session {
                 }
                 p
             })
-            .collect())
+            .collect();
+        // Lines recognised in this session, and those already corrected.
+        out.extend(self.ocr_paragraphs(index));
+        for e in edits.iter().filter(|e| e.id.starts_with("ocr")) {
+            let b = e.scan.as_ref().and_then(|s| s.rects.first().copied()).unwrap_or([0.0; 4]);
+            out.push(Paragraph {
+                id: e.id.clone(),
+                text: e.text.clone(),
+                bbox: b,
+                style: e.style.clone(),
+                refused: None,
+                substitute: None,
+                own_chars: None,
+                mixed: false,
+                scan: true,
+                edited: true,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Paragraph `id` of the page at `index` as the file has it, with its lines.
+    pub(super) fn paragraph_lines(
+        &self,
+        index: u32,
+        id: &str,
+    ) -> Result<Option<(Paragraph, Vec<OrigLine>)>, EditError> {
+        let (n, _) = self.base_page_of(index)?;
+        let c = page_content(&self.base, n)?;
+        let lay = layout(&c);
+        Ok(read_paragraphs(&c, &lay).into_iter().find(|(p, _)| p.id == id))
     }
 
     /// Gives paragraph `id` on the page at `index` new text.
@@ -909,7 +1145,17 @@ impl Session {
                 if let Some(why) = p.refused {
                     return Err(EditError::Pages(format!("this paragraph cannot be edited ({why})")));
                 }
-                edits.push(TextEdit { id: id.to_string(), lines, text: p.text, style: p.style, orig_style: None });
+                if p.scan {
+                    return Err(EditError::Pages("recognised text on a scan is corrected with set_scan_text".into()));
+                }
+                edits.push(TextEdit {
+                    id: id.to_string(),
+                    lines,
+                    text: p.text,
+                    style: p.style,
+                    orig_style: None,
+                    scan: None,
+                });
                 edits.len() - 1
             }
         };
@@ -939,7 +1185,8 @@ impl Session {
     /// page dictionary is in `out.objects`, its base page, its text edits and
     /// its object edits).
     pub(super) fn draw_content_edits(&self, pages: &[ContentEdits], out: &mut Out) -> Result<(), EditError> {
-        let mut texts: Vec<(usize, Vec<Block>, String)> = Vec::new();
+        use std::fmt::Write as _;
+        let mut texts: Vec<(usize, Vec<Block>, String, String)> = Vec::new();
         for &(at, n, tk, ok) in pages {
             let edits = tk.and_then(|k| self.text_lists.get(k as usize)).cloned().unwrap_or_default();
             let objects = ok.and_then(|k| self.object_lists.get(k as usize)).cloned().unwrap_or_default();
@@ -963,9 +1210,19 @@ impl Session {
             let mut blocks = Vec::new();
             let mut remove = Vec::new();
             let mut own_text = String::new();
+            // Rectangles covering corrected lines of a scan (drawn first).
+            let mut cover = String::new();
             let mut own_fonts = OwnFonts::new(&c);
             for e in edits.iter() {
-                let restyled = e.restyled();
+                // On a scan every line is written again, over its cover.
+                let restyled = e.restyled() || e.scan.is_some();
+                if let Some(sc) = &e.scan {
+                    let [r, g, b] = sc.background;
+                    let _ = writeln!(cover, "{r} {g} {b} rg");
+                    for c in &sc.rects {
+                        let _ = writeln!(cover, "{} {} {} {} re f", c[0], c[1], c[2] - c[0], c[3] - c[1]);
+                    }
+                }
                 // The file's own font, unless another face was chosen or the
                 // text has characters it cannot draw.
                 let same_face = e
@@ -975,7 +1232,10 @@ impl Session {
                 let own = e
                     .style
                     .own
-                    .filter(|_| same_face)
+                    // Right to left, letters join by shaping: a file's subset
+                    // has no shaping rules, and its map often names one letter
+                    // for all its forms. The installed font is used.
+                    .filter(|_| same_face && !e.style.rtl && e.scan.is_none())
                     .and_then(|k| own_fonts.get(&self.base, k))
                     .filter(|o| o.sets(&e.text));
                 let width = e.style.width.max(1.0);
@@ -1006,7 +1266,16 @@ impl Session {
                     None => (Vec::new(), Some(installed(fixed.as_deref()))),
                 };
                 let texts: Vec<String> = match &lay {
-                    Some(lay) => lay.lines.iter().map(|l| l.glyphs.iter().map(|g| g.text.as_str()).collect()).collect(),
+                    // In reading order (glyphs are in visual order).
+                    Some(lay) => lay
+                        .lines
+                        .iter()
+                        .map(|l| {
+                            let units: Vec<String> =
+                                l.glyphs.iter().filter(|g| !g.text.is_empty()).map(|g| g.text.clone()).collect();
+                            crate::content::layout::reading_order(&units)
+                        })
+                        .collect(),
                     None => own_lines.iter().map(|l| l.text.clone()).collect(),
                 };
                 let kept = |k: usize| {
@@ -1014,7 +1283,8 @@ impl Session {
                 };
                 // Each changed line on the original line's baseline; with a
                 // new size, every line from the first.
-                let resized = e.orig_style.as_ref().is_some_and(|o| (o.size - e.style.size).abs() > 1e-3);
+                let resized =
+                    e.scan.is_some() || e.orig_style.as_ref().is_some_and(|o| (o.size - e.style.size).abs() > 1e-3);
                 let baseline = |k: usize| match e.lines.get(k) {
                     _ if resized => e.style.baseline - k as f32 * e.style.spacing,
                     Some(o) => o.baseline,
@@ -1047,7 +1317,7 @@ impl Session {
                 }
             }
             let (splices, pictures) = self.object_splices(&c, &objects);
-            if remove.is_empty() && blocks.is_empty() && own_text.is_empty() && splices.is_empty() {
+            if remove.is_empty() && blocks.is_empty() && own_text.is_empty() && splices.is_empty() && cover.is_empty() {
                 continue;
             }
             let unique: BTreeSet<(usize, usize)> = remove.iter().map(|g| (g.el, g.g)).collect();
@@ -1095,15 +1365,19 @@ impl Session {
                 res.set(b"XObject", Obj::Dict(xd));
                 dict.set(b"Resources", Obj::Dict(res));
             }
-            if !blocks.is_empty() || !own_text.is_empty() {
-                texts.push((at, blocks, own_text));
+            if !blocks.is_empty() || !own_text.is_empty() || !cover.is_empty() {
+                // The covers go first, in their own q/Q, under the text.
+                if !cover.is_empty() {
+                    cover = format!("q\n{cover}Q\n");
+                }
+                texts.push((at, blocks, own_text, cover));
             }
         }
         if texts.is_empty() {
             return Ok(());
         }
         let parts: Vec<Vec<BlockRef>> =
-            texts.iter().map(|(_, b, _)| b.iter().map(|(l, x, t, w, c)| (l, *x, *t, *w, *c)).collect()).collect();
+            texts.iter().map(|(_, b, _, _)| b.iter().map(|(l, x, t, w, c)| (l, *x, *t, *w, *c)).collect()).collect();
         let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
         let (ops, fonts) = edits_text::pdf_text_fonts(&refs, FONT_RES);
         let fonts: Vec<(String, Ref)> =
@@ -1111,8 +1385,8 @@ impl Session {
         let mut open = Dict::default();
         open.set(b"EditsOpen", Obj::Bool(true));
         let open = out.add(Obj::Stream(open, b"q\n".to_vec()));
-        for ((at, _, own), ops) in texts.iter().zip(ops) {
-            let content = format!("Q\nq\n{ops}{own}Q\n");
+        for ((at, _, own, cover), ops) in texts.iter().zip(ops) {
+            let content = format!("Q\nq\n{cover}{ops}{own}Q\n");
             let mut sd = Dict::default();
             sd.set(b"EditsText", Obj::Bool(true));
             sd.set(b"Filter", Obj::name("FlateDecode"));
@@ -1272,7 +1546,7 @@ mod tests {
         let edit = |lines: &[&str], text: &str| {
             let lines: Vec<OrigLine> = lines
                 .iter()
-                .map(|t| OrigLine { text: t.to_string(), baseline: 0.0, glyphs: vec![], forced: false })
+                .map(|t| OrigLine { text: t.to_string(), baseline: 0.0, glyphs: vec![], forced: false, bbox: [0.0; 4] })
                 .collect();
             let style = ParaStyle {
                 x: 0.0,
@@ -1287,9 +1561,10 @@ mod tests {
                 bold: false,
                 italic: false,
                 pdf_font: String::new(),
+                rtl: false,
                 own: None,
             };
-            local_lines(&TextEdit { id: String::new(), lines, text: text.into(), style, orig_style: None })
+            local_lines(&TextEdit { id: String::new(), lines, text: text.into(), style, orig_style: None, scan: None })
         };
         let lines = ["The quick brown fox", "jumps over the", "lazy dog."];
         assert_eq!(
@@ -1330,5 +1605,12 @@ mod tests {
         assert_eq!(family_for("Helvetica"), ("Arial".to_string(), true));
         assert_eq!(family_for("CMR10"), ("Times New Roman".to_string(), false));
         assert_eq!(family_for("CMTT10"), ("Courier New".to_string(), false));
+        // Arabic: the same family when installed, else one of the style.
+        assert_eq!(arabic_family("SimplifiedArabic-Bold", true, false, "", 12.0, 0.0).0, "Simplified Arabic");
+        assert_eq!(arabic_family("ArabicTransparent", false, false, "", 12.0, 0.0), ("Arial".to_string(), true));
+        let naskh = arabic_family("NotoNaskhArabic-Bold", true, false, "سلام عليكم", 12.0, 50.0);
+        assert!(!naskh.1 && ARABIC_CLASSES[3].1.contains(&naskh.0.as_str()), "{naskh:?}");
+        let kufi = arabic_family("NotoKufiArabic", false, false, "سلام عليكم", 12.0, 50.0);
+        assert!(["Segoe UI", "Tahoma", "Arial"].contains(&kufi.0.as_str()), "{kufi:?}");
     }
 }

@@ -280,6 +280,7 @@ pub fn run() {
             state::picture_data_url,
             textedit::paragraphs_page,
             textedit::paragraph_set,
+            textedit::scan_set,
             objedit::objects_page,
             objedit::object_set,
             linkedit::links_page,

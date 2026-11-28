@@ -571,9 +571,16 @@ export interface ParagraphView {
   own_chars: string | null;
   /** Parts are in another font or size; a changed line takes the main style. */
   mixed: boolean;
+  /** The paragraph reads right to left. */
+  rtl: boolean;
+  /** Recognised text on a scanned page: corrected by covering the line and writing it again. */
+  scan: boolean;
   edited: boolean;
 }
 
+/** Corrects a recognised line on a scan (covered, then written again). */
+export const scanSet = (doc: number, page: number, id: string, text: string) =>
+  invoke<Changed>("scan_set", { doc, page, id, text });
 export const paragraphsPage = (doc: number, page: number) =>
   invoke<ParagraphView[]>("paragraphs_page", { doc, page });
 /** A change of a paragraph's look; fields left out stay as they are. */

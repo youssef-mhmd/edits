@@ -35,6 +35,10 @@ pub struct ParagraphView {
     pub own_chars: Option<String>,
     /// Parts are in another font or size (a changed line takes the main style).
     pub mixed: bool,
+    /// The paragraph reads right to left.
+    pub rtl: bool,
+    /// Recognised text on a scanned page (corrected with `scan_set`).
+    pub scan: bool,
     pub edited: bool,
 }
 
@@ -71,10 +75,40 @@ pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Re
                 substitute: p.substitute,
                 own_chars: p.own_chars,
                 mixed: p.mixed,
+                rtl: p.style.rtl,
+                scan: p.scan,
                 edited: p.edited,
             });
         }
         Ok(out)
+    })
+    .await
+}
+
+/// Corrects recognised line or paragraph `id` on a scanned `page`: the line
+/// is rendered and measured (paper, ink, baseline, letter height), covered,
+/// and written again with `text` (one undo step).
+#[tauri::command]
+pub async fn scan_set(
+    app: tauri::AppHandle,
+    doc: DocId,
+    page: u32,
+    id: String,
+    text: String,
+) -> Result<Changed, String> {
+    with_session(app, doc, move |engine, s| {
+        let p = s
+            .paragraphs(page)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or("that line is not on the page")?;
+        let size = *engine.info(doc).map_err(|e| e.to_string())?.pages.get(page as usize).ok_or("no such page")?;
+        let l = edits_core::sample::look(engine, doc, page, size, p.bbox).map_err(|e| e.to_string())?;
+        let look =
+            edits_edit::ScanLook { paper: l.paper, ink: l.ink, ink_box: l.ink_box, baseline: l.baseline, tall: l.tall };
+        s.set_scan_text(page, &id, &text, &look).map_err(|e| e.to_string())?;
+        changed(engine, doc, s, vec![page], None)
     })
     .await
 }

@@ -41,6 +41,11 @@ pub struct Font {
     pub matrix: [f64; 6],
     /// The font dictionary, when it is an indirect object.
     pub dict: Option<crate::pdf::Ref>,
+    /// Text from the font program for codes the file's map leaves out.
+    pub recovered: Option<std::sync::Arc<super::program::Recovered>>,
+    /// Combining marks' ink, left to right, as a share of the size from the
+    /// origin (embedded TrueType and OpenType fonts).
+    pub mark_ink: HashMap<u32, (f32, f32)>,
     codespace: Vec<(u32, u32, u8)>,
     /// Code to CID for Type0 fonts with an embedded CMap (None: identity).
     cids: Option<Ranges>,
@@ -184,6 +189,12 @@ fn type1_encoding(program: &[u8]) -> Vec<(u32, String)> {
     out
 }
 
+/// A Unicode map's text that says nothing: empty, control characters, or
+/// private-use characters.
+fn unknown(t: &str) -> bool {
+    t.chars().all(|c| c.is_control() || matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..))
+}
+
 pub(super) fn stream_data<S: Source>(f: &PdfFile<S>, o: &Obj) -> Option<Vec<u8>> {
     match f.resolve(o).ok()? {
         Obj::Stream(d, raw) => decode(&d, &raw).ok(),
@@ -220,6 +231,8 @@ impl Font {
             descent: -0.2,
             matrix: [0.001, 0.0, 0.0, 0.001, 0.0, 0.0],
             dict: None,
+            recovered: None,
+            mark_ink: HashMap::new(),
             codespace: Vec::new(),
             cids: None,
             widths: HashMap::new(),
@@ -282,6 +295,25 @@ impl Font {
         }
         if let Some(data) = d.get(b"ToUnicode").and_then(|o| stream_data(f, o)) {
             font.to_unicode = read_cmap(&data).text;
+        }
+        // A map that leaves glyphs out (or maps them to nothing): the font
+        // program may say what they are.
+        let gaps =
+            font.to_unicode.values().any(|t| unknown(t)) || font.kind == FontKind::Type0 && font.to_unicode.is_empty();
+        // Where marks' ink is, to put them on the right letter.
+        if font.embedded {
+            let marks: Vec<u32> = font
+                .to_unicode
+                .iter()
+                .filter(|(_, t)| !t.is_empty() && t.chars().all(super::layout::is_mark))
+                .map(|(c, _)| *c)
+                .collect();
+            if !marks.is_empty() {
+                font.mark_ink = super::program::mark_ink(f, d, &font, &marks);
+            }
+        }
+        if font.embedded && gaps {
+            font.recovered = super::program::recover(f, d, &font).map(std::sync::Arc::new);
         }
         font
     }
@@ -537,8 +569,14 @@ impl Font {
 
     /// The text a code stands for, if known.
     pub fn text(&self, code: u32) -> Option<String> {
-        if let Some(t) = self.to_unicode.get(&code) {
+        if let Some(t) = self.to_unicode.get(&code).filter(|t| !unknown(t)) {
             return Some(t.clone());
+        }
+        if let Some(t) = self.recovered.as_ref().and_then(|r| r.text.get(&code)) {
+            return Some(t.clone());
+        }
+        if self.to_unicode.contains_key(&code) {
+            return None;
         }
         if self.kind == FontKind::Type0 {
             return None;

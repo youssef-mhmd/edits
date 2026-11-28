@@ -17,6 +17,7 @@
 //! edits-bench content FILE [PAGE] [OUT.png]      one page's content model, lines and paragraphs
 //! edits-bench text-edit FILE PAGE [N TEXT OUT [STYLE]]  edit paragraph N (lists them without N); renders before, after, diff
 //! edits-bench damage-check [DIR] [OUT]          text, object, link and bookmark edits change nothing else on the page
+//! edits-bench arabic-check [DIR]                 right-to-left lines of the content model in reading order, against the reader's text
 //! edits-bench own-check [DIR]                    edited text set again in the file's own font lands on the original glyphs
 //! edits-bench rewrite-check [DIR]                removing glyphs from content streams leaves the rest in place
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
@@ -133,6 +134,7 @@ fn main() -> ExitCode {
         "content-check" => content_check::run(&dir_arg(&args)),
         "rewrite-check" => content_check::rewrite_check(&dir_arg(&args)),
         "own-check" => content_check::own_check(&dir_arg(&args)),
+        "arabic-check" => content_check::arabic_check(&dir_arg(&args)),
         "damage-check" => content_check::damage_check(&dir_arg(&args), args.get(1).map(Path::new)),
         "text-edit" => match args.first() {
             Some(f) => content_check::text_edit(

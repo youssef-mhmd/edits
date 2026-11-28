@@ -44,6 +44,9 @@ pub struct Glyph {
     pub len: u8,
     /// The text the glyph stands for (empty when unknown).
     pub text: String,
+    /// Drawn as part of another glyph's text (a letter's dots drawn apart
+    /// from its body): it has no text of its own.
+    pub part: bool,
     /// Origin on the baseline, user space.
     pub x: f32,
     pub y: f32,

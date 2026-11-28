@@ -25,6 +25,7 @@ mod links;
 mod objects;
 mod ocr;
 mod pages;
+mod scan;
 mod text;
 pub use bookmarks::{Bookmark, BookmarkOp};
 pub use decor::Decor;
@@ -35,6 +36,7 @@ pub use objects::{ObjChange, ObjEdit, PageObject};
 pub use ocr::{OcrLayer, OcrWord};
 pub(crate) use pages::page_dict;
 pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
+pub use scan::ScanLook;
 pub use text::{ParaStyle, Paragraph, StylePatch, TextEdit};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
