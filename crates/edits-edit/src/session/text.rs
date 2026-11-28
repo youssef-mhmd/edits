@@ -44,6 +44,9 @@ pub struct ParaStyle {
     pub italic: bool,
     /// The font the file used.
     pub pdf_font: String,
+    /// The paragraph reads right to left (its lines start at the right).
+    #[serde(default)]
+    pub rtl: bool,
     /// A glyph drawn in that font (content stream, operator, glyph): the
     /// text is set in the file's own font when it can draw every character.
     #[serde(default)]
@@ -341,8 +344,6 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             Some("form")
         } else if first.invisible {
             Some("invisible")
-        } else if first.rtl {
-            Some("rtl")
         } else if (first.dir[0] - 1.0).abs() > 1e-3 {
             Some("turned")
         } else if lines.iter().any(|l| l.text.contains('\u{FFFD}')) {
@@ -376,11 +377,24 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             .unwrap_or(((String::new(), false, false), (0, [0.0; 3], None)));
         let (family, same) = family_for(&pdf_font);
         let substitute = (!same).then(|| family.clone());
-        // Where lines start and end.
+        // Where lines start and end, from where they start: a right-to-left
+        // paragraph is measured mirrored (its lines start at the right) and
+        // its box turned back after.
+        let rtl = first.rtl;
+        let views: Vec<crate::content::layout::Line> =
+            lines.iter().map(|l| crate::content::layout::from_start(l)).collect();
+        let full = lines;
+        let lines: Vec<&crate::content::layout::Line> = views.iter().collect();
+        let first = lines[0];
+        let align = match (rtl, p.align) {
+            (true, Align::Left) => Align::Right,
+            (true, Align::Right) => Align::Left,
+            (_, a) => a,
+        };
         let body = if lines.len() > 1 { &lines[1..] } else { &lines[..] };
         let x = body.iter().map(|l| l.start).fold(f32::INFINITY, f32::min);
         let right = lines.iter().map(|l| l.end).fold(f32::NEG_INFINITY, f32::max);
-        let (x, width) = match p.align {
+        let (x, width) = match align {
             Align::Center => {
                 let centre = lines.iter().map(|l| (l.start + l.end) / 2.0).sum::<f32>() / lines.len() as f32;
                 let half = lines.iter().map(|l| (l.end - l.start) / 2.0).fold(0.0, f32::max);
@@ -388,7 +402,8 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             }
             _ => (x.min(first.start), right - x.min(first.start)),
         };
-        let indent = if p.align == Align::Center || lines.len() == 1 { 0.0 } else { first.start - x };
+        let indent = if align == Align::Center || lines.len() == 1 { 0.0 } else { first.start - x };
+        let x = if rtl { -(x + width) } else { x };
         let style = ParaStyle {
             x,
             indent,
@@ -403,8 +418,10 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             italic,
             pdf_font,
             own,
+            rtl,
         };
-        let forced = forced_breaks(&lines, p.align, right);
+        let forced = forced_breaks(&lines, align, right);
+        let lines = full;
         let text = join_lines(lines.iter().map(|l| l.logical.as_str()).zip(forced.iter().copied()));
         let para =
             Paragraph { id, text, bbox: p.bbox, style, refused, substitute, own_chars: None, mixed, edited: false };
@@ -833,7 +850,7 @@ impl ParaStyle {
                 "justify" => edits_text::Align::Justify,
                 _ => edits_text::Align::Left,
             },
-            rtl: Some(false),
+            rtl: Some(self.rtl),
             indent: self.indent,
         }
     }
@@ -975,7 +992,10 @@ impl Session {
                 let own = e
                     .style
                     .own
-                    .filter(|_| same_face)
+                    // Right to left, letters join by shaping: a file's subset
+                    // has no shaping rules, and its map often names one letter
+                    // for all its forms. The installed font is used.
+                    .filter(|_| same_face && !e.style.rtl)
                     .and_then(|k| own_fonts.get(&self.base, k))
                     .filter(|o| o.sets(&e.text));
                 let width = e.style.width.max(1.0);
@@ -1006,7 +1026,16 @@ impl Session {
                     None => (Vec::new(), Some(installed(fixed.as_deref()))),
                 };
                 let texts: Vec<String> = match &lay {
-                    Some(lay) => lay.lines.iter().map(|l| l.glyphs.iter().map(|g| g.text.as_str()).collect()).collect(),
+                    // In reading order (glyphs are in visual order).
+                    Some(lay) => lay
+                        .lines
+                        .iter()
+                        .map(|l| {
+                            let units: Vec<String> =
+                                l.glyphs.iter().filter(|g| !g.text.is_empty()).map(|g| g.text.clone()).collect();
+                            crate::content::layout::reading_order(&units)
+                        })
+                        .collect(),
                     None => own_lines.iter().map(|l| l.text.clone()).collect(),
                 };
                 let kept = |k: usize| {
@@ -1287,6 +1316,7 @@ mod tests {
                 bold: false,
                 italic: false,
                 pdf_font: String::new(),
+                rtl: false,
                 own: None,
             };
             local_lines(&TextEdit { id: String::new(), lines, text: text.into(), style, orig_style: None })

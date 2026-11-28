@@ -209,7 +209,7 @@ pub fn letters(s: &str) -> String {
 /// unit keeps its own characters as they are (a ligature's letters, a
 /// letter and its marks); the units are turned round with the bidirectional
 /// algorithm as pdf.js does, with the line's direction the majority's.
-fn reading_order(units: &[String]) -> String {
+pub(crate) fn reading_order(units: &[String]) -> String {
     use unicode_bidi::{BidiInfo, Level};
     let joined: String = units.concat();
     if !joined.chars().any(is_rtl) {
@@ -310,11 +310,12 @@ pub fn layout(content: &PageContent) -> Layout {
 }
 
 /// Glyphs into baselines, with superscripts and subscripts joined to theirs.
-/// Marks drawn on a baseline of their own (raised over their letters, as
-/// Simplified Arabic draws shadda) join the line they sit over: the nearest
+/// Marks and letters' dots drawn on a baseline of their own (raised over
+/// their letters, as Simplified Arabic draws shadda) join the line they sit over: the nearest
 /// within about an em whose glyphs they overlap.
 fn marks_join(mut clusters: Vec<Vec<G>>) -> Vec<Vec<G>> {
-    let only_marks = |c: &[G]| c.iter().all(|g| !g.text.is_empty() && g.text.chars().all(is_mark));
+    // Marks, and parts of letters drawn apart (dots), with nothing else.
+    let only_marks = |c: &[G]| c.iter().all(|g| g.part || !g.text.is_empty() && g.text.chars().all(is_mark));
     let base = |c: &[G]| median(&mut c.iter().map(|g| g.b).collect::<Vec<_>>());
     let span = |c: &[G]| {
         c.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), g| (lo.min(g.t), hi.max(g.t + g.adv.max(0.0))))
@@ -591,7 +592,20 @@ fn ruled_between(upper: &Line, lower: &Line, rules: &[[f32; 3]]) -> bool {
         .any(|r| r[2] > lo && r[2] < hi && r[0] < upper.end.min(lower.end) && r[1] > upper.start.max(lower.start))
 }
 
+/// A right-to-left line seen from its start: mirrored, so that where it
+/// starts (its right edge) is its `start`, and its text in reading order.
+/// Grouping and alignment then read both directions alike.
+pub(crate) fn from_start(l: &Line) -> Line {
+    if !l.rtl {
+        return l.clone();
+    }
+    Line { start: -l.end, end: -l.start, text: l.logical.clone(), ..l.clone() }
+}
+
 fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragraph> {
+    let original = lines;
+    let mirrored: Vec<Line> = lines.iter().map(from_start).collect();
+    let lines = &mirrored[..];
     // Top to bottom (baselines decrease down the page), then along the line.
     let mut order: Vec<usize> = ids.to_vec();
     order.sort_by(|&a, &b| {
@@ -612,7 +626,7 @@ fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragrap
                 if (l.size - last.size).abs() > 0.15 * em {
                     continue;
                 }
-                if ruled_between(last, l, rules) {
+                if ruled_between(&original[*para.last().unwrap()], &original[i], rules) {
                     continue;
                 }
                 // A list item's lines start at or after its marker.
@@ -687,7 +701,7 @@ fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragrap
         }
         split.push(p);
     }
-    split.into_iter().map(|p| paragraph(lines, p)).collect()
+    split.into_iter().map(|p| paragraph(original, p)).collect()
 }
 
 fn paragraph(lines: &[Line], ids: Vec<usize>) -> Paragraph {
@@ -705,6 +719,23 @@ fn paragraph(lines: &[Line], ids: Vec<usize>) -> Paragraph {
 }
 
 fn alignment(lines: &[&Line]) -> Align {
+    if lines.len() < 2 {
+        return if lines.first().is_some_and(|l| l.rtl) { Align::Right } else { Align::Left };
+    }
+    // Right to left: read from the lines' start, then left and right swap back.
+    if lines.iter().filter(|l| l.rtl).count() * 2 > lines.len() {
+        let mirrored: Vec<Line> = lines.iter().map(|l| from_start(l)).collect();
+        let refs: Vec<&Line> = mirrored.iter().collect();
+        return match alignment_ltr(&refs) {
+            Align::Left => Align::Right,
+            Align::Right => Align::Left,
+            a => a,
+        };
+    }
+    alignment_ltr(lines)
+}
+
+fn alignment_ltr(lines: &[&Line]) -> Align {
     if lines.len() < 2 {
         return Align::Left;
     }

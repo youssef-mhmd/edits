@@ -35,6 +35,8 @@ pub struct ParagraphView {
     pub own_chars: Option<String>,
     /// Parts are in another font or size (a changed line takes the main style).
     pub mixed: bool,
+    /// The paragraph reads right to left.
+    pub rtl: bool,
     pub edited: bool,
 }
 
@@ -71,6 +73,7 @@ pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Re
                 substitute: p.substitute,
                 own_chars: p.own_chars,
                 mixed: p.mixed,
+                rtl: p.style.rtl,
                 edited: p.edited,
             });
         }

@@ -571,6 +571,8 @@ export interface ParagraphView {
   own_chars: string | null;
   /** Parts are in another font or size; a changed line takes the main style. */
   mixed: boolean;
+  /** The paragraph reads right to left. */
+  rtl: boolean;
   edited: boolean;
 }
 

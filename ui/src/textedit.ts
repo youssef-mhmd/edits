@@ -132,7 +132,9 @@ export class TextEdits {
     area.className = "iedit tedit";
     area.value = p.text;
     area.spellcheck = true;
-    area.dir = "ltr";
+    // Right-to-left paragraphs are written right to left; the browser moves
+    // the caret through mixed Arabic and English as it shows them.
+    area.dir = p.rtl ? "rtl" : "ltr";
     const st = area.style;
     // A little room around the text, so the caret at either end shows.
     const pad = 2;
@@ -234,7 +236,8 @@ export class TextEdits {
       (s.family ?? p.family) === ed.para.family &&
       (s.bold ?? ed.para.bold) === ed.para.bold &&
       (s.italic ?? ed.para.italic) === ed.para.italic;
-    const own = sameFace ? ed.para.own_chars : null;
+    // Right to left, text is always set in an installed font (shaping).
+    const own = sameFace && !ed.para.rtl ? ed.para.own_chars : null;
     const missing =
       own === null ? [] : [...new Set([...ed.area.value].filter((c) => !/\s/.test(c) && !own.includes(c)))];
     let text = "";
