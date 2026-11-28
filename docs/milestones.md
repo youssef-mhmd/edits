@@ -214,7 +214,7 @@ Notes:
 ## M7: Edit existing content (release 0.7)
 
 - [x] Content model: parse page content into text runs, images and paths, with positions *(`edits_edit::content`: operators with their operands and byte spans; fonts (simple, Type0 with CMaps, Type3), ToUnicode, encodings and glyph names, the standard fonts' widths; text runs glyph by glyph, images, form objects, paths and shadings, each with the operators that drew it)*
-- [ ] Group runs into lines and paragraphs
+- [x] Group runs into lines and paragraphs *(`content::layout`: lines by direction and baseline, superscripts and subscripts joined, columns split at wide gaps, spaces where the gaps are, fake bold read once; paragraphs by steady spacing, size and line-up (indented first line, centred, right-aligned), ended by list markers and by table borders; alignment and line spacing kept for reflow)*
 - [ ] Edit Latin text in place: insert, delete, restyle; reflow inside the paragraph
 - [ ] Font handling: use the embedded or installed font, otherwise the nearest match with a notice
 - [ ] Move, resize, replace, delete images and objects
@@ -225,7 +225,9 @@ Done when: a typo can be fixed and a sentence rewritten in typical Word-exported
 
 Notes:
 - `edits-bench content-check` compares the content model with PDFium on every corpus page (2026-11-28: 1,263 pages, 3.4 ms a page). 99.81% of the model's glyphs sit on a PDFium character, and 98.7% of those with text have PDFium's text there. Text differs where PDFium reads a ToUnicode map its own way, and in Arabic files that build letters from dotless shapes and separate dots (M8). Combining marks are not scored: without the glyph outlines their ink's place is not known. `edits-bench content FILE PAGE` prints one page's model.
-- The standard fonts' widths (for files that use Helvetica, Times or Courier without /Widths) are in `content/base14.rs`, made by `scripts/gen-base14.py` from Arial and Times New Roman.
+- The standard fonts' widths (for files that use Helvetica, Times or Courier without /Widths) are in `content/base14.rs`, made by `scripts/gen-base14.py` from Arial and Times New Roman. Embedded Type 1 fonts without /Encoding use the encoding in their program (TeX's maths fonts).
+- Corpus for M7: `scripts/gen-word-corpus.ps1` has Word lay out and export five documents (reports in Calibri, Times New Roman and Cambria with justified text, a footnote, sub- and superscripts, a list and a table; two columns; a letter) to `corpus/files/word`; two arXiv papers made with pdfTeX are in `corpus/files/latex`. Both pass `content-check` (glyphs 100% on PDFium's characters).
+- Lines (2026-11-28): 97.5% of 25,355 left-to-right lines are in PDFium's page text (hyphens at line ends and Arabic left aside); what differs is mostly maths, whose superscripts, radicals and fractions PDFium orders as separate pieces. Layout takes 0.36 ms a page. `edits-bench content FILE PAGE OUT.png` draws the lines (orange) and paragraphs (blue) over the page; `EDITS_SHOW_MISSES=1` lists the lines `content-check` did not find.
 
 ## M8: Arabic text editing (release 0.8)
 

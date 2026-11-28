@@ -14,7 +14,7 @@
 //! edits-bench save FILE                        incremental save timing, on a copy (PRD 7)
 //! edits-bench text-check [DIR]                  page text against tests/text (reading order regressions)
 //! edits-bench check [DIR]                          open and render every corpus file, one process each
-//! edits-bench content FILE [PAGE]                one page's content model, run by run
+//! edits-bench content FILE [PAGE] [OUT.png]      one page's content model, lines and paragraphs
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
@@ -131,8 +131,9 @@ fn main() -> ExitCode {
             Some(f) => content_check::dump(
                 Path::new(f),
                 args.get(1).and_then(|p| p.parse::<u32>().ok()).unwrap_or(1).saturating_sub(1),
+                args.get(2).map(Path::new),
             ),
-            None => Err("content needs FILE [PAGE]".into()),
+            None => Err("content needs FILE [PAGE] [OUT.png]".into()),
         },
         "forms-check" => check::forms_all(&dir_arg(&args), args.get(1).map(Path::new)),
         "lopdf-check" => check::lopdf_all(&dir_arg(&args)),

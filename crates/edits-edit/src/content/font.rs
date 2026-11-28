@@ -157,6 +157,31 @@ fn read_cmap(data: &[u8]) -> CMap {
     m
 }
 
+/// The encoding written in a Type 1 font program's clear-text part:
+/// `dup <code> /<name> put` entries. Empty for StandardEncoding or none.
+fn type1_encoding(program: &[u8]) -> Vec<(u32, String)> {
+    // The clear text ends where the encrypted part begins.
+    let end = program.windows(5).position(|w| w == b"eexec").unwrap_or(program.len().min(64 * 1024));
+    let head = &program[..end];
+    let Some(start) = head.windows(9).position(|w| w == b"/Encoding") else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut words = head[start..].split(|c| crate::pdf::object::is_white(*c)).filter(|w| !w.is_empty()).peekable();
+    while let Some(w) = words.next() {
+        if w == b"readonly" || w == b"def" {
+            break;
+        }
+        if w == b"dup"
+            && let Some(code) =
+                words.next().and_then(|c| std::str::from_utf8(c).ok()).and_then(|c| c.parse::<u32>().ok())
+            && let Some(name) = words.next().and_then(|n| n.strip_prefix(b"/"))
+            && code < 256
+        {
+            out.push((code, String::from_utf8_lossy(name).into_owned()));
+        }
+    }
+    out
+}
+
 fn stream_data<S: Source>(f: &PdfFile<S>, o: &Obj) -> Option<Vec<u8>> {
     match f.resolve(o).ok()? {
         Obj::Stream(d, raw) => decode(&d, &raw).ok(),
@@ -303,6 +328,22 @@ impl Font {
                 }
             }
             _ => {}
+        }
+        // Without /Encoding, an embedded Type 1 font's own encoding applies
+        // (TeX's symbol and math fonts rely on it).
+        let has_encoding = d.get(b"Encoding").is_some();
+        if !has_encoding
+            && self.kind == FontKind::Simple
+            && let Some(fd) = dict_of(f, d.get(b"FontDescriptor"))
+            && let Some(program) = fd.get(b"FontFile").and_then(|o| stream_data(f, o))
+        {
+            let builtin = type1_encoding(&program);
+            if !builtin.is_empty() {
+                self.base = None;
+                for (code, name) in builtin {
+                    self.names.entry(code).or_insert(name);
+                }
+            }
         }
         if self.approx_widths && self.kind == FontKind::Simple {
             self.standard_widths();
@@ -482,6 +523,14 @@ mod tests {
         assert_eq!(m.text[&0x24], "fi");
         assert_eq!(m.text[&0x11], "B");
         assert_eq!(m.text[&0x21], "\u{1F600}");
+    }
+
+    #[test]
+    fn type1_programs_own_encoding() {
+        let program = b"%!PS-AdobeFont-1.0: CMSY10\n/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\n\
+            dup 102 /braceleft put\ndup 103 /braceright put\nreadonly def\ncurrentfile eexec\n\x81\x82";
+        assert_eq!(type1_encoding(program), vec![(102, "braceleft".to_string()), (103, "braceright".to_string())]);
+        assert!(type1_encoding(b"/Encoding StandardEncoding def currentfile eexec").is_empty());
     }
 
     #[test]

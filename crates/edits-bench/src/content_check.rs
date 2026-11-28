@@ -42,6 +42,11 @@ struct Tally {
     /// Our glyphs on some PDFium character, whatever its text.
     located: usize,
     ms: f64,
+    /// Lines (left to right, visible) and how many PDFium's text has.
+    lines: usize,
+    lines_found: usize,
+    paragraphs: usize,
+    layout_ms: f64,
 }
 
 pub fn run(dir: &Path) -> Res<bool> {
@@ -84,7 +89,35 @@ pub fn run(dir: &Path) -> Res<bool> {
                 let kind = kind.split(" for ").next().unwrap_or(kind).to_string();
                 *warnings.entry(kind).or_default() += 1;
             }
+            let start = Instant::now();
+            let lay = edits_edit::content::layout::layout(&content);
+            t.layout_ms += start.elapsed().as_secs_f64() * 1000.0;
+            t.paragraphs += lay.paragraphs.len();
             let Ok(text) = engine.page_text(info.doc, page, 0) else { continue };
+            // Lines: their text without spaces must be in PDFium's (folded alike).
+            let squash = |s: &str| s.nfkc().filter(|c| !c.is_whitespace()).collect::<String>();
+            let show = std::env::var_os("EDITS_SHOW_MISSES").is_some();
+            let theirs_text = squash(&text.text);
+            for l in &lay.lines {
+                // Right-to-left letters (reading order is M8's) and private-use
+                // characters (a file's own mapping) are left out.
+                let skip =
+                    |c: char| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0xE000..=0xF8FF);
+                if l.rtl || l.invisible || l.text.contains('\u{FFFD}') || l.text.chars().any(skip) {
+                    continue;
+                }
+                // PDFium drops the hyphen of a word broken at the line's end.
+                let ours = squash(l.text.trim_end_matches(['-', '\u{AD}']));
+                if ours.chars().count() < 3 {
+                    continue;
+                }
+                t.lines += 1;
+                if theirs_text.contains(&ours) {
+                    t.lines_found += 1;
+                } else if show {
+                    println!("  miss p{}: {}", page + 1, l.text);
+                }
+            }
             // PDFium's characters with boxes, by character.
             let mut theirs: HashMap<char, Vec<(usize, [f32; 4])>> = HashMap::new();
             let mut n_theirs = 0;
@@ -186,6 +219,15 @@ pub fn run(dir: &Path) -> Res<bool> {
             t.theirs,
             if t.unknown > 0 { format!(", {} glyphs without text", t.unknown) } else { String::new() }
         );
+        if t.lines > 0 {
+            println!(
+                "           {} lines ({:.1}% in PDFium's text), {} paragraphs, layout {:.2} ms/page",
+                t.lines,
+                ratio(t.lines_found, t.lines) * 100.0,
+                t.paragraphs,
+                t.layout_ms / t.pages.max(1) as f64
+            );
+        }
         if flag == "LOW " && (t.ours > 0 || t.theirs > 0) {
             problems.push(name);
         }
@@ -198,6 +240,10 @@ pub fn run(dir: &Path) -> Res<bool> {
         total.unknown += t.unknown;
         total.marks += t.marks;
         total.located += t.located;
+        total.lines += t.lines;
+        total.lines_found += t.lines_found;
+        total.paragraphs += t.paragraphs;
+        total.layout_ms += t.layout_ms;
     }
     println!();
     println!(
@@ -208,6 +254,13 @@ pub fn run(dir: &Path) -> Res<bool> {
         total.ours,
         ratio(total.theirs_found, total.theirs) * 100.0,
         total.theirs
+    );
+    println!(
+        "lines: {} ({:.2}% in PDFium's text), {} paragraphs, layout {:.2} ms/page",
+        total.lines,
+        ratio(total.lines_found, total.lines) * 100.0,
+        total.paragraphs,
+        total.layout_ms / total.pages.max(1) as f64
     );
     println!(
         "on a PDFium character: {:.2}%; {} glyphs without text, {} combining marks (not scored)",
@@ -240,9 +293,12 @@ fn ratio(a: usize, b: usize) -> f64 {
     if b == 0 { 1.0 } else { a as f64 / b as f64 }
 }
 
-/// `edits-bench content FILE [PAGE]`: the content model of one page, run by run.
-pub fn dump(path: &Path, page: u32) -> Res<bool> {
+/// `edits-bench content FILE [PAGE] [OUT.png]`: the content model of one page,
+/// run by run, then its lines and paragraphs; with OUT, the page drawn with
+/// each paragraph's box (blue) and each line's (orange).
+pub fn dump(path: &Path, page: u32, png_out: Option<&Path>) -> Res<bool> {
     use edits_edit::content::Element;
+    use edits_edit::content::layout::layout;
     let pw = password_for(path).unwrap_or_default();
     let f = PdfFile::open_with_password(FileSource::open(path)?, pw.as_bytes()).map_err(|e| e.to_string())?;
     let c = page_content(&f, page).map_err(|e| e.to_string())?;
@@ -280,5 +336,75 @@ pub fn dump(path: &Path, page: u32) -> Res<bool> {
             Element::Shading(_) => println!("shading"),
         }
     }
+    let lay = layout(&c);
+    println!();
+    for (k, p) in lay.paragraphs.iter().enumerate() {
+        println!("paragraph {k}: {:?}, spacing {:.1}, {} lines", p.align, p.spacing, p.lines.len());
+        for &i in &p.lines {
+            let l = &lay.lines[i];
+            println!(
+                "    {:6.1} {:6.1}..{:6.1} {:4.1}pt{}{} {}",
+                l.baseline,
+                l.start,
+                l.end,
+                l.size,
+                if l.rtl { " rtl" } else { "" },
+                if l.invisible { " invisible" } else { "" },
+                l.text
+            );
+        }
+    }
+    if let Some(out) = png_out {
+        draw_layout(path, page, &lay, out)?;
+        println!("wrote {}", out.display());
+    }
     Ok(true)
+}
+
+/// The page with the layout's boxes drawn over it.
+fn draw_layout(path: &Path, page: u32, lay: &edits_edit::content::layout::Layout, out: &Path) -> Res<()> {
+    use edits_core::RenderSpec;
+    let engine = Engine::start()?;
+    let info = engine.open(path, password_for(path))?;
+    let size = info.pages.get(page as usize).ok_or("no such page")?;
+    let w = 1200u32;
+    let h = ((w as f32) * size.h / size.w).round().clamp(1.0, 4096.0) as u32;
+    let tile =
+        engine.render(RenderSpec { doc: info.doc, page, page_w: w, page_h: h, x: 0, y: 0, w, h, rotation: 0 }, 0)?;
+    let mut rgba = tile.rgba;
+    let (tw, th) = (tile.w as i64, tile.h as i64);
+    let mut rect = |b: [f32; 4], colour: [u8; 3], thick: i64| -> Res<()> {
+        let pts = engine.to_fractions(info.doc, page, vec![[b[0], b[1]], [b[2], b[3]]])?;
+        let (x0, x1) = ((pts[0][0].min(pts[1][0]) * w as f32) as i64, (pts[0][0].max(pts[1][0]) * w as f32) as i64);
+        let (y0, y1) = ((pts[0][1].min(pts[1][1]) * h as f32) as i64, (pts[0][1].max(pts[1][1]) * h as f32) as i64);
+        let mut put = |x: i64, y: i64| {
+            if x >= 0 && y >= 0 && x < tw && y < th {
+                let i = ((y * tw + x) * 4) as usize;
+                rgba[i..i + 3].copy_from_slice(&colour);
+            }
+        };
+        for k in 0..thick {
+            for x in x0 - k..=x1 + k {
+                put(x, y0 - k);
+                put(x, y1 + k);
+            }
+            for y in y0 - k..=y1 + k {
+                put(x0 - k, y);
+                put(x1 + k, y);
+            }
+        }
+        Ok(())
+    };
+    for l in &lay.lines {
+        rect(l.bbox, [255, 140, 0], 1)?;
+    }
+    for p in &lay.paragraphs {
+        rect(p.bbox, [30, 90, 230], 2)?;
+    }
+    let file = std::fs::File::create(out)?;
+    let mut e = png::Encoder::new(std::io::BufWriter::new(file), tile.w, tile.h);
+    e.set_color(png::ColorType::Rgba);
+    e.write_header()?.write_image_data(&rgba)?;
+    engine.close(info.doc);
+    Ok(())
 }
