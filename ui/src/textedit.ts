@@ -2,9 +2,12 @@
 // the pointer; a click opens it for writing in place, set as the page sets
 // it; leaving the editor gives the paragraph its new text (one undo step).
 // The page is then drawn again from the document, so what shows is what is
-// saved. Paragraph geometry is in page fractions, sizes in points.
+// saved. While a paragraph is open, the Format tab (ParaBar) changes its
+// font, size, style, colour and alignment; the editor shows the new look at
+// once and the change goes with the text. Paragraph geometry is in page
+// fractions, sizes in points.
 
-import { paragraphSet, paragraphsPage, type Changed, type ParagraphView } from "./api";
+import { paragraphSet, paragraphsPage, type Changed, type ParaStylePatch, type ParagraphView } from "./api";
 import { t, type Key } from "./i18n.svelte";
 
 /** Why a paragraph cannot be edited, in words. */
@@ -18,7 +21,12 @@ export interface TextEditHost {
   layer(i: number): HTMLDivElement | null;
   changed(c: Changed): void;
   error(e: unknown): void;
+  /** The paragraph open for writing, with its look so far; null when none is. */
+  editing(p: ParagraphView | null): void;
 }
+
+/** Controls that work on the open paragraph: focus there does not close it. */
+const BAR = ".parabar";
 
 const pct = (v: number) => `${(v * 100).toFixed(4)}%`;
 
@@ -30,6 +38,7 @@ export class TextEdits {
     para: ParagraphView;
     area: HTMLTextAreaElement;
     note: HTMLDivElement | null;
+    style: ParaStylePatch;
   } | null = null;
 
   constructor(private host: TextEditHost) {}
@@ -119,7 +128,6 @@ export class TextEdits {
     const layer = this.host.layer(page);
     if (!layer) return;
     this.clearHover();
-    const z = this.host.zoom();
     const area = document.createElement("textarea");
     area.className = "iedit tedit";
     area.value = p.text;
@@ -133,14 +141,7 @@ export class TextEdits {
     st.width = `calc(${pct(p.rect[2] - p.rect[0])} + ${2 * pad + 1}px)`;
     st.minHeight = `calc(${pct(p.rect[3] - p.rect[1])} + ${2 * pad}px)`;
     st.padding = `${pad}px`;
-    st.fontSize = `${p.size * z}px`;
-    st.lineHeight = `${p.spacing * z}px`;
-    st.textIndent = `${p.indent * layer.getBoundingClientRect().width}px`;
-    st.fontFamily = `"${p.family}", serif`;
-    st.fontWeight = p.bold ? "700" : "400";
-    st.fontStyle = p.italic ? "italic" : "normal";
-    st.color = `rgb(${p.color.map((c) => Math.round(c * 255)).join(" ")})`;
-    st.textAlign = p.align === "justify" ? "justify" : p.align;
+    this.look(area, p, layer);
     const grow = () => {
       area.style.height = "auto";
       area.style.height = `${area.scrollHeight}px`;
@@ -150,13 +151,16 @@ export class TextEdits {
       e.stopPropagation();
       if (e.key === "Escape") {
         area.value = p.text;
+        if (this.editing) this.editing.style = {};
         this.finish();
       } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         this.finish();
       }
     });
     area.addEventListener("mousedown", (e) => e.stopPropagation());
-    area.addEventListener("blur", () => this.finish());
+    area.addEventListener("blur", (e) => {
+      if (!inBar(e.relatedTarget)) this.finish();
+    });
     let note: HTMLDivElement | null = null;
     if (p.substitute) {
       note = document.createElement("div");
@@ -167,9 +171,63 @@ export class TextEdits {
       layer.append(note);
     }
     layer.append(area);
-    this.editing = { page, para: p, area, note };
+    this.editing = { page, para: p, area, note, style: {} };
     grow();
     area.focus();
+    this.host.editing(p);
+  }
+
+  /** Sets the editor's text in the paragraph's look. */
+  private look(area: HTMLTextAreaElement, p: ParagraphView, layer: HTMLDivElement) {
+    const z = this.host.zoom();
+    const st = area.style;
+    st.fontSize = `${p.size * z}px`;
+    st.lineHeight = `${p.spacing * z}px`;
+    st.textIndent = `${p.indent * layer.getBoundingClientRect().width}px`;
+    st.fontFamily = `"${p.family}", serif`;
+    st.fontWeight = p.bold ? "700" : "400";
+    st.fontStyle = p.italic ? "italic" : "normal";
+    st.color = `rgb(${p.color.map((c) => Math.round(c * 255)).join(" ")})`;
+    st.textAlign = p.align === "justify" ? "justify" : p.align;
+  }
+
+  /** The open paragraph with its look so far. */
+  private shown(): ParagraphView | null {
+    const ed = this.editing;
+    if (!ed) return null;
+    const s = ed.style;
+    const p = { ...ed.para, ...s } as ParagraphView;
+    if (s.size !== undefined && s.size !== ed.para.size) {
+      // As the engine does: spacing and indent go with the size.
+      const k = s.size / ed.para.size;
+      p.spacing = ed.para.spacing * k;
+      p.indent = ed.para.indent * k;
+    }
+    if (s.family !== undefined && s.family !== ed.para.family) p.substitute = null;
+    return p;
+  }
+
+  /** Changes the open paragraph's look (kept until it is closed). */
+  restyle(patch: ParaStylePatch) {
+    const ed = this.editing;
+    if (!ed) return;
+    ed.style = { ...ed.style, ...patch };
+    const p = this.shown()!;
+    const layer = ed.area.parentElement as HTMLDivElement | null;
+    if (layer) this.look(ed.area, p, layer);
+    if (!p.substitute) {
+      ed.note?.remove();
+      ed.note = null;
+    }
+    ed.area.dispatchEvent(new Event("input"));
+    ed.area.focus();
+    this.host.editing(p);
+  }
+
+  /** Focus left the Format tab's controls for somewhere other than the editor. */
+  barBlur(to: EventTarget | null) {
+    const ed = this.editing;
+    if (ed && to !== ed.area && !inBar(to)) this.finish();
   }
 
   /** Ends writing; gives the paragraph its new text if it changed. */
@@ -177,11 +235,23 @@ export class TextEdits {
     const ed = this.editing;
     if (!ed) return;
     this.editing = null;
+    this.host.editing(null);
     ed.area.remove();
     ed.note?.remove();
     const text = ed.area.value.replace(/\s+$/, "");
-    if (text === ed.para.text.replace(/\s+$/, "")) return;
-    paragraphSet(this.host.doc(), ed.page, ed.para.id, text)
+    const sameText = text === ed.para.text.replace(/\s+$/, "");
+    const p = ed.para;
+    const style: ParaStylePatch = {};
+    const s = ed.style;
+    if (s.family !== undefined && s.family !== p.family) style.family = s.family;
+    if (s.bold !== undefined && s.bold !== p.bold) style.bold = s.bold;
+    if (s.italic !== undefined && s.italic !== p.italic) style.italic = s.italic;
+    if (s.size !== undefined && Math.abs(s.size - p.size) > 1e-3) style.size = s.size;
+    if (s.align !== undefined && s.align !== p.align) style.align = s.align;
+    if (s.color && s.color.some((v, k) => Math.abs(v - p.color[k]) > 1e-3)) style.color = s.color;
+    const restyled = Object.keys(style).length > 0;
+    if (sameText && !restyled) return;
+    paragraphSet(this.host.doc(), ed.page, ed.para.id, sameText ? null : text, restyled ? style : null)
       .then((c) => {
         this.forget([ed.page]);
         this.host.changed(c);
@@ -192,4 +262,8 @@ export class TextEdits {
   get busy() {
     return this.editing !== null;
   }
+}
+
+function inBar(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(BAR) !== null;
 }

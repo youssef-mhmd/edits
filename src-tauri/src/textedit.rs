@@ -3,6 +3,7 @@
 //! bottom, /Rotate applied), sizes in points.
 
 use edits_core::DocId;
+use edits_edit::StylePatch;
 use serde::Serialize;
 
 use crate::edit::{Changed, changed, with_session};
@@ -71,17 +72,18 @@ pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Re
     .await
 }
 
-/// Gives paragraph `id` on `page` new text (one undo step).
+/// Gives paragraph `id` on `page` new text, a new look, or both (one undo step).
 #[tauri::command]
 pub async fn paragraph_set(
     app: tauri::AppHandle,
     doc: DocId,
     page: u32,
     id: String,
-    text: String,
+    text: Option<String>,
+    style: Option<StylePatch>,
 ) -> Result<Changed, String> {
     with_session(app, doc, move |engine, s| {
-        s.set_paragraph_text(page, &id, &text).map_err(|e| e.to_string())?;
+        s.set_paragraph(page, &id, text.as_deref(), style.as_ref()).map_err(|e| e.to_string())?;
         changed(engine, doc, s, vec![page], None)
     })
     .await

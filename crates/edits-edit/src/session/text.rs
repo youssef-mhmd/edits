@@ -64,7 +64,72 @@ pub struct TextEdit {
     pub lines: Vec<OrigLine>,
     pub text: String,
     pub style: ParaStyle,
+    /// The style the file has, when the paragraph was given another
+    /// (`style` then sets every line again).
+    #[serde(default)]
+    pub orig_style: Option<ParaStyle>,
 }
+
+/// A change of a paragraph's look; fields left out stay as they are.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StylePatch {
+    pub family: Option<String>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub size: Option<f32>,
+    pub color: Option<[f32; 3]>,
+    pub align: Option<String>,
+}
+
+impl TextEdit {
+    /// The paragraph is set in a style other than the file's.
+    fn restyled(&self) -> bool {
+        self.orig_style.as_ref().is_some_and(|o| *o != self.style)
+    }
+}
+
+impl ParaStyle {
+    /// This style with `patch` applied. A new size scales the line spacing
+    /// with it and keeps the top of the first line where it was.
+    fn patched(&self, patch: &StylePatch) -> ParaStyle {
+        let mut s = self.clone();
+        if let Some(f) = &patch.family
+            && !f.trim().is_empty()
+        {
+            s.family = f.trim().to_string();
+        }
+        if let Some(b) = patch.bold {
+            s.bold = b;
+        }
+        if let Some(i) = patch.italic {
+            s.italic = i;
+        }
+        if let Some(c) = patch.color {
+            s.color = c.map(|v| v.clamp(0.0, 1.0));
+        }
+        if let Some(a) = &patch.align
+            && ["left", "right", "center", "justify"].contains(&a.as_str())
+        {
+            s.align = a.clone();
+        }
+        if let Some(size) = patch.size
+            && size.is_finite()
+            && (size - self.size).abs() > 1e-3
+        {
+            let size = size.clamp(1.0, 400.0);
+            let k = size / self.size.max(0.1);
+            s.baseline -= (size - self.size) * ASCENT;
+            s.spacing *= k;
+            s.indent *= k;
+            s.size = size;
+        }
+        s
+    }
+}
+
+/// About how far above the baseline a line's tallest letters reach, as a
+/// share of the size: a new size keeps the paragraph's top in place.
+const ASCENT: f32 = 0.75;
 
 /// Text compared line by line: runs of white space as one space.
 fn squash(t: &str) -> String {
@@ -295,6 +360,9 @@ impl Session {
             .into_iter()
             .map(|(mut p, _)| {
                 if let Some(e) = edits.iter().find(|e| e.id == p.id) {
+                    if p.style.family != e.style.family {
+                        p.substitute = None;
+                    }
                     p.text = e.text.clone();
                     p.style = e.style.clone();
                     p.edited = true;
@@ -306,13 +374,24 @@ impl Session {
 
     /// Gives paragraph `id` on the page at `index` new text.
     pub fn set_paragraph_text(&mut self, index: u32, id: &str, text: &str) -> Result<(), EditError> {
+        self.set_paragraph(index, id, Some(text), None)
+    }
+
+    /// Gives paragraph `id` on the page at `index` new text, a new look, or
+    /// both (one undo step).
+    pub fn set_paragraph(
+        &mut self,
+        index: u32,
+        id: &str,
+        text: Option<&str>,
+        style: Option<&StylePatch>,
+    ) -> Result<(), EditError> {
         self.checked(&[index])?;
         let (n, list) = self.base_page_of(index)?;
         let mut edits: Vec<TextEdit> =
             list.and_then(|k| self.text_lists.get(k as usize)).map(|l| l.as_ref().clone()).unwrap_or_default();
-        let text = text.replace("\r\n", "\n");
-        match edits.iter_mut().find(|e| e.id == id) {
-            Some(e) => e.text = text,
+        let at = match edits.iter().position(|e| e.id == id) {
+            Some(at) => at,
             None => {
                 let c = page_content(&self.base, n)?;
                 let lay = layout(&c);
@@ -323,8 +402,24 @@ impl Session {
                 if let Some(why) = p.refused {
                     return Err(EditError::Pages(format!("this paragraph cannot be edited ({why})")));
                 }
-                edits.push(TextEdit { id: id.to_string(), lines, text, style: p.style });
+                edits.push(TextEdit { id: id.to_string(), lines, text: p.text, style: p.style, orig_style: None });
+                edits.len() - 1
             }
+        };
+        let e = &mut edits[at];
+        let before = e.clone();
+        if let Some(text) = text {
+            e.text = text.replace("\r\n", "\n");
+        }
+        if let Some(patch) = style {
+            let restyled = e.style.patched(patch);
+            if restyled != e.style {
+                e.orig_style.get_or_insert_with(|| before.style.clone());
+                e.style = restyled;
+            }
+        }
+        if *e == before {
+            return Ok(());
         }
         self.text_lists.push(Arc::new(edits));
         let mut order = self.order().to_vec();
@@ -356,17 +451,20 @@ impl Session {
             let mut blocks = Vec::new();
             let mut remove = Vec::new();
             for e in edits.iter() {
+                let restyled = e.restyled();
                 let style = e.style.text_style();
                 let width = e.style.width.max(1.0);
                 let lay = edits_text::layout_with(&e.text, &style, width);
                 for (k, line) in lay.lines.iter().enumerate() {
                     let text: String = line.glyphs.iter().map(|g| g.text.as_str()).collect();
-                    let same = e.lines.get(k).is_some_and(|o| squash(&o.text) == squash(&text));
+                    let same = !restyled && e.lines.get(k).is_some_and(|o| squash(&o.text) == squash(&text));
                     if same {
                         continue;
                     }
-                    // One line as its own block, on the original line's baseline.
+                    // One line as its own block, on the original line's
+                    // baseline; restyled, every line from the first.
                     let baseline = match e.lines.get(k) {
+                        _ if restyled => e.style.baseline - k as f32 * e.style.spacing,
                         Some(o) => o.baseline,
                         None => {
                             let last = e.lines.last().map_or(e.style.baseline, |o| o.baseline);
@@ -378,10 +476,11 @@ impl Session {
                     blocks.push((one, e.style.x, top, width, e.style.color));
                 }
                 for (k, o) in e.lines.iter().enumerate() {
-                    let kept = lay.lines.get(k).is_some_and(|line| {
-                        let text: String = line.glyphs.iter().map(|g| g.text.as_str()).collect();
-                        squash(&o.text) == squash(&text)
-                    });
+                    let kept = !restyled
+                        && lay.lines.get(k).is_some_and(|line| {
+                            let text: String = line.glyphs.iter().map(|g| g.text.as_str()).collect();
+                            squash(&o.text) == squash(&text)
+                        });
                     if !kept {
                         remove.extend(o.glyphs.iter().filter_map(|k| by_key.get(k).copied()));
                     }
@@ -502,6 +601,47 @@ mod tests {
         // Undo brings the old text back.
         s.undo().unwrap();
         assert!(s.paragraphs(0).unwrap().iter().all(|q| !q.edited));
+    }
+
+    #[test]
+    fn a_paragraph_gets_a_new_look() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET             BT /F1 14 Tf 72 640 Td (Heading below) Tj ET";
+        let path = temp("text-style.pdf", &pdf_with(src, HELV));
+        let before = glyphs_of(&path);
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with("The quick")).unwrap();
+        // Nothing changes: no undo step.
+        s.set_paragraph(0, &p.id, None, Some(&StylePatch::default())).unwrap();
+        assert!(!s.status().can_undo);
+        let patch =
+            StylePatch { size: Some(12.0), color: Some([1.0, 0.0, 0.0]), bold: Some(true), ..Default::default() };
+        s.set_paragraph(0, &p.id, None, Some(&patch)).unwrap();
+        let q = s.paragraphs(0).unwrap().into_iter().find(|q| q.id == p.id).unwrap();
+        assert!(q.edited && q.style.bold && q.style.size == 12.0);
+        assert!((q.style.spacing - 14.4).abs() < 1e-3, "spacing scales with the size");
+        assert!((q.style.baseline - 698.5).abs() < 1e-3, "the top stays: {}", q.style.baseline);
+        assert_eq!(q.text, p.text);
+        let out = path.with_file_name("text-style-saved.pdf");
+        s.save(&out).unwrap();
+        let after = glyphs_of(&out);
+        let text: String = after.iter().map(|g| g.0.as_str()).collect();
+        assert!(text.contains("quick") && text.contains("lazy"), "{text}");
+        // Every line of the paragraph is set again (none of its old glyphs
+        // left at 700 or 688); the heading is where it was.
+        assert!(!after.iter().any(|g| g.2 == 700.0 || g.2 == 688.0), "{after:?}");
+        let heading = |gs: &[(String, f32, f32)]| gs.iter().filter(|g| g.2 == 640.0).cloned().collect::<Vec<_>>();
+        assert_eq!(heading(&before), heading(&after));
+        // Text and look together, then undo goes back one step (the saved
+        // file is the base now, so its paragraphs are read again).
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with("The quick")).unwrap();
+        assert!(p.style.bold && !p.style.italic && (p.style.size - 12.0).abs() < 0.01, "{:?}", p.style);
+        let italic = StylePatch { italic: Some(true), ..Default::default() };
+        s.set_paragraph(0, &p.id, Some("The quick dog."), Some(&italic)).unwrap();
+        let q = s.paragraphs(0).unwrap().into_iter().find(|q| q.id == p.id).unwrap();
+        assert!(q.style.italic && q.style.bold && q.text == "The quick dog.");
+        s.undo().unwrap();
+        let q = s.paragraphs(0).unwrap().into_iter().find(|q| q.id == p.id).unwrap();
+        assert!(!q.edited && q.text == p.text);
     }
 
     #[test]

@@ -537,8 +537,23 @@ export interface ParagraphView {
 
 export const paragraphsPage = (doc: number, page: number) =>
   invoke<ParagraphView[]>("paragraphs_page", { doc, page });
-export const paragraphSet = (doc: number, page: number, id: string, text: string) =>
-  invoke<Changed>("paragraph_set", { doc, page, id, text });
+/** A change of a paragraph's look; fields left out stay as they are. */
+export interface ParaStylePatch {
+  family?: string;
+  bold?: boolean;
+  italic?: boolean;
+  size?: number;
+  color?: number[];
+  align?: ParagraphView["align"];
+}
+/** New text, a new look, or both (one undo step). */
+export const paragraphSet = (
+  doc: number,
+  page: number,
+  id: string,
+  text: string | null,
+  style: ParaStylePatch | null = null,
+) => invoke<Changed>("paragraph_set", { doc, page, id, text, style });
 
 export const itemsPage = (doc: number, page: number) => invoke<ItemView[]>("items_page", { doc, page });
 export const itemsSet = (doc: number, page: number, items: ItemView[]) =>

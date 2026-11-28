@@ -29,6 +29,7 @@ import {
   type Transport,
   type Changed,
   type ItemView,
+  type ParagraphView,
   type TableData,
 } from "./api";
 import { ItemLayer, isItemTool, type ItemDefaults, type ItemTool } from "./items";
@@ -357,6 +358,8 @@ export class Viewer {
   onItemsChanged: (c: Changed) => void = () => {};
   /** The chosen page items changed. */
   onItemSelection: (items: ItemView[]) => void = () => {};
+  /** The paragraph open for writing (with its look so far), or null. */
+  onParagraph: (p: ParagraphView | null) => void = () => {};
   /** Asks for a picture file for a picture item. */
   pickPicture: () => Promise<string | null> = async () => null;
   /** Opens the table editor for a table item on `page`. */
@@ -402,6 +405,7 @@ export class Viewer {
     layer: (i) => this.views.get(i)?.ilayer ?? null,
     changed: (c) => this.onItemsChanged(c),
     error: (e) => this.onError(e),
+    editing: (p) => this.onParagraph(p),
   });
   private _tool: Tool = "select";
   /** Stroke width (points), fill and opacity for drawing tools. */
@@ -457,6 +461,7 @@ export class Viewer {
     if (active === this.active) return;
     this.active = active;
     if (!active) {
+      this.textEdits.finish();
       this.hiddenAt = this.position();
       cancelAnimationFrame(this.frame);
       this.frame = 0;

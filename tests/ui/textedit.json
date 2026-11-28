@@ -35,5 +35,29 @@
     "wait": 800,
     "log": "[__r[2].edited, __r[2].text.includes('12%'), !!document.querySelector('.tab .dirty')]",
     "shot": "textedit-3-undone"
+  },
+  {
+    "drag": "(() => { const r = __r[3].rect; const [x, y] = __pp(0, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2); return [x, y, x, y]; })()",
+    "wait": 800,
+    "log": "[!!document.querySelector('.tedit'), !!document.querySelector('.parabar'), document.querySelector('.rtab.on')?.textContent.trim()]"
+  },
+  {
+    "eval": "document.querySelector('.parabar button[title=\"Bold\"]').click(); const s = document.querySelector('.parabar .size'); s.value = '12'; s.dispatchEvent(new Event('change', { bubbles: true })); document.querySelector('.parabar .swatch[aria-label=\"rgb(217 38 31)\"]').click(); 1",
+    "wait": 300,
+    "log": "[document.activeElement?.classList.contains('tedit'), getComputedStyle(document.querySelector('.tedit')).fontWeight, getComputedStyle(document.querySelector('.tedit')).color]",
+    "shot": "textedit-4-restyle"
+  },
+  {
+    "key": "Enter",
+    "ctrl": true,
+    "vk": 13,
+    "wait": 2500,
+    "log": "[!!document.querySelector('.tedit'), !!document.querySelector('.parabar'), document.querySelector('.toast')?.textContent ?? 'no error']"
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__s = p); 1",
+    "wait": 800,
+    "log": "[__s[3].edited, __s[3].bold, __s[3].size, __s[3].color.map(c => c.toFixed(2)).join(), __s[3].text === __r[3].text]",
+    "shot": "textedit-5-restyled"
   }
 ]

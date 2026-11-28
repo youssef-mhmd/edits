@@ -556,8 +556,16 @@ fn compare(a: &[u8], b: &[u8], w: u32, h: u32, boxes: &[[i64; 4]]) -> (usize, us
 /// `edits-bench text-edit FILE PAGE N TEXT OUT.pdf`: gives paragraph N of
 /// page PAGE new text (TEXT "=" keeps its text, to compare the redraw),
 /// saves OUT, and writes OUT-before.png, OUT-after.png and OUT-diff.png.
+/// STYLE, as JSON (`{"size": 12, "bold": true}`), gives it a new look too.
 /// Lists the page's paragraphs when N is missing.
-pub fn text_edit(path: &Path, page: u32, n: Option<usize>, text: Option<&str>, out: Option<&Path>) -> Res<bool> {
+pub fn text_edit(
+    path: &Path,
+    page: u32,
+    n: Option<usize>,
+    text: Option<&str>,
+    out: Option<&Path>,
+    style: Option<&str>,
+) -> Res<bool> {
     let mut s = edits_edit::Session::open(path).map_err(|e| e.to_string())?;
     let paras = s.paragraphs(page).map_err(|e| e.to_string())?;
     let (Some(n), Some(text), Some(out)) = (n, text, out) else {
@@ -580,7 +588,9 @@ pub fn text_edit(path: &Path, page: u32, n: Option<usize>, text: Option<&str>, o
     };
     let p = paras.get(n).ok_or("no such paragraph")?.clone();
     let new = if text == "=" { p.text.clone() } else { text.to_string() };
-    s.set_paragraph_text(page, &p.id, &new).map_err(|e| e.to_string())?;
+    let style: Option<edits_edit::StylePatch> =
+        style.map(serde_json::from_str).transpose().map_err(|e| format!("STYLE: {e}"))?;
+    s.set_paragraph(page, &p.id, Some(&new), style.as_ref()).map_err(|e| e.to_string())?;
     s.save(out).map_err(|e| e.to_string())?;
     let engine = Engine::start()?;
     let (a, w, h, doc) = render_page(&engine, path, page, 1200)?;

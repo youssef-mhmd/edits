@@ -40,6 +40,7 @@
     docMargins,
     newDocument,
     type ItemView,
+    type ParagraphView,
     type TableData,
     type TextStyle,
     ocrAvailable,
@@ -77,6 +78,7 @@
   import HeaderDialog from "./HeaderDialog.svelte";
   import OcrDialog from "./OcrDialog.svelte";
   import ItemBar from "./ItemBar.svelte";
+  import ParaBar from "./ParaBar.svelte";
   import TableDialog from "./TableDialog.svelte";
   import NewDocDialog from "./NewDocDialog.svelte";
   import PicturesDialog from "./PicturesDialog.svelte";
@@ -239,6 +241,8 @@
   let newOpen = $state(false);
   // Page items: the chosen ones, installed fonts (read once), the table being edited.
   let selItems: ItemView[] = $state.raw([]);
+  // The paragraph open in "Edit text", with its look so far.
+  let editPara: ParagraphView | null = $state.raw(null);
   // The ribbon's chosen tab. Choosing page items shows their Format tab;
   // when nothing is chosen any more, the tab chosen before comes back.
   let ribbon: RibbonTab = $state("home");
@@ -246,7 +250,7 @@
   let ribbonBefore: RibbonTab = "home";
   let ribbonSwitched = $state(false);
   $effect(() => {
-    const chosen = selItems.length > 0;
+    const chosen = selItems.length > 0 || editPara !== null;
     untrack(() => {
       if (chosen && ribbon !== "format") {
         ribbonBefore = ribbon;
@@ -509,6 +513,11 @@
       if (id !== activeId) return;
       selItems = items;
       if (items.length) loadFonts();
+    };
+    v.onParagraph = (p) => {
+      if (id !== activeId) return;
+      editPara = p;
+      if (p) loadFonts();
     };
     v.pickPicture = async () => {
       const r = await pickFile({ filters: [{ name: "JPEG, PNG", extensions: ["jpg", "jpeg", "png"] }] });
@@ -1580,7 +1589,7 @@
       <div class="ribbon">
         <div class="rtabs" role="tablist" aria-label={t("rib.tabs")}>
           {#each RIBBON_TABS as id (id)}
-            {#if id !== "format" || selItems.length}
+            {#if id !== "format" || selItems.length || editPara}
               <button
                 class="rtab"
                 class:on={ribbon === id}
@@ -1899,6 +1908,10 @@
                   onstyle={(st) => (itemText = { ...itemText, ...st })}
                   onedittable={(it) => (tableEdit = { page: viewer?.currentPage() ?? 0, item: it })}
                 />
+              </div>
+            {:else if editPara && viewer}
+              <div class="panel" hidden={ribbon !== "format"}>
+                <ParaBar para={editPara} edits={viewer.textEdits} {fonts} />
               </div>
             {/if}
             {#if (tool !== "select" && tool !== "etext" && !itemTool) || selAnnot}<span class="sep"

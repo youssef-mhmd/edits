@@ -29,7 +29,7 @@ pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families};
 pub use ocr::{OcrLayer, OcrWord};
 pub(crate) use pages::page_dict;
 pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
-pub use text::{ParaStyle, Paragraph, TextEdit};
+pub use text::{ParaStyle, Paragraph, StylePatch, TextEdit};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
