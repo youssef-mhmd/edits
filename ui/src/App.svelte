@@ -539,6 +539,17 @@
     v.onObject = (o) => {
       if (id === activeId) editObj = o;
     };
+    v.onNoText = (page) => {
+      if (id !== activeId) return;
+      if (!ocrInstalled) {
+        error = t("etext.noText");
+        return;
+      }
+      const tab = tabs.find((x) => x.id === id);
+      if (tab?.ocr) return;
+      notice = { text: t("etext.recognising", { page: page + 1 }), path: null };
+      void startOcr([page], ocrOptions, ocrSkipText);
+    };
     v.onLink = (o) => {
       if (id === activeId) editLink = o;
     };

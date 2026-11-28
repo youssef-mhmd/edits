@@ -7,7 +7,14 @@
 // once and the change goes with the text. Paragraph geometry is in page
 // fractions, sizes in points.
 
-import { paragraphSet, paragraphsPage, type Changed, type ParaStylePatch, type ParagraphView } from "./api";
+import {
+  paragraphSet,
+  paragraphsPage,
+  scanSet,
+  type Changed,
+  type ParaStylePatch,
+  type ParagraphView,
+} from "./api";
 import { t, type Key } from "./i18n.svelte";
 
 /** Why a paragraph cannot be edited, in words. */
@@ -23,6 +30,8 @@ export interface TextEditHost {
   error(e: unknown): void;
   /** The paragraph open for writing, with its look so far; null when none is. */
   editing(p: ParagraphView | null): void;
+  /** A press on a page with no text at all (a scan not yet recognised). */
+  noText(page: number): void;
 }
 
 /** Controls that work on the open paragraph: focus there does not close it. */
@@ -116,7 +125,12 @@ export class TextEdits {
       this.host.error(e);
       return;
     }
-    if (!p) return;
+    if (!p) {
+      // A scan whose text is not recognised yet: offer to recognise it.
+      const all = await this.paragraphs(page).catch(() => null);
+      if (all && all.length === 0) this.host.noText(page);
+      return;
+    }
     if (p.refused) {
       this.host.error(refusal(p));
       return;
@@ -247,6 +261,7 @@ export class TextEdits {
         : t("etext.substitute", { font: p.pdf_font, family: p.substitute });
     }
     if (ed.para.mixed) text = text ? `${text} · ${t("etext.mixed")}` : t("etext.mixed");
+    if (ed.para.scan) text = t("etext.scan");
     ed.note.textContent = text;
     ed.note.hidden = text === "";
   }
@@ -278,8 +293,16 @@ export class TextEdits {
     if (s.color && s.color.some((v, k) => Math.abs(v - p.color[k]) > 1e-3)) style.color = s.color;
     const restyled = Object.keys(style).length > 0;
     if (sameText && !restyled) return;
-    paragraphSet(this.host.doc(), ed.page, ed.para.id, sameText ? null : text, restyled ? style : null)
+    // Recognised text on a scan: covered and written again (its look is
+    // measured on the page).
+    const run = ed.para.scan
+      ? sameText
+        ? Promise.resolve(null)
+        : scanSet(this.host.doc(), ed.page, ed.para.id, text)
+      : paragraphSet(this.host.doc(), ed.page, ed.para.id, sameText ? null : text, restyled ? style : null);
+    run
       .then((c) => {
+        if (!c) return;
         this.forget([ed.page]);
         this.host.changed(c);
       })

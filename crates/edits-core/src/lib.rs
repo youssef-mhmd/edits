@@ -14,6 +14,7 @@ mod library;
 mod nav;
 mod queue;
 mod reading;
+pub mod sample;
 mod text;
 pub mod worker;
 

@@ -118,7 +118,7 @@ fn median(v: &mut [f32]) -> f32 {
     v[v.len() / 2]
 }
 
-fn is_rtl(c: char) -> bool {
+pub fn is_rtl(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
 }
 
@@ -245,7 +245,25 @@ pub(crate) fn reading_order(units: &[String]) -> String {
         }
         level -= 1;
     }
-    order.iter().map(|&u| units[u].as_str()).collect()
+    // A bracket in a right-to-left run is drawn mirrored: what shows as
+    // ")" is "(" in reading order (as pdf.js reads it).
+    let mirror = |c: char| match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '\u{AB}' => '\u{BB}',
+        '\u{BB}' => '\u{AB}',
+        c => c,
+    };
+    order
+        .iter()
+        .map(|&u| if levels[u] % 2 == 1 { units[u].chars().map(mirror).collect::<String>() } else { units[u].clone() })
+        .collect()
 }
 
 /// Groups a page's text into lines and paragraphs.

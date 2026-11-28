@@ -616,7 +616,27 @@ pub fn text_edit(
     };
     let style: Option<edits_edit::StylePatch> =
         style.map(serde_json::from_str).transpose().map_err(|e| format!("STYLE: {e}"))?;
-    s.set_paragraph(page, &p.id, Some(&new), style.as_ref()).map_err(|e| e.to_string())?;
+    if p.scan {
+        // Recognised text on a scan: covered and written again, in the
+        // paper's and the ink's colours as the page shows them.
+        let engine = Engine::start()?;
+        let info = engine.open(path, password_for(path))?;
+        let size = *info.pages.get(page as usize).ok_or("no such page")?;
+        let l = edits_core::sample::look(&engine, info.doc, page, size, p.bbox)?;
+        engine.close(info.doc);
+        println!("scan: {l:?}");
+        let look =
+            edits_edit::ScanLook { paper: l.paper, ink: l.ink, ink_box: l.ink_box, baseline: l.baseline, tall: l.tall };
+        s.set_scan_text(page, &p.id, &new, &look).map_err(|e| e.to_string())?;
+        if let Some(q) = s.paragraphs(page).map_err(|e| e.to_string())?.into_iter().find(|q| q.id == p.id) {
+            println!(
+                "scan line {:?}: set in {} at {:.1} pt, baseline {:.1}, colour {:?}",
+                p.bbox, q.style.family, q.style.size, q.style.baseline, q.style.color
+            );
+        }
+    } else {
+        s.set_paragraph(page, &p.id, Some(&new), style.as_ref()).map_err(|e| e.to_string())?;
+    }
     s.save(out).map_err(|e| e.to_string())?;
     let engine = Engine::start()?;
     let (a, w, h, doc) = render_page(&engine, path, page, 1200)?;

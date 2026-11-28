@@ -1,0 +1,50 @@
+[
+  {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button')].find(b => b.getAttribute('aria-label') === label || b.title === label); __viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); 1",
+    "wait": 1200,
+    "log": "[__viewer.tool]"
+  },
+  {
+    "drag": "(() => { const [x, y] = __pp(0, 0.5, 0.2); return [x, y, x, y]; })()",
+    "wait": 12000,
+    "log": "[document.querySelector('.toast')?.textContent ?? 'no error', document.body.innerText.includes('Recognising the text of page 1'), document.body.innerText.includes('Recognising')]"
+  },
+  {
+    "eval": "__viewer.textEdits.forget([0]); __viewer.textEdits.paragraphs(0).then(p => { window.__p = p; const top = p.map((q, k) => [q.text.length, k, q.rect[3]]).filter(x => x[2] < 0.35).sort((a, b) => b[0] - a[0]); window.__k = top.length ? top[0][1] : -1; }); 1",
+    "wait": 1000,
+    "log": "[__p.length, __p.filter(p => p.scan).length, __k >= 0 ? __p[__k].text.slice(0, 40) : 'none']"
+  },
+  {
+    "drag": "(() => { const r = __p[__k].rect; const [x, y] = __pp(0, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2); return [x, y, x, y]; })()",
+    "wait": 800,
+    "log": "[!!document.querySelector('.tedit'), document.querySelector('.tedit')?.dir, document.querySelector('.tnote')?.textContent ?? '']",
+    "shot": "scan-1-open"
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); window.__old = a.value; a.value = 'تجربة ' + a.value.split(' ').slice(1).join(' '); a.dispatchEvent(new Event('input')); 1",
+    "wait": 200
+  },
+  {
+    "key": "Enter",
+    "ctrl": true,
+    "vk": 13,
+    "wait": 3000,
+    "log": "[!!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error']",
+    "shot": "scan-2-corrected"
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__q = p.filter(x => x.edited)); 1",
+    "wait": 800,
+    "log": "[__q.length, __q[0]?.text.startsWith('تجربة'), __q[0]?.scan]"
+  },
+  {
+    "eval": "__btn('Undo').click(); 1",
+    "wait": 2500
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__u = p); 1",
+    "wait": 800,
+    "log": "[__u.filter(x => x.edited).length, __u.filter(x => x.scan).length === __p.filter(x => x.scan).length]",
+    "shot": "scan-3-undone"
+  }
+]

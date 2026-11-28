@@ -384,6 +384,10 @@ const en = {
   "etext.substitute": "{font} is not installed: the text is set in {family}",
   "etext.missing": "The file's {font} does not have {chars}: the text is set in {family}",
   "etext.mixed": "Words in other fonts or sizes take the paragraph's main style in the lines you change",
+  "etext.noText":
+    "This page has no text to edit. It may be a scan: recognise its text first (Home > Recognise text).",
+  "etext.recognising": "Recognising the text of page {page}. When it is done, click a line to correct it.",
+  "etext.scan": "Recognised text: the line is covered and written again in a matching font",
   "etext.bar": "Paragraph look",
   "etext.justify": "Justified",
   "rib.eobj": "Edit objects",
@@ -850,6 +854,10 @@ const ar: Record<Key, string> = {
   "etext.substitute": "الخط {font} غير مثبّت: كُتب النص بخط {family}",
   "etext.missing": "الخط {font} في الملف لا يحوي {chars}: كُتب النص بخط {family}",
   "etext.mixed": "الكلمات المكتوبة بخط أو حجم آخر تأخذ نمط الفقرة الرئيسي في الأسطر التي تغيّرها",
+  "etext.noText":
+    "لا نص في هذه الصفحة لتعديله. قد تكون صورة ممسوحة: تعرّف على نصها أولاً (الرئيسية > التعرف على النص).",
+  "etext.recognising": "جارٍ التعرف على نص الصفحة {page}. عند الانتهاء، انقر سطراً لتصحيحه.",
+  "etext.scan": "نص مُتعرَّف عليه: يُغطّى السطر ويُكتب من جديد بخط مماثل",
   "etext.bar": "مظهر الفقرة",
   "etext.justify": "ضبط",
   "rib.eobj": "تعديل الكائنات",
