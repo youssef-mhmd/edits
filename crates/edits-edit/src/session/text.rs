@@ -405,14 +405,14 @@ fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, Vec<OrigLin
             own,
         };
         let forced = forced_breaks(&lines, p.align, right);
-        let text = join_lines(lines.iter().map(|l| l.text.as_str()).zip(forced.iter().copied()));
+        let text = join_lines(lines.iter().map(|l| l.logical.as_str()).zip(forced.iter().copied()));
         let para =
             Paragraph { id, text, bbox: p.bbox, style, refused, substitute, own_chars: None, mixed, edited: false };
         let orig = lines
             .iter()
             .zip(&forced)
             .map(|(l, &f)| OrigLine {
-                text: l.text.clone(),
+                text: l.logical.clone(),
                 baseline: l.baseline,
                 glyphs: l.glyphs.iter().filter_map(|g| key(c, g)).collect(),
                 forced: f,

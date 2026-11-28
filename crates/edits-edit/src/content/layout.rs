@@ -25,6 +25,11 @@ pub struct Line {
     pub glyphs: Vec<GlyphRef>,
     /// The text in visual order, with spaces where the gaps are.
     pub text: String,
+    /// The text in reading order: right-to-left runs turned round with the
+    /// bidirectional algorithm, combining marks after their letter, and
+    /// Arabic presentation forms (contextual shapes, lam-alef) as the
+    /// letters they show. For a left-to-right line, `text` as it is.
+    pub logical: String,
     pub bbox: [f32; 4],
     /// Unit vector along the baseline.
     pub dir: [f32; 2],
@@ -75,6 +80,11 @@ struct G {
     size: f32,
     text: String,
     bbox: [f32; 4],
+    /// Part of another glyph's text (a letter's dots): no text of its own.
+    part: bool,
+    code: u32,
+    /// What the font program says about glyphs without text.
+    recovered: Option<std::sync::Arc<super::program::Recovered>>,
 }
 
 /// Baselines this close (in em) are one line.
@@ -112,6 +122,132 @@ fn is_rtl(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
 }
 
+/// Combining marks used by Arabic, Persian, Urdu and Latin.
+pub fn is_mark(c: char) -> bool {
+    matches!(c as u32,
+        0x0300..=0x036F | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E4
+        | 0x06E7 | 0x06E8 | 0x06EA..=0x06ED | 0x08D3..=0x08FF | 0xFE20..=0xFE2F)
+}
+
+/// Letters drawn as several glyphs (a dotless body and its dots, as Noto
+/// Naskh draws them) take their text from the font program: the body gets
+/// the letter, the dots become parts of it. A letter's glyphs are drawn one
+/// after another (often each by its own operator), in any order, in one font.
+fn join_parts(glyphs: &mut [G]) {
+    let same = |a: &G, b: &G| match (&a.recovered, &b.recovered) {
+        (Some(x), Some(y)) => std::sync::Arc::ptr_eq(x, y),
+        _ => false,
+    };
+    let mut i = 0;
+    while i < glyphs.len() {
+        let Some(rec) = glyphs[i].recovered.clone().filter(|r| !r.parts.is_empty()) else {
+            i += 1;
+            continue;
+        };
+        if !glyphs[i].text.is_empty() || glyphs[i].part {
+            i += 1;
+            continue;
+        }
+        let code = glyphs[i].code;
+        'groups: for (codes, text) in rec.parts.iter().filter(|(c, _)| c.contains(&code)) {
+            let len = codes.len();
+            let mut want = codes.clone();
+            want.sort_unstable();
+            for start in i.saturating_sub(len - 1)..=i {
+                let Some(w) = glyphs.get(start..start + len) else { break };
+                if w.iter().any(|g| g.part || !g.text.is_empty() || !same(g, &glyphs[i])) {
+                    continue;
+                }
+                let mut have: Vec<u32> = w.iter().map(|g| g.code).collect();
+                have.sort_unstable();
+                if have != want {
+                    continue;
+                }
+                let body = (start..start + len).find(|&k| glyphs[k].code == codes[0]).unwrap_or(start);
+                for (k, g) in glyphs.iter_mut().enumerate().skip(start).take(len) {
+                    g.text = if k == body { text.clone() } else { String::new() };
+                    g.part = k != body;
+                }
+                break 'groups;
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Arabic presentation forms as the letters they show: "ﻻ" is "لا", "ﺑ" is
+/// "ب". Other characters stay as they are.
+pub fn letters(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        // The initial and medial forms of Persian yeh and of heh
+        // doachashmee look just like Arabic yeh and heh; fonts give one glyph
+        // both codes, and a file's map may name either. Arabic is meant far
+        // more often (PDFium reads them so too).
+        match c as u32 {
+            0xFBFE | 0xFBFF => {
+                out.push('\u{064A}');
+                continue;
+            }
+            0xFBAC | 0xFBAD => {
+                out.push('\u{0647}');
+                continue;
+            }
+            _ => {}
+        }
+        if matches!(c as u32, 0xFB50..=0xFDFF | 0xFE70..=0xFEFF) {
+            out.extend(c.to_string().nfkc());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A line's units in visual order (left to right) as reading order. Each
+/// unit keeps its own characters as they are (a ligature's letters, a
+/// letter and its marks); the units are turned round with the bidirectional
+/// algorithm as pdf.js does, with the line's direction the majority's.
+fn reading_order(units: &[String]) -> String {
+    use unicode_bidi::{BidiInfo, Level};
+    let joined: String = units.concat();
+    if !joined.chars().any(is_rtl) {
+        return joined;
+    }
+    let rtl = joined.chars().filter(|c| is_rtl(*c) && c.is_alphabetic()).count();
+    let ltr = joined.chars().filter(|c| c.is_alphabetic() && !is_rtl(*c)).count();
+    let para = if rtl > ltr { Level::rtl() } else { Level::ltr() };
+    let info = BidiInfo::new(&joined, Some(para));
+    let mut levels = Vec::with_capacity(units.len());
+    let mut byte = 0;
+    for t in units {
+        levels.push(info.levels.get(byte).map(Level::number).unwrap_or(para.number()));
+        byte += t.len();
+    }
+    // Reverse runs from the highest level down to the lowest odd level (rule L2).
+    let mut order: Vec<usize> = (0..units.len()).collect();
+    let max = levels.iter().copied().max().unwrap_or(0);
+    let min_odd = levels.iter().copied().filter(|l| l % 2 == 1).min().unwrap_or(max + 1);
+    let mut level = max;
+    while level >= min_odd && level > 0 {
+        let mut i = 0;
+        while i < order.len() {
+            if levels[order[i]] >= level {
+                let start = i;
+                while i < order.len() && levels[order[i]] >= level {
+                    i += 1;
+                }
+                order[start..i].reverse();
+            } else {
+                i += 1;
+            }
+        }
+        level -= 1;
+    }
+    order.iter().map(|&u| units[u].as_str()).collect()
+}
+
 /// Groups a page's text into lines and paragraphs.
 pub fn layout(content: &PageContent) -> Layout {
     // Glyphs by direction (whole degrees) and visibility.
@@ -138,7 +274,10 @@ pub fn layout(content: &PageContent) -> Layout {
                 adv: glyph.adv,
                 size: run.size,
                 text: glyph.text.clone(),
+                part: glyph.part,
                 bbox: glyph.bbox,
+                code: glyph.code,
+                recovered: run.font.recovered.clone(),
             });
         }
     }
@@ -154,9 +293,10 @@ pub fn layout(content: &PageContent) -> Layout {
         })
         .collect();
     let mut out = Layout::default();
-    for ((angle, invisible), (glyphs, dir)) in groups {
+    for ((angle, invisible), (mut glyphs, dir)) in groups {
+        join_parts(&mut glyphs);
         let first = out.lines.len();
-        for cluster in baselines(glyphs) {
+        for cluster in marks_join(baselines(glyphs)) {
             for line in split(cluster) {
                 out.lines.push(make_line(line, dir, invisible));
             }
@@ -170,6 +310,43 @@ pub fn layout(content: &PageContent) -> Layout {
 }
 
 /// Glyphs into baselines, with superscripts and subscripts joined to theirs.
+/// Marks drawn on a baseline of their own (raised over their letters, as
+/// Simplified Arabic draws shadda) join the line they sit over: the nearest
+/// within about an em whose glyphs they overlap.
+fn marks_join(mut clusters: Vec<Vec<G>>) -> Vec<Vec<G>> {
+    let only_marks = |c: &[G]| c.iter().all(|g| !g.text.is_empty() && g.text.chars().all(is_mark));
+    let base = |c: &[G]| median(&mut c.iter().map(|g| g.b).collect::<Vec<_>>());
+    let span = |c: &[G]| {
+        c.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), g| (lo.min(g.t), hi.max(g.t + g.adv.max(0.0))))
+    };
+    let mut k = 0;
+    while k < clusters.len() {
+        if !only_marks(&clusters[k]) {
+            k += 1;
+            continue;
+        }
+        let (b, (lo, hi)) = (base(&clusters[k]), span(&clusters[k]));
+        let size = clusters[k].iter().map(|g| g.size).fold(0.0, f32::max).max(0.1);
+        let target = (0..clusters.len())
+            .filter(|&j| j != k && !only_marks(&clusters[j]))
+            .filter(|&j| {
+                let (l, h) = span(&clusters[j]);
+                l <= hi && h >= lo && (base(&clusters[j]) - b).abs() <= 1.2 * size
+            })
+            .min_by(|&a, &c| (base(&clusters[a]) - b).abs().total_cmp(&(base(&clusters[c]) - b).abs()));
+        match target {
+            Some(j) => {
+                let marks = clusters.remove(k);
+                let j = if j > k { j - 1 } else { j };
+                clusters[j].extend(marks);
+                clusters[j].sort_by(|a, b| a.t.total_cmp(&b.t));
+            }
+            None => k += 1,
+        }
+    }
+    clusters
+}
+
 fn baselines(mut glyphs: Vec<G>) -> Vec<Vec<G>> {
     glyphs.sort_by(|a, b| b.b.total_cmp(&a.b));
     let mut clusters: Vec<Vec<G>> = Vec::new();
@@ -249,7 +426,7 @@ fn split(mut c: Vec<G>) -> Vec<Vec<G>> {
     out
 }
 
-fn make_line(glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
+fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
     let size = {
         let mut s: Vec<f32> = glyphs.iter().map(|g| g.size).collect();
         let max = s.iter().copied().fold(0.0, f32::max);
@@ -260,39 +437,89 @@ fn make_line(glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
     let main: Vec<&G> = glyphs.iter().filter(|g| g.size >= 0.9 * size).collect();
     let baseline = median(&mut main.iter().map(|g| g.b).collect::<Vec<_>>());
     let mut text = String::new();
+    // Units for the reading order: letters (with their marks) and spaces,
+    // left to right; each with the glyph's box for placing marks.
+    let mut units: Vec<(String, [f32; 4])> = Vec::new();
+    let mut marks: Vec<(String, [f32; 4])> = Vec::new();
     let mut bbox = glyphs[0].bbox;
     let mut end = f32::NEG_INFINITY;
     let (mut rtl, mut ltr) = (0, 0);
+    // Right-to-left lines: a drawn space sitting on a letter is the end of
+    // a run drawn where the run starts (Word does this); it is not between
+    // the letters it lands among once sorted. Spaces come back from gaps.
+    let rtl_line = {
+        let r = glyphs.iter().flat_map(|g| g.text.chars()).filter(|c| is_rtl(*c) && c.is_alphabetic()).count();
+        let l = glyphs.iter().flat_map(|g| g.text.chars()).filter(|c| c.is_alphabetic() && !is_rtl(*c)).count();
+        r > l
+    };
+    // Right to left, a letter begins at its right edge: order by that, so a
+    // letter kerned under the next one (Simplified Arabic draws an alef
+    // inside the reh before it) keeps its place.
+    if rtl_line {
+        glyphs.sort_by(|a, b| (a.t + a.adv).total_cmp(&(b.t + b.adv)));
+    }
+    let on_letter = |g: &G| {
+        glyphs.iter().any(|o| {
+            !blank(&o.text) && !o.text.is_empty() && g.t >= o.t - 0.05 * o.size && g.t < o.t + o.adv - 0.05 * o.size
+        })
+    };
+    let mut prev_symbol = false;
     for (k, g) in glyphs.iter().enumerate() {
         union(&mut bbox, &g.bbox);
         // The same glyph drawn again just beside itself (fake bold, shadows)
         // is one character of text; the line keeps both glyphs.
         let repeat = glyphs[k.saturating_sub(3)..k].iter().any(|p| {
+            // The same glyph a hair away: two Arabic letters alike side by
+            // side ("بب") are different glyphs, or a letter's width apart.
             !g.text.is_empty()
                 && p.text == g.text
+                && p.code == g.code
                 && (p.t - g.t).abs() < 0.2 * g.size
+                && (p.t - g.t).abs() < 0.5 * g.adv.max(p.adv).max(0.01 * g.size)
                 && (p.b - g.b).abs() < 0.2 * g.size
         });
         if repeat {
             end = end.max(g.t + g.adv);
             continue;
         }
+        if g.part || rtl_line && blank(&g.text) && on_letter(g) {
+            continue;
+        }
         let gap = g.t - end;
         let space = blank(&g.text);
-        if !text.is_empty() && !space && !text.ends_with(' ') && gap > SPACE_GAP * g.size {
+        let mark = !g.text.is_empty() && g.text.chars().all(is_mark);
+        // Next to punctuation and symbols producers leave wider gaps
+        // (Word before "٪" in Arabic text).
+        let symbol = |t: &str| !t.is_empty() && !t.chars().any(char::is_alphanumeric);
+        let least = if rtl_line && (symbol(&g.text) || prev_symbol) { 0.3 } else { SPACE_GAP };
+        if !text.is_empty() && !space && !mark && !text.ends_with(' ') && gap > least * g.size {
             text.push(' ');
+            units.push((" ".into(), g.bbox));
         }
         if space {
             if !text.is_empty() && !text.ends_with(' ') {
                 text.push(' ');
+                units.push((" ".into(), g.bbox));
             }
         } else if g.text.is_empty() {
             // Ink whose text is not known.
             text.push('\u{FFFD}');
+            units.push(("\u{FFFD}".into(), g.bbox));
         } else {
             text.push_str(&g.text);
+            if mark {
+                marks.push((g.text.clone(), g.bbox));
+            } else {
+                units.push((letters(&g.text), g.bbox));
+            }
         }
-        end = end.max(g.t + g.adv);
+        // Some producers (Word, right to left) draw punctuation with almost no
+        // advance; its ink is still there, so the gap after it is no space.
+        let adv = if !space && !mark && g.adv < 0.05 * g.size { 0.3 * g.size } else { g.adv };
+        end = end.max(g.t + adv);
+        if !space && !mark {
+            prev_symbol = symbol(&g.text);
+        }
         for c in g.text.chars() {
             if is_rtl(c) {
                 rtl += 1;
@@ -301,9 +528,32 @@ fn make_line(glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
             }
         }
     }
+    // Each mark goes after the letter its middle is over (or the nearest).
+    for (m, r) in marks {
+        let mid = (r[0] + r[2]) / 2.0;
+        let best = units
+            .iter()
+            .enumerate()
+            .filter(|(_, (t, _))| t.chars().any(char::is_alphabetic))
+            .min_by(|(_, (_, a)), (_, (_, b))| {
+                let d = |x: &[f32; 4]| (x[0] - mid).max(mid - x[2]).max(0.0);
+                // Between two letters, the one to the right: a mark is put
+                // where its letter starts, which is where the letter to its
+                // left ends (Word), or just left of its letter (Chrome).
+                d(a).total_cmp(&d(b)).then(b[0].total_cmp(&a[0]))
+            })
+            .map(|(k, _)| k);
+        match best {
+            Some(k) => units[k].0.push_str(&m),
+            None => units.push((m, r)),
+        }
+    }
+    let unit_text: Vec<String> = units.into_iter().map(|(t, _)| t).collect();
+    let logical = reading_order(&unit_text).trim().to_string();
     Line {
         start: glyphs[0].t,
         end,
+        logical,
         text: text.trim_end().to_string(),
         glyphs: glyphs.iter().map(|g| g.r).collect(),
         bbox,
@@ -544,6 +794,44 @@ mod tests {
                 vec!["Body under it"],
             ]
         );
+    }
+
+    #[test]
+    fn arabic_reading_order_and_letters() {
+        // Presentation forms read as letters; lam-alef as two.
+        assert_eq!(letters("\u{FEB3}\u{FEFC}\u{FEE1}"), "سلام");
+        assert_eq!(letters("\u{FBFE}\u{FBAC}"), "يه", "initial and medial forms of yeh and heh");
+        // Units in visual order (left to right) come back in reading order;
+        // a number inside stays left to right, a mark stays on its letter.
+        let units: Vec<String> =
+            ["م", "ا", "ل", "س", " ", "12", " ", "ب\u{064E}"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(reading_order(&units), "بَ 12 سلام");
+        assert_eq!(reading_order(&["ab".to_string(), " ".to_string(), "cd".to_string()]), "ab cd");
+    }
+
+    #[test]
+    fn actual_text_names_what_a_span_draws() {
+        // Two glyphs drawn for one letter (as Chrome draws a dotless body and
+        // its dot): the span's ActualText is the text, given to the wider glyph.
+        let src = b"BT /F1 10 Tf 72 700 Td /Span <</ActualText <FEFF0628>>> BDC (i) Tj (m) Tj EMC ( x) Tj ET";
+        let f = PdfFile::open(pdf_with(src, HELV)).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        let glyphs: Vec<(String, bool)> =
+            c.runs().flat_map(|r| r.glyphs.iter().map(|g| (g.text.clone(), g.part))).collect();
+        assert_eq!(glyphs[0], (String::new(), true), "i is narrower: a part");
+        assert_eq!(glyphs[1], ("ب".to_string(), false));
+        assert_eq!(glyphs[3], ("x".to_string(), false), "after the span, text as usual");
+        let l = layout(&c);
+        assert_eq!(l.lines[0].logical, "ب x");
+    }
+
+    #[test]
+    fn alike_letters_side_by_side_are_both_read() {
+        // "oo": the same glyph a letter's width apart is two letters; a hair
+        // apart it is one drawn twice (fake bold).
+        assert_eq!(lay(b"BT /F1 10 Tf 72 700 Td (oo) Tj ET").lines[0].text, "oo");
+        let bold = b"BT /F1 10 Tf 72 700 Td (o) Tj ET BT /F1 10 Tf 72.3 700 Td (o) Tj ET";
+        assert_eq!(lay(bold).lines[0].text, "o");
     }
 
     #[test]

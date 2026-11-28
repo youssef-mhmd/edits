@@ -242,12 +242,17 @@ Notes:
 
 ## M8: Arabic text editing (release 0.8)
 
-- [ ] Rebuild logical-order Arabic text from stored glyphs (presentation forms, ligatures, missing Unicode maps)
+- [x] Rebuild logical-order Arabic text from stored glyphs (presentation forms, ligatures, missing Unicode maps) *(`Line::logical`: bidi reading order, marks on their letter, presentation forms and lam-alef as letters; /ActualText spans; text from the embedded font program where the file's map says nothing)*
 - [ ] Edit Arabic and mixed-direction paragraphs with correct shaping and cursor movement
 - [ ] Font matching for common Arabic fonts
 - [ ] Edit scanned text: OCR the line, edit, cover the original and write new text in a matching font and size
 
 Done when: the M7 test passes for Arabic PDFs from Word and from common Arabic publishing tools, and a line in a scanned page can be corrected.
+
+Notes:
+- Arabic text from glyphs (2026-11-29): each line of the content model has `logical`, its text in reading order. Letters and spaces are units in visual order; combining marks join the letter their ink is over (marks' ink read from the embedded font: they have no advance and sit to one side of their origin); units are turned round with the bidirectional algorithm, as the reader does. Presentation forms are read as letters (NFKC; the initial and medial forms of Persian yeh and heh doachashmee as Arabic yeh and heh, as PDFium does), lam-alef as two letters. Right-to-left lines are ordered by glyphs' right edges (Simplified Arabic kerns an alef under the reh before it), drawn spaces that sit on a letter are left out (Word draws a run's end space where the run starts), punctuation drawn with no advance keeps its width, and marks on a raised baseline of their own join the line they sit over. Paragraph text is the lines' `logical`.
+- Missing Unicode maps: marked content with /ActualText gives the text of what it draws (Chrome draws Noto Naskh letters as a dotless body and dots, each mapped to nothing, inside /Span /ActualText); the widest glyph takes the text and the rest become parts of it (`Glyph::part`). Where a map gives nothing (empty, control or private-use characters), the embedded TrueType or OpenType program is read (`content::program::recover`): its character map backwards, then its substitutions (contextual forms, ligatures, a glyph made of several) followed back to letters. Subsets made by Word and Chrome keep no substitutions, so this helps only with full fonts.
+- Checks: `edits-bench arabic-check [DIR]` compares the right-to-left lines with the text a file was made from (FILE.txt beside it) or else with the reader's page text. The corpus now has six Arabic Word documents (`scripts/gen-word-corpus.py`: Arial, Times New Roman, Simplified Arabic, Traditional Arabic, Sakkal Majalla, Tahoma; justified and right-aligned, a list, Latin words, Arabic-Indic and Western digits, one vowelled line) with their source text: 59 of 69 lines exact (Arial and Tahoma all). The rest is lost in the files themselves, and the reader shows the same: Word maps Traditional Arabic's "في" and "حتى" ligatures to their first letter, draws some letter-and-mark pairs as one glyph mapped to the letter alone (Times New Roman's damma and tanween), and leaves no gap after "تقرير" in Sakkal Majalla. On the other Arabic files the reader's own text is often the worse one (it splits lam-alef words: "الإس المية"), so their scores against it (60%) understate. content-check: glyphs placed 99.14% (was 98.76%), lines in PDFium's text 98.70% (was 97.47%), glyphs without text 34,195 (was 43,865). Latin results unchanged (own-check, damage-check, text-edit).
 
 ## M9: Document writer (release 0.9)
 
