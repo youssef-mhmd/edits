@@ -1606,7 +1606,10 @@ mod tests {
         assert_eq!(family_for("CMR10"), ("Times New Roman".to_string(), false));
         assert_eq!(family_for("CMTT10"), ("Courier New".to_string(), false));
         // Arabic: the same family when installed, else one of the style.
-        assert_eq!(arabic_family("SimplifiedArabic-Bold", true, false, "", 12.0, 0.0).0, "Simplified Arabic");
+        // Simplified Arabic comes with Office, which build machines lack.
+        if super::super::items::system_fonts().iter().any(|f| f.family == "Simplified Arabic") {
+            assert_eq!(arabic_family("SimplifiedArabic-Bold", true, false, "", 12.0, 0.0).0, "Simplified Arabic");
+        }
         assert_eq!(arabic_family("ArabicTransparent", false, false, "", 12.0, 0.0), ("Arial".to_string(), true));
         let naskh = arabic_family("NotoNaskhArabic-Bold", true, false, "سلام عليكم", 12.0, 50.0);
         assert!(!naskh.1 && ARABIC_CLASSES[3].1.contains(&naskh.0.as_str()), "{naskh:?}");
