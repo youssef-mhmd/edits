@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   // Find in document (Ctrl F). Results stream in from the engine, starting at
   // the current page; the first one at or after it becomes current.
   import { onDestroy, onMount } from "svelte";
@@ -123,7 +124,9 @@
           ? t("find.of", { n: current + 1, total: `${hits.length}${searching ? "+" : ""}` })
           : searching
             ? t("find.searching", { done: searched, total: viewer.pageCount })
-            : t("find.none"),
+            : options.match_case || options.whole_word
+              ? t("find.noneOptions")
+              : t("find.none"),
   );
 </script>
 
@@ -153,7 +156,7 @@
     title={t("find.prevTitle")}
     aria-label={t("find.prev")}
   >
-    ↑
+    <Icon name="arrowUp" size={16} />
   </button>
   <button
     onclick={() => step(1)}
@@ -161,7 +164,7 @@
     title={t("find.nextTitle")}
     aria-label={t("find.next")}
   >
-    ↓
+    <Icon name="arrowDown" size={16} />
   </button>
   <span class="sep"></span>
   <button
@@ -196,7 +199,9 @@
   >
     أ = ا
   </button>
-  <button onclick={onclose} title={t("find.closeTitle")} aria-label={t("find.close")}>×</button>
+  <button onclick={onclose} title={t("find.closeTitle")} aria-label={t("find.close")}>
+    <Icon name="dismiss" size={16} />
+  </button>
 </div>
 
 <style>
@@ -208,10 +213,10 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 6px;
+    padding: 8px;
     background: var(--bar);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--r-panel);
     box-shadow: 0 4px 16px var(--popup-shadow);
   }
   input {
@@ -219,14 +224,14 @@
     background: var(--control);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--r-control);
     padding: 4px 8px;
     font: inherit;
   }
   input:focus-visible,
   button:focus-visible {
     outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
   .status {
     min-width: 9ch;
@@ -238,8 +243,8 @@
     background: var(--control);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 3px 7px;
+    border-radius: var(--r-control);
+    padding: 4px 8px;
     font: inherit;
     cursor: pointer;
     white-space: nowrap;

@@ -40,7 +40,7 @@
   { "drag": "[...__pp(0, 0.6, 0.8), ...__pp(0, 0.85, 0.85)]", "wait": 900, "log": "__n()", "shot": "draw-4-pen-arrow" },
   { "key": "F4", "code": "F4", "vk": 115, "wait": 300 },
   {
-    "eval": "[...document.querySelectorAll('.sidebar .tabs button')].find(b => b.textContent.trim() === 'Comments').click()",
+    "eval": "[...document.querySelectorAll('.sidebar .tabs button')].find(b => b.getAttribute('aria-label') === 'Comments').click()",
     "wait": 900,
     "log": "[...document.querySelectorAll('.sidebar .comment .c-kind')].map(e => e.textContent)",
     "shot": "draw-5-comments"

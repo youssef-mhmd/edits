@@ -1,0 +1,67 @@
+[
+  {
+    "wait": 2000,
+    "eval": "window.__set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }; window.__tick = (el, on) => { if (el.checked !== on) el.click(); }; window.__dlg = () => document.querySelector('.dlg'); window.__btn = (label) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label);"
+  },
+  {
+    "eval": "__btn('Document').click()",
+    "wait": 200,
+    "eval2": "",
+    "log": "[...document.querySelectorAll('.panel:not([hidden]) button')].map((b) => b.textContent.trim())"
+  },
+  {
+    "eval": "__btn('Protect…').click()",
+    "wait": 400,
+    "log": "[!!__dlg(), __dlg()?.querySelector('h1')?.textContent, __dlg()?.querySelector('.primary')?.disabled]",
+    "shot": "protect-1-dialog"
+  },
+  {
+    "eval": "(() => { const pw = __dlg().querySelectorAll('input[type=password]'); __set(pw[0], 'secret one'); __set(pw[1], 'secret on'); })()",
+    "wait": 200,
+    "log": "[__dlg().querySelector('.error')?.textContent, __dlg().querySelector('.primary').disabled]"
+  },
+  {
+    "eval": "(() => { const pw = __dlg().querySelectorAll('input[type=password]'); __set(pw[1], 'secret one'); const boxes = __dlg().querySelectorAll('input[type=checkbox]'); __tick(boxes[1], true); })()",
+    "wait": 200,
+    "eval2": "",
+    "log": "[__dlg().querySelectorAll('input[type=password]').length, __dlg().querySelector('.primary').disabled]"
+  },
+  {
+    "eval": "(() => { const pw = __dlg().querySelectorAll('input[type=password]'); __set(pw[2], 'boss'); __set(pw[3], 'boss'); const perms = __dlg().querySelectorAll('.perms input[type=checkbox]'); __tick(perms[2], false); })()",
+    "wait": 200,
+    "shot": "protect-2-filled",
+    "log": "[__dlg().querySelector('.error')?.textContent ?? null, __dlg().querySelector('.primary').disabled]"
+  },
+  {
+    "eval": "__dlg().querySelector('.primary').click()",
+    "wait": 2500,
+    "log": "[!!__dlg(), document.querySelector('.toast, .notice')?.textContent?.trim()]"
+  },
+  {
+    "eval": "(async () => { window.__sec = await __TAURI_INTERNALS__.invoke('security_info', { doc: __viewer.info.doc }); })()",
+    "wait": 100,
+    "log": "__sec"
+  },
+  {
+    "eval": "__viewer.scroller.scrollTop = 3000",
+    "wait": 1500,
+    "log": "__viewer.pagesInView(0).every((i) => __viewer.hasContent(i))",
+    "shot": "protect-3-after"
+  },
+  {
+    "eval": "__btn('Protect…').click()",
+    "wait": 400,
+    "log": "[__dlg()?.querySelector('.state')?.textContent?.trim(), !!__btn('Remove protection')]",
+    "shot": "protect-4-again"
+  },
+  {
+    "eval": "__btn('Remove protection').click()",
+    "wait": 2500,
+    "log": "[!!__dlg(), document.querySelector('.toast, .notice')?.textContent?.trim()]"
+  },
+  {
+    "eval": "(async () => { window.__sec = await __TAURI_INTERNALS__.invoke('security_info', { doc: __viewer.info.doc }); })()",
+    "wait": 100,
+    "log": "[__sec.encrypted, __sec.method]"
+  }
+]

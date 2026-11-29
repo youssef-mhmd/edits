@@ -283,17 +283,26 @@ Notes:
 
 ## M10: Protect, clean, export, release (release 1.0)
 
-- [ ] Encrypt with password and permissions (AES-256); remove a known password
-- [ ] Redaction that removes the underlying content
-- [ ] Remove metadata and hidden data; document properties editor
-- [ ] Compress
-- [ ] Export pages as PNG/JPEG and text as TXT
-- [ ] Accessibility and keyboard pass over the whole interface
-- [ ] User guide, website page, release notes
-- [ ] Code signing decision carried out
+- [x] Encrypt with password and permissions (AES-256); remove a known password *(R6 with SASLprep passwords; the whole file written anew and encrypted)*
+- [x] Redaction that removes the underlying content *(glyphs, paths, inline images and picture pixels under each mark; touching comments and form fields removed)*
+- [x] Remove metadata and hidden data; document properties editor *(metadata, attachments, scripts and comments chosen separately; properties are an undo step written as Info and XMP)*
+- [x] Compress *(three levels; the corpus went from 770 MB to 408 MB; nothing damaged written again)*
+- [x] Export pages as PNG/JPEG and text as TXT
+- [x] Accessibility and keyboard pass over the whole interface *(every control has a name; dialogs are announced as modal, keep Tab inside and give focus back on close; arrow keys, Home and End move between ribbon tabs; `tests/ui/a11y.json`)*
+- [x] User guide, website page, release notes *([user-guide.md](user-guide.md); `docs/site`, published by `.github/workflows/pages.yml` once on main; 1.0.0 in [release-notes.md](release-notes.md))*
+- [x] Code signing decision carried out *(stay unsigned; the SmartScreen warning is explained in the user guide and on the website)*
 - [ ] Full corpus, benchmark and manual test pass
 
 Done when: every v1.0 feature in PRD section 5 works and every PRD section 7 target passes.
+
+Release 1.0 published 2026-11-29 (notes in [release-notes.md](release-notes.md)), with the design polish from [edits-fixes-v3.md](edits-fixes-v3.md) section 3. Not done before the release: the manual pass (install, update from 0.9, protected, redacted, cleaned and compressed files opened in Chrome, Edge and Acrobat Reader) and a decision on the memory target. Checks run on the release build: cargo test, clippy, `cargo deny check licenses`, lint and type check; `edits-bench core` passes; `edits-bench app` on latin-text-2000p against 0.9.0, eight sets of 5 runs, first page median 604 vs 598 ms (both builds at the 600 ms target, as before), memory above start 273–286 vs 273–274 MB; `tests/ui/protect.json`, `redact.json`, `document.json`, `a11y.json`, `design.json` and `tests/close.ps1` pass.
+
+Notes:
+- Whole-file writing (2026-11-29): protect, apply redactions, remove hidden data and compress write the file anew with `pdf::copy::rewrite_with` (per-object filter, /Info kept or not, objects packed into object streams with an xref stream, encrypted object streams in protected files) and reopen the session from the saved file.
+- Checks: `protect-check`, `redact-check`, `clean-check` and `compress-check` pass on the corpus (97 files, the 10 fuzzed damaged ones refused). Compress takes the corpus from 770 MB to 408 MB (large-1000p 506 to 182 MB in 14 s). `damage-check`: 618 edits, none changed the page outside the edit. `content-check` places 99.16% of glyphs. `text-check`, `pages-check`, `forms-check` and `pdf-check` pass (pdf-check's failures are the fuzzed files, as before). `tests/close.ps1` passes. `cargo deny check licenses` passes with the `image` crate added.
+- UI: `tests/ui/document.json` (properties with an Arabic title, hidden data, compress, export to PNG and TXT), `protect.json`, `redact.json` and `a11y.json` pass.
+- Benchmarks: `edits-bench core` passes (latin-text-2000p: first sharp 46 ms, zoom p95 17 ms; vector-heavy-5p: first sharp 257 ms, zoom p95 67 ms). `edits-bench app` on latin-text-2000p against the installed 0.9.0, three sets of 5 runs: cold start 457, 451, 469 vs 451, 459, 465 ms; first page 601, 586, 589 vs 574, 587, 587 ms (target 600: both builds sit just under it and one set went 1 ms over, so start-up has little room left); scroll p95 7.1 vs 7.1 ms; sharp p95 19.5 vs 21.0 ms; zoom p95 69.8 vs 67.2 ms; memory above the no-file start 270 vs 274 MB (over the 200 MB target, as in every milestone since it was set).
+- Still to do for the last box: a manual pass (install, update from 0.9, open protected, redacted, cleaned and compressed files in Chrome, Edge and Acrobat Reader), and a decision on the memory target, which no release has met.
 
 ---
 

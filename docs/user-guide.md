@@ -1,0 +1,106 @@
+# edits user guide
+
+edits reads, marks up, organises, fills, writes and protects PDF files. It works in English and Arabic. This guide covers version 1.0 on Windows.
+
+## Install
+
+1. Download `edits_1.0.0_x64-setup.exe` from the [latest release](https://github.com/youssef-mhmd/edits/releases/latest).
+2. Run it. It installs for you only and needs no administrator rights.
+
+edits is not signed with a code signing certificate. The first time you run the installer, Windows SmartScreen may say "Windows protected your PC". Click **More info**, check that the publisher reads "Unknown publisher" and the file name is the one you downloaded, then click **Run anyway**. Download edits only from its GitHub releases page.
+
+The installer offers edits as a program for `.pdf` files. To make it the default, open a PDF's **Open with** menu, pick edits and tick **Always use this app**.
+
+edits checks for updates when it starts and asks before installing one.
+
+## The window
+
+- **Title bar:** Save, Undo, Redo, the open documents as tabs, and Settings.
+- **Ribbon:** Home, Comment, Insert, View and Document tabs. A Format tab appears while page items or a paragraph are chosen.
+- **Status bar:** page number, page layout (continuous, single page, two pages) and zoom.
+- **Side panel** (F4): page thumbnails, bookmarks, comments and attachments.
+
+Settings (Ctrl ,) changes the theme (light, dark or as Windows) and the language. In Arabic the whole interface is mirrored.
+
+## Read
+
+- Open a file with Ctrl O, by dragging it onto the window, by double-clicking it in Explorer, or from the recent list on the start page. Each file opens in its own tab, at the place where you left it.
+- Search with Ctrl F. F3 and Shift F3 go to the next and previous match. Arabic search ignores diacritics and tatweel, and can treat letter variants as the same.
+- Select text with the mouse and copy it with Ctrl C. Arabic text is copied in reading order.
+- Print with Ctrl P.
+- Password-protected files ask for their password when opened.
+
+## Mark up (Comment tab)
+
+Highlight, underline, strike out or squiggle text; draw freehand, lines, arrows, rectangles and ellipses; add sticky notes, text boxes, stamps and pictures. Click a mark to move it, resize it or change its colour. Delete removes it. Comments are standard PDF annotations, so other readers show them too.
+
+## Organise pages
+
+**Organise pages** shows every page in a grid. Drag pages to reorder them; rotate, delete, duplicate or extract them; insert pages from another PDF, blank pages or pictures. You can also merge files, split a file, crop pages, and add page numbers, headers, footers and watermarks.
+
+## Forms and signatures
+
+Click a form field to fill it. For forms without fields, type anywhere with a text box and add ticks with the Tick mark tool. With **Sign**, draw, type or pick a picture for your signature; it is kept for next time. **Flatten** turns fields and comments into plain page content.
+
+## Recognise scanned text (OCR)
+
+When a page has no text, edits offers to recognise it. Recognition runs in the background, visible pages first, and can be stopped. Afterwards you can search, select and copy the text. It reads Arabic, Persian and Urdu, and the Latin letters and digits the model knows.
+
+## Create
+
+- **New document** (Ctrl N): empty pages of any size. Add text boxes, pictures, shapes, lines and tables from the Insert tab.
+- **PDF from pictures:** pick or drop pictures, order them, and save them as a PDF, with OCR if you like.
+- **Write a document:** a simple word processor with a live preview of the pages. Save as PDF makes the PDF; Ctrl S keeps the document as an `.edoc` file you can open again.
+
+## Edit what is in the PDF (Home tab)
+
+- **Edit text:** click a paragraph and type. Arabic is shaped and written right to left. If the file's font cannot draw a letter you typed, edits uses the closest installed font and tells you.
+- **Edit objects:** move, resize, replace or delete pictures and drawings.
+- **Links** (Insert tab) and **bookmarks** (side panel) can be added, changed and deleted.
+- On scanned pages, Edit text corrects a recognised line by writing it again over the scan.
+
+Text does not flow from one page to the next.
+
+## Protect, clean and export (Document tab)
+
+- **Protect:** set a password to open the file, and an owner password with permissions (printing, copying, changing). Files are encrypted with AES-256. To take protection off, open the file with its password and choose **Remove protection**.
+- **Mark for redaction**, then **Apply redactions:** the text, pictures and drawings under each mark are removed from the file, not just covered. Comments and form fields touching a mark are removed too. This cannot be undone once saved, so keep a copy of the original.
+- **Properties:** change the title, author, subject and keywords, and see how and when the file was made.
+- **Remove hidden data:** take out metadata, attached files, scripts and comments.
+- **Compress:** Best quality keeps every picture as it is; Balanced and Smallest file make large pictures smaller. edits only keeps the result if the file gets smaller.
+- **Export:** save pages as PNG or JPEG pictures at 72 to 600 dpi, or the text as a .txt file.
+
+Protect, apply redactions, remove hidden data and compress save the file straight away.
+
+## Save and undo
+
+Ctrl S saves; Ctrl Shift S saves under a new name. Ctrl Z undoes and Ctrl Y redoes every change since the file was opened. If edits closes unexpectedly, it offers your unsaved changes the next time you open the file.
+
+## Keyboard
+
+| Keys | Action |
+| --- | --- |
+| Ctrl O / Ctrl N / Ctrl W | Open, new document, close tab |
+| Ctrl Tab, Ctrl Page Down / Up | Next or previous tab |
+| Ctrl S / Ctrl Shift S | Save, save as |
+| Ctrl Z / Ctrl Y | Undo, redo |
+| Ctrl F, F3, Shift F3 | Search, next and previous match |
+| Ctrl P | Print |
+| Ctrl G | Go to a page |
+| Home / End | First and last page |
+| Page Up / Page Down, Space | Scroll a screen, or turn the page |
+| Alt Left / Alt Right | Back and forward after following a link |
+| Ctrl + / Ctrl - | Zoom in and out |
+| Ctrl 0 / Ctrl 1 / Ctrl 2 | Fit width, actual size, fit page |
+| Ctrl Shift + / Ctrl Shift - | Turn the pages right or left |
+| Ctrl A | Select the page's text |
+| Esc | Back to the select tool, or clear the selection |
+| Delete | Delete the chosen comment or item |
+| F4 | Show or hide the side panel |
+| Ctrl , | Settings |
+
+Tab moves through the title bar, ribbon and status bar. In the ribbon's tab row, the arrow keys, Home and End change tabs. In a dialog, Tab stays inside it, Enter confirms and Esc cancels.
+
+## Help and feedback
+
+Report problems on [GitHub issues](https://github.com/youssef-mhmd/edits/issues). If a file makes edits misbehave, attach it if you can share it.

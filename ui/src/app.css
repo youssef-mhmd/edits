@@ -1,6 +1,19 @@
 :root {
   font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   font-size: 13px;
+  /* Shape and motion, the same in both themes. Spacing is on a 4 px grid
+     (2 px for hairline steps). Controls have 4 px corners, panels, menus
+     and dialogs 8 px. Motion is 150-250 ms on one curve, and none at all
+     when Windows has animations turned off. */
+  --r-control: 4px;
+  --r-panel: 8px;
+  --dur-fast: 150ms;
+  --dur: 200ms;
+  --dur-slow: 250ms;
+  --ease: cubic-bezier(0.1, 0.9, 0.2, 1);
+  /* Every page shown (viewer, writer, thumbnails) sits on --canvas with this
+     edge and shadow. */
+  --page-elev: 0 0 0 1px var(--page-edge), 0 2px 6px var(--page-shadow);
 }
 
 /* Dark theme (the default) and light theme; html[data-theme] is set from
@@ -62,6 +75,9 @@
   --hue-purple: #b197fc;
   --hue-teal: #2dd4bf;
   --hue-yellow: #fbbf24;
+  --press: rgb(0 0 0 / 0.2);
+  --canvas: #1c1d21;
+  --page-edge: rgb(0 0 0 / 0.45);
   color-scheme: dark;
 }
 
@@ -121,11 +137,52 @@
   --hue-purple: #7c3aed;
   --hue-teal: #0d9488;
   --hue-yellow: #d97706;
+  --press: rgb(0 0 0 / 0.07);
+  --canvas: #e3e5ea;
+  --page-edge: rgb(20 30 60 / 0.1);
   color-scheme: light;
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* Every control shows a focus ring when reached by keyboard and darkens
+   while pressed. Hover colours are each component's own. */
+:where(
+  button,
+  select,
+  input,
+  textarea,
+  summary,
+  a[href],
+  [role="button"],
+  [role="tab"],
+  [role="option"],
+  [role="menuitem"],
+  [role="treeitem"],
+  [tabindex]:not([tabindex="-1"])
+):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+:where(button, select, [role="button"], [role="tab"], [role="option"], [role="menuitem"]):active:not(
+    :disabled
+  ) {
+  background-image: linear-gradient(var(--press), var(--press)) !important;
+}
+
+/* Windows "Animation effects" off: nothing moves. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 html,
@@ -156,7 +213,7 @@ body,
 .page {
   position: absolute;
   background: #fff;
-  box-shadow: 0 1px 4px var(--page-shadow);
+  box-shadow: var(--page-elev);
   overflow: hidden;
   contain: strict;
 }
@@ -411,7 +468,7 @@ body,
 .ilayer > .tnote {
   position: absolute;
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: var(--r-control);
   background: var(--note-bg);
   border: 1px solid var(--note-border);
   color: var(--text);
@@ -530,7 +587,7 @@ body,
   min-width: 0;
   overflow: auto;
   padding: 24px 16px 40vh;
-  background: var(--bg);
+  background: var(--canvas);
 }
 .wpaper {
   box-sizing: content-box;
@@ -541,7 +598,7 @@ body,
   padding: 32px var(--w-pad);
   background: var(--paper);
   color: #000;
-  box-shadow: 0 1px 4px var(--page-shadow);
+  box-shadow: var(--page-elev);
 }
 .wdoc {
   outline: none;
@@ -712,20 +769,20 @@ body,
   overflow: auto;
   overscroll-behavior: contain;
   border-inline-start: 1px solid var(--edge);
-  background: var(--bg);
+  background: var(--canvas);
 }
 .wpages {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   padding: 16px;
 }
 .wpage {
   position: relative;
   flex: none;
   background: #fff;
-  box-shadow: 0 1px 4px var(--page-shadow);
+  box-shadow: var(--page-elev);
   cursor: text;
 }
 .wpage > canvas {
@@ -742,4 +799,75 @@ body,
   border-radius: 2px;
   background: var(--brand-cursor);
   pointer-events: none;
+}
+
+/* The single-line ribbon (Ctrl+F1, or double-click a ribbon tab), and a
+   ribbon too narrow for its labels (ribbonfit.ts): buttons with an icon show
+   only the icon; their names stay for tooltips, screen readers and the
+   command palette. */
+html.ribbon-single .ctxbar {
+  min-height: 36px !important;
+  padding: 2px 4px !important;
+  row-gap: 2px !important;
+}
+.ctxbar.fit1 .lbl {
+  display: none;
+}
+html.ribbon-single .ctxbar button[data-ic]:not(.primary),
+.ctxbar.fit2 button[data-ic]:not(.primary) {
+  font-size: 0 !important;
+  gap: 0 !important;
+  min-width: 32px;
+  justify-content: center;
+  padding: 4px !important;
+}
+html.ribbon-single .ctxbar button[data-ic]:not(.primary) {
+  min-height: 32px !important;
+}
+html.ribbon-single .ctxbar button[data-ic] > .icon :where(svg) {
+  width: 18px;
+  height: 18px;
+}
+
+/* Controls: one look for every button, list and field; components only
+   add what is particular to them (all zero specificity). */
+:where(
+  button,
+  select,
+  textarea,
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"])
+) {
+  font: inherit;
+  color: var(--text);
+  background-color: var(--control);
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+  padding: 4px 8px;
+}
+:where(button) {
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+:where(button:disabled) {
+  opacity: 0.4;
+  cursor: default;
+}
+:where(button:hover:not(:disabled), select:hover) {
+  background-color: var(--control-hover);
+}
+
+/* Primary buttons anywhere (components may style theirs further). */
+:where(button.primary) {
+  padding: 8px 16px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+:where(button.primary):hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   // The chosen page items' look: text font, size, style, colour, alignment
   // and direction; shape and line colours and widths; drawing order,
   // grouping and alignment. Changes apply to every chosen item they fit.
@@ -239,7 +240,7 @@
           if (it.kind.type === "line") it.kind.arrow = !arrow;
         })}
     >
-      →
+      <Icon name="arrow" size={18} />
     </button>
   {/if}
   {#if items.length === 1 && first?.kind.type === "table"}
@@ -316,7 +317,7 @@
   }
   .swatch.active {
     outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
   .width {
     display: flex;
@@ -334,7 +335,7 @@
     background: transparent;
     color: var(--text);
     font: inherit;
-    transition: background-color 0.12s;
+    transition: background-color var(--dur-fast) var(--ease);
   }
   button:not(.swatch):hover {
     background: var(--control-hover);
@@ -342,9 +343,9 @@
   select,
   input {
     height: 30px;
-    padding: 0 6px;
+    padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--r-control);
     background: var(--ribbon);
     color: var(--text);
     font: inherit;
@@ -355,7 +356,7 @@
   }
   .swatch {
     cursor: pointer;
-    transition: transform 0.12s;
+    transition: transform var(--dur-fast) var(--ease);
   }
   .swatch:hover {
     transform: scale(1.15);

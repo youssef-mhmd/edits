@@ -3,6 +3,7 @@
   // breaks) and Layout (page setup, header, footer, numbers). Buttons keep
   // the editor's selection: they never take focus on mouse down.
   import Icon from "../Icon.svelte";
+  import { fitRibbon } from "../ribbonfit";
   import { t, type Key } from "../i18n.svelte";
   import type { WriterSetup } from "../api";
   import type { Writer, WriterStatus } from "./writer";
@@ -132,6 +133,7 @@
     {#each PANES as id (id)}
       <button
         class="rtab"
+        data-tab={id}
         class:on={pane === id}
         role="tab"
         aria-selected={pane === id}
@@ -139,14 +141,15 @@
           switched = true;
           pane = id;
         }}
+        ondblclick={() => window.dispatchEvent(new Event("edits-ribbon-toggle"))}
       >
         {t(`w.tab.${id}` as Key)}
       </button>
     {/each}
   </div>
-  <div class="ctxbar" class:switched role="toolbar" aria-label={t("w.bar")}>
+  <div class="ctxbar" use:fitRibbon class:switched role="toolbar" aria-label={t("w.bar")}>
     <!-- Home -->
-    <div class="panel" hidden={pane !== "home"}>
+    <div class="panel" data-tab="home" hidden={pane !== "home"}>
       <button class="big" onclick={onexport} title={t("w.exportTitle")}>
         <Icon name="exportPdf" />{t("w.export")}
       </button>
@@ -284,7 +287,7 @@
     </div>
 
     <!-- Insert -->
-    <div class="panel" hidden={pane !== "insert"}>
+    <div class="panel" data-tab="insert" hidden={pane !== "insert"}>
       <span class="tablemake" role="group" aria-label={t("w.table")}>
         <button
           class="big"
@@ -379,7 +382,7 @@
     </div>
 
     <!-- Layout -->
-    <div class="panel" hidden={pane !== "layout"}>
+    <div class="panel" data-tab="layout" hidden={pane !== "layout"}>
       <label class="field">
         <Icon name="pageSetup" />
         <select
@@ -536,9 +539,9 @@
   }
   .rtab {
     position: relative;
-    padding: 5px 12px 7px;
+    padding: 4px 12px 8px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--r-control);
     background: transparent;
     color: var(--muted);
   }
@@ -564,11 +567,11 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 6px;
+    gap: 4px 8px;
     min-height: 48px;
-    padding: 4px 10px;
+    padding: 4px 8px;
     background: var(--ribbon);
-    border-radius: 10px;
+    border-radius: var(--r-panel);
     box-shadow:
       0 1px 2px var(--ribbon-shadow),
       0 1px 5px var(--ribbon-shadow);
@@ -584,7 +587,7 @@
     display: none;
   }
   .ctxbar.switched .panel {
-    animation: panel-in 0.18s ease;
+    animation: panel-in var(--dur) var(--ease);
   }
   @keyframes panel-in {
     from {
@@ -595,7 +598,7 @@
   .ctxbar button:not(.swatch) {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     min-height: 36px;
     border-color: transparent;
     background: transparent;
@@ -609,14 +612,14 @@
     color: var(--accent);
   }
   .ctxbar button.big {
-    padding: 4px 10px;
+    padding: 4px 8px;
   }
   select,
   input:not([type="checkbox"]):not([type="range"]) {
     height: 30px;
-    padding: 0 6px;
+    padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--r-control);
     background: var(--ribbon);
     color: var(--text);
     font: inherit;
@@ -650,7 +653,7 @@
   }
   .swatches {
     display: flex;
-    gap: 3px;
+    gap: 4px;
     padding-inline: 4px;
   }
   .swatch {
@@ -679,7 +682,7 @@
   .band {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     color: var(--muted);
   }
   .tablemake input {

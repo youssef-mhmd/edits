@@ -1,0 +1,43 @@
+name: Website
+
+# Publishes docs/site, with the brand files from brand/ and the user guide,
+# to GitHub Pages (youssef-mhmd.github.io/edits).
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/site/**", "docs/user-guide.md", "brand/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble the site
+        run: |
+          mkdir -p _site
+          cp -r docs/site/. _site/
+          cp brand/app-icon.svg _site/icon.svg
+          cp brand/lockup.svg _site/lockup.svg
+          cp brand/lockup-white.svg _site/lockup-white.svg
+          python3 docs/site/guide.py docs/user-guide.md _site/guide.html
+          rm _site/guide.py
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -246,7 +246,7 @@
     aspect-ratio: 3 / 1;
     background: var(--paper);
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--r-control);
     touch-action: none;
   }
   canvas.drawing {

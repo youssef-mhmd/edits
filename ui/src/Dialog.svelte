@@ -1,6 +1,7 @@
 <script lang="ts">
   // A modal form: title, fields, and OK / Cancel. Escape cancels.
   import { onMount, type Snippet } from "svelte";
+  import { returnFocus, trapTab } from "./focus";
   import { t } from "./i18n.svelte";
 
   interface Props {
@@ -32,22 +33,29 @@
   let form: HTMLFormElement | null = $state(null);
   const id = `dlg-${Math.random().toString(36).slice(2)}`;
 
-  onMount(() => form?.querySelector<HTMLElement>("input, select, button")?.focus());
+  onMount(() => {
+    const back = returnFocus();
+    form?.querySelector<HTMLElement>("input, select, button")?.focus();
+    return back;
+  });
 </script>
 
 <div
   class="overlay"
-  role="presentation"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby={id}
+  tabindex="-1"
   onkeydown={(e) => {
     e.stopPropagation();
     if (e.key === "Escape") oncancel();
+    trapTab(e, form);
   }}
 >
   <form
     class="dlg"
     class:wide
     bind:this={form}
-    aria-labelledby={id}
     onsubmit={(e) => {
       e.preventDefault();
       if (canOk && !busy) onok();
@@ -81,11 +89,11 @@
     width: min(440px, 92vw);
     max-height: 90vh;
     overflow: auto;
-    padding: 18px 22px;
+    padding: 16px 24px;
     background: var(--bar);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--r-panel);
     box-shadow: 0 8px 32px var(--popup-shadow);
   }
   .dlg.wide {
@@ -98,7 +106,7 @@
   }
   .body {
     display: grid;
-    gap: 10px;
+    gap: 8px;
     margin: 0;
     padding: 0;
     border: 0;
@@ -115,7 +123,7 @@
   }
   .dlg :global(fieldset) {
     display: grid;
-    gap: 6px;
+    gap: 8px;
     margin: 0;
     padding: 0;
     border: 0;
@@ -123,7 +131,7 @@
   }
   .dlg :global(legend) {
     padding: 0;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
     color: var(--muted);
   }
   .dlg :global(label) {
@@ -141,8 +149,8 @@
     background: var(--control);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 3px 8px;
+    border-radius: var(--r-control);
+    padding: 4px 8px;
     font: inherit;
     min-width: 0;
   }
@@ -156,7 +164,7 @@
     background: var(--control);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--r-control);
     padding: 4px 12px;
     font: inherit;
     cursor: pointer;
@@ -180,6 +188,6 @@
   .dlg :global(input:focus-visible),
   .dlg :global(select:focus-visible) {
     outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
 </style>

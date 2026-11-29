@@ -26,6 +26,9 @@ pub enum Kind {
     FreeText,
     /// A stamp: a word in a frame, or a picture.
     Stamp,
+    /// A mark for redaction: what lies under it is taken out of the file
+    /// when marks are applied (`Session::apply_redactions`).
+    Redact,
     /// Any other kind found in a file: kept as it is, can be moved or deleted.
     Other,
 }
@@ -45,6 +48,7 @@ impl Kind {
             Kind::Note => "Text",
             Kind::FreeText => "FreeText",
             Kind::Stamp => "Stamp",
+            Kind::Redact => "Redact",
             Kind::Other => "",
         }
     }
@@ -62,6 +66,7 @@ impl Kind {
             b"Text" => Kind::Note,
             b"FreeText" => Kind::FreeText,
             b"Stamp" => Kind::Stamp,
+            b"Redact" => Kind::Redact,
             _ => Kind::Other,
         }
     }

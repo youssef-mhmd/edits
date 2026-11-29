@@ -48,7 +48,7 @@ pub fn remove_glyphs(
 }
 
 /// The operator written again without the glyphs at `remove`.
-fn rewrite_op(op: &Op, run: &TextRun, remove: &BTreeSet<usize>) -> Option<String> {
+pub(crate) fn rewrite_op(op: &Op, run: &TextRun, remove: &BTreeSet<usize>) -> Option<String> {
     let mut prefix = String::new();
     let parts: Vec<Obj> = match op.name.as_slice() {
         b"Tj" => vec![op.args.last()?.clone()],

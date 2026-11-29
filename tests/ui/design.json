@@ -1,0 +1,68 @@
+[
+  {
+    "wait": 2500,
+    "eval": "window.__hoverless = () => { const sels = []; const walk = (rules) => { for (const r of rules) { if (r.cssRules && !r.selectorText) walk(r.cssRules); else if (r.selectorText && r.selectorText.includes(':hover')) for (const s of r.selectorText.split(',')) if (s.includes(':hover')) sels.push(s.replace(/:hover/g, '').replace(/:not\\(:disabled\\)/g, '').trim() || '*'); } }; for (const sh of document.styleSheets) { try { walk(sh.cssRules); } catch {} } const ok = (el) => sels.some((s) => { try { return el.matches(s); } catch { return false; } }); return [...document.querySelectorAll('button, select, [role=tab], [role=option], a[href], summary')].filter((el) => el.offsetParent !== null && !el.disabled && !ok(el)).map((el) => (el.className || el.tagName) + ' | ' + (el.getAttribute('title') || el.textContent).trim().slice(0, 30)); }",
+    "shot": "doc",
+    "log": "({ mica: document.documentElement.classList.contains('mica'), hoverless: __hoverless() })"
+  },
+  {
+    "drag": "(() => { const r = document.querySelector('.page').getBoundingClientRect(); return [r.left + r.width * 0.12, r.top + r.height * 0.1, r.left + r.width * 0.6, r.top + r.height * 0.14]; })()",
+    "wait": 500,
+    "shot": "selbar",
+    "log": "(() => { const b = document.querySelector('.selbar'); return b && { visible: getComputedStyle(b).visibility, buttons: [...b.querySelectorAll('button')].map((x) => x.textContent.trim()) }; })()"
+  },
+  {
+    "eval": "[...document.querySelectorAll('.selbar button')].find((b) => /Copy/.test(b.textContent)).click()",
+    "wait": 400,
+    "log": "document.querySelector('.toast.notice')?.textContent.trim()"
+  },
+  {
+    "eval": "window.__viewer.clearSelection()",
+    "key": "k",
+    "code": "KeyK",
+    "vk": 75,
+    "ctrl": true,
+    "wait": 400,
+    "log": "document.querySelectorAll('.palette [role=option]').length"
+  },
+  {
+    "eval": "(() => { const i = document.querySelector('.palette input'); i.value = 'rotate'; i.dispatchEvent(new Event('input', { bubbles: true })); })()",
+    "wait": 300,
+    "shot": "palette",
+    "log": "[...document.querySelectorAll('.palette [role=option]')].map((o) => o.textContent.trim().replace(/\\s+/g, ' '))"
+  },
+  {
+    "eval": "(() => { const i = document.querySelector('.palette input'); i.value = 'dark'; i.dispatchEvent(new Event('input', { bubbles: true })); })()",
+    "wait": 200,
+    "key": "Enter",
+    "vk": 13
+  },
+  {
+    "wait": 500,
+    "shot": "dark",
+    "log": "({ theme: document.documentElement.dataset.theme, palette: !!document.querySelector('.palette') })"
+  },
+  {
+    "key": "F1",
+    "code": "F1",
+    "vk": 112,
+    "ctrl": true,
+    "wait": 400,
+    "shot": "single",
+    "log": "({ single: document.documentElement.classList.contains('ribbon-single'), ribbon: document.querySelector('.ribbon').offsetHeight })"
+  },
+  {
+    "key": "F1",
+    "code": "F1",
+    "vk": 112,
+    "ctrl": true,
+    "eval": "window.__viewer.tool = 'ink'",
+    "wait": 200,
+    "log": "({ ribbon: document.querySelector('.ribbon').offsetHeight, cursor: window.__viewer.scroller.style.cursor.slice(0, 30) })"
+  },
+  {
+    "eval": "window.__viewer.tool = 'select'; window.__allHoverless = []; for (const tab of ['home','insert','comment','view','document']) { document.querySelector(`.rtab[data-tab=${tab}]`).click(); }",
+    "wait": 200,
+    "log": "[...new Set(['home','insert','comment','view','document'].flatMap((tab) => { document.querySelector(`.rtab[data-tab=${tab}]`).click(); document.querySelectorAll('.panel').forEach((p) => p.hidden = p.dataset.tab !== tab); return __hoverless(); }))]"
+  }
+]

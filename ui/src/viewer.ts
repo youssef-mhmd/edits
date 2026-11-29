@@ -38,6 +38,7 @@ import { ItemLayer, isItemTool, type ItemDefaults, type ItemTool } from "./items
 import { BoxEdits, linkSource, objectSource, type Box as EditBox } from "./objedit";
 import { TextEdits } from "./textedit";
 import { t as tr } from "./i18n.svelte";
+import { toolCursor } from "./cursors";
 import { caretAt, cleanCopy, lineAt, overText, rangeRects, wordAt, type LoadedText } from "./textgeom";
 
 const TILE = 512; // device pixels
@@ -86,6 +87,8 @@ export type Tool =
   | "eobj"
   /** Add, move, resize, retarget or delete links. */
   | "elink"
+  /** Mark areas for redaction (Redact annotations). */
+  | "redact"
   | ItemTool;
 
 /** Tools that place something where the page is clicked (or a box is dragged). */
@@ -1495,7 +1498,9 @@ export class Viewer {
   private onMouseUp = () => {
     this.boxEdits?.up();
     if (this.items.busy) this.items.up();
+    const wasSelecting = this.dragging;
     this.dragging = false;
+    if (wasSelecting) this.onSelection(this.hasSelection);
     const g = this.gesture;
     this.gesture = null;
     if (g) void this.finishGesture(g);
@@ -1520,7 +1525,7 @@ export class Viewer {
       return;
     }
     if (this._tool !== "select") {
-      this.scroller.style.cursor = "crosshair";
+      this.scroller.style.cursor = toolCursor(this._tool);
       return;
     }
     const at = this.pointToPage(e.clientX, e.clientY);
@@ -1559,6 +1564,29 @@ export class Viewer {
     }
     for (const p of pages) if (this.views.has(p)) this.drawMarks(p);
     this.onSelection(this.hasSelection);
+  }
+
+  /** True while the reader is still dragging out a text selection. */
+  get selecting(): boolean {
+    return this.dragging;
+  }
+
+  /** The selection's box on screen (the part drawn on pages in view), or null. */
+  selectionBox(): DOMRect | null {
+    if (!this.sel) return null;
+    let l = Infinity,
+      t = Infinity,
+      r = -Infinity,
+      b = -Infinity;
+    for (const d of this.scroller.querySelectorAll<HTMLElement>(".marks > .sel")) {
+      const x = d.getBoundingClientRect();
+      if (!x.width && !x.height) continue;
+      l = Math.min(l, x.left);
+      t = Math.min(t, x.top);
+      r = Math.max(r, x.right);
+      b = Math.max(b, x.bottom);
+    }
+    return l < r ? new DOMRect(l, t, r - l, b - t) : null;
   }
 
   clearSelection() {
@@ -1698,8 +1726,7 @@ export class Viewer {
       this.selectAnnot(null);
       this.items.clear();
     }
-    this.scroller.style.cursor =
-      t === "select" ? "" : t === "etext" ? "text" : t === "eobj" || t === "elink" ? "default" : "crosshair";
+    this.scroller.style.cursor = toolCursor(t);
   }
 
   get selectedAnnot(): AnnotView | null {
@@ -1908,7 +1935,8 @@ export class Viewer {
             Math.max(a[0], b[0]),
             Math.max(a[1], b[1]),
           ];
-          await ed.add({ page: g.page, kind: g.tool as "square" | "circle", rect, width, fill });
+          if (g.tool === "redact") await ed.add({ page: g.page, kind: "redact", rect, width: 1.5 });
+          else await ed.add({ page: g.page, kind: g.tool as "square" | "circle", rect, width, fill });
         }
       }
     } finally {
@@ -2186,6 +2214,7 @@ export class Viewer {
         shape("line", { x1: String(p0[0]), y1: String(p0[1]), x2: String(p1[0]), y2: String(p1[1]) });
       else if (
         g.tool === "square" ||
+        g.tool === "redact" ||
         g.tool === "text" ||
         g.tool === "image" ||
         g.tool === "sign" ||
@@ -2196,7 +2225,7 @@ export class Viewer {
           y: String(Math.min(p0[1], p1[1])),
           width: String(Math.abs(p1[0] - p0[0])),
           height: String(Math.abs(p1[1] - p0[1])),
-          fill: g.tool === "snip" ? "none" : fill,
+          fill: g.tool === "snip" || g.tool === "redact" ? "none" : fill,
         });
         if (g.tool === "snip") box.setAttribute("stroke-dasharray", "4 3");
       } else if (g.tool === "circle")

@@ -1,0 +1,27 @@
+[
+  {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label); window.__marks = () => (__viewer.pageAnnots(0) ?? []).filter((a) => a.kind === 'redact').length; window.__text = async () => (await __TAURI_INTERNALS__.invoke('page_text', { doc: __viewer.info.doc, page: 0 })).text; __viewer.setZoom(1); __viewer.goToPage(0);",
+    "wait": 1500
+  },
+  { "eval": "(async () => { window.__before = await __text(); })()", "wait": 300, "log": "__before.length" },
+  { "eval": "__btn('Document').click()", "wait": 200 },
+  { "eval": "__btn('Mark for redaction').click()", "wait": 100, "log": "__viewer.tool" },
+  {
+    "drag": "[...__pp(0, 0.08, 0.15), ...__pp(0, 0.6, 0.3)]",
+    "wait": 900,
+    "log": "[__marks(), __viewer.pageAnnots(0).find((a) => a.kind === 'redact')?.color.map((v) => +v.toFixed(2)), !!document.querySelector('.tab .dirty')]",
+    "shot": "redact-1-marked"
+  },
+  { "eval": "__btn('Apply redactions').click()", "wait": 300, "log": "document.querySelector('.dlg h1')?.textContent", "shot": "redact-2-ask" },
+  {
+    "eval": "document.querySelector('.dlg .primary').click()",
+    "wait": 3000,
+    "log": "[!!document.querySelector('.dlg'), document.querySelector('.toast, .notice')?.textContent?.trim(), !!document.querySelector('.tab .dirty'), __viewer.tool]",
+    "shot": "redact-3-applied"
+  },
+  {
+    "eval": "(async () => { window.__after = await __text(); })()",
+    "wait": 300,
+    "log": "[__before.length, __after.length, __marks(), __after.slice(0, 80)]"
+  }
+]

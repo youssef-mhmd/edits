@@ -135,14 +135,14 @@
     border: 1px solid var(--border);
     border-radius: 50%;
     cursor: pointer;
-    transition: transform 0.12s;
+    transition: transform var(--dur-fast) var(--ease);
   }
   .swatch:hover {
     transform: scale(1.15);
   }
   .swatch.active {
     outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
   button:not(.swatch) {
     min-width: 32px;
@@ -153,7 +153,7 @@
     background: transparent;
     color: var(--text);
     font: inherit;
-    transition: background-color 0.12s;
+    transition: background-color var(--dur-fast) var(--ease);
   }
   button:not(.swatch):hover {
     background: var(--control-hover);
@@ -165,9 +165,9 @@
   select,
   input {
     height: 30px;
-    padding: 0 6px;
+    padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--r-control);
     background: var(--ribbon);
     color: var(--text);
     font: inherit;

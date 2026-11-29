@@ -1,5 +1,24 @@
 # Release notes
 
+## 1.0.0 (2026-11-29)
+
+Protect, clean and export, and the first full release. Every feature planned for 1.0 is in.
+
+- Protect (Document tab): a password to open the file and an owner password with permissions for printing, copying and changing, with AES-256 encryption. Open a protected file with its password to remove the protection.
+- Redaction: mark text, pictures or areas, then apply. What is under the marks is taken out of the file, not just covered: the text, the drawings and the picture pixels. Comments and form fields touching a mark go too.
+- Properties: change the title, author, subject and keywords (undo works), and see how, when and with what the file was made. Arabic titles are kept correctly for other readers.
+- Remove hidden data: metadata, attached files, scripts and actions, and comments, each counted and chosen separately.
+- Compress: best quality, balanced or smallest file. Large pictures are made smaller and the file is packed more tightly; across our test files sizes roughly halved. A file that would not get smaller is left as it was, and damaged pictures are never written again.
+- Export: pages as PNG or JPEG at 72 to 600 dpi, or the text as a .txt file, for all pages, the current page or a range.
+- Keyboard: Tab stays inside open dialogs and returns to where it was when they close; the arrow keys move between ribbon tabs. Dialogs are announced as dialogs to screen readers.
+- A new look: one set of icons across the whole interface, even spacing and corners, short animations that follow Windows' "Animation effects" setting, clear focus rings for the keyboard, and the same page shadow and background in light and dark themes.
+- Ctrl K opens a command palette: type the name of any command or setting, such as rotate, highlight or dark theme.
+- Selecting text shows a small bar to highlight it, comment on it, copy it or edit it.
+- The ribbon stays on one row as the window narrows, and Ctrl F1 (or a double-click on a ribbon tab) makes it a single short row of icons.
+- Confirmations appear as short messages that go away by themselves. Empty panels say what to do to fill them. The pointer shows the tool in use. A few tips for the main tools are shown on the first start.
+- A user guide and a website: https://youssef-mhmd.github.io/edits.
+- edits is not code signed. Windows SmartScreen may warn on first install; the guide explains what to do.
+
 ## 0.9.0 (2026-11-29)
 
 Write documents.

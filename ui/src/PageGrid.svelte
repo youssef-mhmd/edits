@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   // Organise pages (PRD 5.3): every page as a thumbnail. Click, Ctrl-click
   // and Shift-click select; drag to move; the bar above turns, copies,
   // deletes, inserts, crops, extracts and splits. Changes go through the
@@ -384,7 +385,8 @@
         disabled={working}
         title={t("org.insertTitle")}
       >
-        {t("org.insert")} ▾
+        {t("org.insert")}
+        <Icon name="chevron" size={14} />
       </button>
       {#if insertOpen}
         <div class="menu-list" role="menu">
@@ -458,14 +460,14 @@
     inset: 0;
     display: flex;
     flex-direction: column;
-    background: var(--bg);
+    background: var(--canvas);
     z-index: 5;
   }
   .obar {
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 6px 8px;
+    padding: 8px 8px;
     background: var(--bar);
     border-bottom: 1px solid var(--border);
     flex-wrap: wrap;
@@ -497,7 +499,7 @@
     background: var(--control);
     border: 1px solid var(--border);
     box-shadow: 0 4px 12px var(--popup-shadow);
-    border-radius: 4px;
+    border-radius: var(--r-control);
     padding: 4px;
   }
   .menu-list button {
@@ -526,8 +528,8 @@
     align-items: center;
     justify-content: flex-end;
     gap: 4px;
-    padding: 6px 0;
-    border-radius: 6px;
+    padding: 8px 0;
+    border-radius: var(--r-control);
     border: 2px solid transparent;
     position: relative;
     cursor: default;
@@ -556,7 +558,7 @@
   }
   .thumb {
     background: var(--paper);
-    box-shadow: 0 1px 3px var(--page-shadow);
+    box-shadow: var(--page-elev);
     flex: none;
   }
   .thumb img {

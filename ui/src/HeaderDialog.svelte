@@ -158,7 +158,7 @@
   .slots {
     display: grid;
     grid-template-columns: auto 1fr 1fr 1fr;
-    gap: 6px;
+    gap: 8px;
     align-items: center;
   }
   .head {
