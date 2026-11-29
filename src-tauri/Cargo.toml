@@ -21,6 +21,7 @@ edits-ocr.workspace = true
 edits-text.workspace = true
 edits-writer.workspace = true
 base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tauri = { version = "2", features = [] }
 serde.workspace = true
 serde_json.workspace = true

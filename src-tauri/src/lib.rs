@@ -5,7 +5,9 @@
 //! on the engine's queue; the response body is raw RGBA.
 
 mod bench;
+mod document;
 mod edit;
+mod export;
 mod forms;
 mod items;
 mod linkedit;
@@ -232,6 +234,7 @@ pub fn run() {
         .manage(Arc::new(text::Searches::default()))
         .manage(edit::EditState::default())
         .manage(ocr::OcrState::default())
+        .manage(export::ExportState::default())
         .manage(writer::WriterState::default())
         .manage(AppState { engine, args, initial, main_unix_ms, setup_unix_ms: setup_ms.clone() })
         .invoke_handler(tauri::generate_handler![
@@ -283,6 +286,16 @@ pub fn run() {
             forms::form_fields,
             forms::field_set,
             edit::flatten_doc,
+            document::security_info,
+            document::protect_doc,
+            document::redact_apply,
+            document::doc_properties,
+            document::props_set,
+            document::hidden_data,
+            document::clean_doc,
+            document::compress_doc,
+            export::export_doc,
+            export::export_cancel,
             state::load_signatures,
             state::save_signatures,
             state::picture_data_url,

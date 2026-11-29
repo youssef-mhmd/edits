@@ -614,6 +614,44 @@ impl Engine {
         rx.recv().map_err(|_| EngineError::Stopped)?
     }
 
+    /// Renders the whole of `page` at `w` x `h` pixels (as it appears, page
+    /// rotation applied) and returns its RGBA pixels. Pages larger than a
+    /// tile are rendered tile by tile.
+    pub fn render_page(
+        &self,
+        doc: DocId,
+        page: u32,
+        w: u32,
+        h: u32,
+        priority: Priority,
+    ) -> Result<Vec<u8>, EngineError> {
+        let (w, h) = (w.clamp(1, MAX_PAGE_SIDE), h.clamp(1, MAX_PAGE_SIDE));
+        let mut out = vec![0u8; w as usize * h as usize * 4];
+        let side = MAX_TILE_SIDE;
+        for y in (0..h).step_by(side as usize) {
+            for x in (0..w).step_by(side as usize) {
+                let spec = RenderSpec {
+                    doc,
+                    page,
+                    page_w: w,
+                    page_h: h,
+                    x,
+                    y,
+                    w: side.min(w - x),
+                    h: side.min(h - y),
+                    rotation: 0,
+                };
+                let t = self.render(spec, priority)?;
+                let row = t.w as usize * 4;
+                for r in 0..t.h as usize {
+                    let at = ((y as usize + r) * w as usize + x as usize) * 4;
+                    out[at..at + row].copy_from_slice(&t.rgba[r * row..r * row + row]);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Runs `f` on the render thread with document `doc` and waits for its result.
     fn call<R: Send + 'static>(
         &self,
@@ -644,7 +682,7 @@ impl Engine {
     /// document has an update, its pages render on the render thread only;
     /// workers read the file without it.
     pub fn set_overlay(&self, doc: DocId, tail: Option<std::sync::Arc<Vec<u8>>>) -> Result<(), EngineError> {
-        self.reopen(doc, None, Some(tail))
+        self.reopen(doc, None, Some(tail), None)
     }
 
     /// Like [`Engine::set_overlay`], for an update that gives `pages` new
@@ -655,7 +693,7 @@ impl Engine {
         tail: Option<std::sync::Arc<Vec<u8>>>,
         pages: Vec<u32>,
     ) -> Result<(), EngineError> {
-        self.reopen(doc, None, Some(tail))?;
+        self.reopen(doc, None, Some(tail), None)?;
         self.call(doc, CONTROL_PRIORITY, move |od| {
             for p in pages {
                 if let Some(t) = od.texts.get_mut(p as usize) {
@@ -694,7 +732,18 @@ impl Engine {
     /// Opens the document's file again after it was replaced by a save, or
     /// with `path`, the file it was saved as. Any update shown is dropped.
     pub fn reload(&self, doc: DocId, path: Option<PathBuf>) -> Result<(), EngineError> {
-        self.reopen(doc, path, Some(None))
+        self.reopen(doc, path, Some(None), None)
+    }
+
+    /// `reload`, for a file now opened with `password` (protection added,
+    /// changed or removed: None).
+    pub fn reload_with_password(
+        &self,
+        doc: DocId,
+        path: Option<PathBuf>,
+        password: Option<String>,
+    ) -> Result<(), EngineError> {
+        self.reopen(doc, path, Some(None), Some(password))
     }
 
     fn reopen(
@@ -702,6 +751,7 @@ impl Engine {
         doc: DocId,
         path: Option<PathBuf>,
         tail: Option<Option<std::sync::Arc<Vec<u8>>>>,
+        password: Option<Option<String>>,
     ) -> Result<(), EngineError> {
         let shared = self.shared.clone();
         if matches!(tail, Some(Some(_))) {
@@ -714,6 +764,9 @@ impl Engine {
             }
             if let Some(t) = tail {
                 od.tail = t;
+            }
+            if let Some(p) = password {
+                od.password = p;
             }
             od.reload()?;
             if od.tail.is_some() {

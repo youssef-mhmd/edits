@@ -35,6 +35,9 @@ mod content_check;
 mod core_bench;
 mod corpus;
 mod ocr;
+mod protect;
+mod redact;
+mod squeeze;
 mod stats;
 mod targets;
 mod writer;
@@ -121,6 +124,10 @@ fn main() -> ExitCode {
             (Some(a), Some(b)) => core_bench::pages_demo(Path::new(a), Path::new(b)),
             _ => Err("pages-demo needs SRC OUT".into()),
         },
+        "compress" => match (args.first(), args.get(1)) {
+            (Some(a), Some(b)) => squeeze::compress_file(Path::new(a), Path::new(b), args.get(2).map(String::as_str)),
+            _ => Err("compress needs SRC OUT [lossless|balanced|small]".into()),
+        },
         "items-demo" => match args.first() {
             Some(o) => core_bench::items_demo(Path::new(o)),
             None => Err("items-demo needs OUT".into()),
@@ -133,6 +140,10 @@ fn main() -> ExitCode {
         "check" => check::run_all(&dir_arg(&args)),
         "pdf-check" => check::pdf_all(&dir_arg(&args)),
         "pages-check" => check::pages_all(&dir_arg(&args)),
+        "protect-check" => protect::run(&dir_arg(&args)),
+        "redact-check" => redact::run(&dir_arg(&args)),
+        "compress-check" => squeeze::compress(&dir_arg(&args)),
+        "clean-check" => squeeze::clean(&dir_arg(&args)),
         "content-check" => content_check::run(&dir_arg(&args)),
         "rewrite-check" => content_check::rewrite_check(&dir_arg(&args)),
         "own-check" => content_check::own_check(&dir_arg(&args)),
@@ -183,6 +194,15 @@ fn main() -> ExitCode {
             None => Err("writer needs OUT_DIR [SECTIONS]".into()),
         },
         // Internal: run by `check` in a child process so a crash is contained.
+        "render-png" => match (args.first(), args.get(1).and_then(|p| p.parse().ok()), args.get(2)) {
+            (Some(f), Some(page), Some(out)) => squeeze::render_png(
+                Path::new(f),
+                page,
+                Path::new(out),
+                args.get(3).and_then(|w| w.parse().ok()).unwrap_or(800),
+            ),
+            _ => Err("render-png needs FILE PAGE OUT [WIDTH]".into()),
+        },
         "render-file" => match args.first() {
             Some(f) => check::render_file(&PathBuf::from(f)),
             None => Err("render-file needs a FILE".into()),

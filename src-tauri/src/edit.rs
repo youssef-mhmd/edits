@@ -382,7 +382,7 @@ pub async fn annot_add(app: tauri::AppHandle, doc: DocId, annot: NewAnnot) -> Re
                 let u = user(engine, doc, n.page, vec![[l[0], l[1]], [l[2], l[3]]])?;
                 a.line = Some([u[0][0], u[0][1], u[1][0], u[1][1]]);
             }
-            Kind::Square | Kind::Circle => {
+            Kind::Square | Kind::Circle | Kind::Redact => {
                 a.rect = user_rect(engine, doc, n.page, n.rect.ok_or("no rectangle")?)?;
             }
             Kind::Note => {
@@ -592,12 +592,18 @@ pub async fn save_doc(app: tauri::AppHandle, doc: DocId, path: Option<String>) -
         // The saved file shows the pages as they were shown.
         s.take_layout_changed();
         s.take_redraw();
-        forget_recovery(&before);
-        persist(s);
+        saved_elsewhere(&before, s);
         engine.reload(doc, Some(target.clone())).map_err(|e| e.to_string())?;
         Ok(Saved { status: s.status(), path: target.display().to_string(), ms: t.elapsed().as_secs_f64() * 1000.0 })
     })
     .await
+}
+
+/// After a save from `before`: its recovery file goes, the session's (if
+/// any work is left) is written.
+pub(crate) fn saved_elsewhere(before: &std::path::Path, s: &Session) {
+    forget_recovery(before);
+    persist(s);
 }
 
 #[tauri::command]

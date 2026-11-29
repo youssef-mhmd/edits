@@ -87,7 +87,11 @@ impl Crypt {
         let o = bytes(enc, b"O");
         let u = bytes(enc, b"U");
         let key = if r >= 5 {
-            key_r6(enc, password, r).ok_or(CryptError::Password)?
+            let prepared = std::str::from_utf8(password).ok().and_then(|p| prepare(p).ok());
+            prepared
+                .and_then(|p| key_r6(enc, &p, r))
+                .or_else(|| key_r6(enc, password, r))
+                .ok_or(CryptError::Password)?
         } else {
             let len = match v {
                 1 => 5,
@@ -245,24 +249,183 @@ fn key_r4(password: &[u8], o: &[u8], p: i32, id0: &[u8], r: i64, len: usize, enc
 }
 
 /// Algorithms 2.A and 2.B: the file key for revisions 5 and 6, from the
-/// user password (an owner password would need /O; edits opens files as a
-/// reader does).
+/// owner password or the user password.
 fn key_r6(enc: &Dict, password: &[u8], r: i64) -> Option<Vec<u8>> {
     let u = bytes(enc, b"U");
     let ue = bytes(enc, b"UE");
-    if u.len() < 48 || ue.len() < 32 {
+    let o = bytes(enc, b"O");
+    let oe = bytes(enc, b"OE");
+    if u.len() < 48 {
         return None;
     }
     let pw = &password[..password.len().min(127)];
     let hash = |salt: &[u8], extra: &[u8]| if r == 5 { sha256(&[pw, salt, extra]) } else { hash_r6(pw, salt, extra) };
-    if hash(&u[32..40], &[]) != u[..32] {
-        return None;
+    // UE and OE are decrypted with AES-256, no IV (zero), no padding.
+    let open = |k: Vec<u8>, e: &[u8]| {
+        let mut out = e[..32].to_vec();
+        aes_cbc_decrypt_raw(&k, &[0u8; 16], &mut out);
+        out
+    };
+    if o.len() >= 48 && oe.len() >= 32 && hash(&o[32..40], &u[..48]) == o[..32] {
+        return Some(open(hash(&o[40..48], &u[..48]), &oe));
     }
-    let k = hash(&u[40..48], &[]);
-    // UE decrypted with AES-256, no IV (zero), no padding.
-    let mut out = ue[..32].to_vec();
-    aes_cbc_decrypt_raw(&k, &[0u8; 16], &mut out);
-    Some(out)
+    if ue.len() >= 32 && hash(&u[32..40], &[]) == u[..32] {
+        return Some(open(hash(&u[40..48], &[]), &ue));
+    }
+    None
+}
+
+/// What a reader may do with a protected file (ISO 32000-2, table 22).
+/// Only the owner password lifts these; readers other than edits honour
+/// them, nothing enforces them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Permissions {
+    pub print: bool,
+    /// Print at full quality (otherwise only a low-resolution picture).
+    pub print_high: bool,
+    /// Change the content.
+    pub modify: bool,
+    /// Copy text and pictures.
+    pub copy: bool,
+    /// Add and change comments, and fill in forms.
+    pub annotate: bool,
+    /// Fill in forms (also when `annotate` is off).
+    pub fill: bool,
+    /// Insert, delete and turn pages.
+    pub assemble: bool,
+}
+
+impl Default for Permissions {
+    fn default() -> Self {
+        Permissions {
+            print: true,
+            print_high: true,
+            modify: true,
+            copy: true,
+            annotate: true,
+            fill: true,
+            assemble: true,
+        }
+    }
+}
+
+impl Permissions {
+    /// The /P value: bits 1-2 zero, 7-8 and 13-32 one, bit 10 (copy for
+    /// accessibility) always one, as PDF 2.0 asks.
+    pub fn p(&self) -> i32 {
+        let mut p: u32 = 0xFFFF_F0C0 | (1 << 9);
+        for (on, bit) in [
+            (self.print, 3),
+            (self.modify, 4),
+            (self.copy, 5),
+            (self.annotate, 6),
+            (self.fill, 9),
+            (self.assemble, 11),
+            (self.print_high && self.print, 12),
+        ] {
+            if on {
+                p |= 1 << (bit - 1);
+            }
+        }
+        p as i32
+    }
+
+    /// The permissions a /P value gives.
+    pub fn from_p(p: i32) -> Self {
+        let on = |bit: u32| (p as u32) & (1 << (bit - 1)) != 0;
+        Permissions {
+            print: on(3),
+            modify: on(4),
+            copy: on(5),
+            annotate: on(6),
+            fill: on(9),
+            assemble: on(11),
+            print_high: on(3) && on(12),
+        }
+    }
+}
+
+/// A new AES-256 protection (revision 6) with `user` (empty: the file
+/// opens without one, with `perms` applied) and `owner` (which also lifts
+/// the permissions; must not be empty). Returns the encryption dictionary
+/// to write and the keys to encrypt with. `random` fills its buffer with
+/// random bytes.
+pub fn protect(
+    user: &str,
+    owner: &str,
+    perms: Permissions,
+    random: &mut dyn FnMut(&mut [u8]),
+) -> Result<(Dict, Crypt), BadPassword> {
+    let (user, owner) = (prepare(user)?, prepare(owner)?);
+    let mut key = [0u8; 32];
+    random(&mut key);
+    let mut salts = [0u8; 32];
+    random(&mut salts);
+    let mut u = hash_r6(&user, &salts[0..8], &[]);
+    u.extend_from_slice(&salts[0..16]);
+    let mut ue = key.to_vec();
+    aes_cbc_encrypt_raw(&hash_r6(&user, &salts[8..16], &[]), &[0u8; 16], &mut ue);
+    let mut o = hash_r6(&owner, &salts[16..24], &u);
+    o.extend_from_slice(&salts[16..32]);
+    let mut oe = key.to_vec();
+    aes_cbc_encrypt_raw(&hash_r6(&owner, &salts[24..32], &u), &[0u8; 16], &mut oe);
+    let p = perms.p();
+    let mut block = [0u8; 16];
+    block[..4].copy_from_slice(&p.to_le_bytes());
+    block[4..8].copy_from_slice(&[0xFF; 4]);
+    block[8..12].copy_from_slice(b"Tadb");
+    random(&mut block[12..16]);
+    aes_cbc_encrypt_raw(&key, &[0u8; 16], &mut block);
+    let mut cf = Dict::default();
+    let mut std_cf = Dict::default();
+    std_cf.set(b"AuthEvent", Obj::Name(b"DocOpen".to_vec()));
+    std_cf.set(b"CFM", Obj::Name(b"AESV3".to_vec()));
+    std_cf.set(b"Length", Obj::Int(32));
+    cf.set(b"StdCF", Obj::Dict(std_cf));
+    let mut d = Dict::default();
+    d.set(b"Filter", Obj::Name(b"Standard".to_vec()));
+    d.set(b"V", Obj::Int(5));
+    d.set(b"R", Obj::Int(6));
+    d.set(b"Length", Obj::Int(256));
+    d.set(b"CF", Obj::Dict(cf));
+    d.set(b"StmF", Obj::Name(b"StdCF".to_vec()));
+    d.set(b"StrF", Obj::Name(b"StdCF".to_vec()));
+    d.set(b"O", Obj::Str(o));
+    d.set(b"U", Obj::Str(u));
+    d.set(b"OE", Obj::Str(oe));
+    d.set(b"UE", Obj::Str(ue));
+    d.set(b"Perms", Obj::Str(block.to_vec()));
+    d.set(b"P", Obj::Int(p as i64));
+    d.set(b"EncryptMetadata", Obj::Bool(true));
+    let crypt = Crypt {
+        key: key.to_vec(),
+        strings: Method::Aes256,
+        streams: Method::Aes256,
+        dict_obj: None,
+        encrypt_metadata: true,
+    };
+    Ok((d, crypt))
+}
+
+/// A password other readers would not accept.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BadPassword;
+
+/// A password as revisions 5 and 6 use it: SASLprep (RFC 4013), UTF-8, at
+/// most 127 bytes. SASLprep refuses some passwords, notably ones that mix
+/// right-to-left and left-to-right letters.
+pub fn prepare(password: &str) -> Result<Vec<u8>, BadPassword> {
+    let p = stringprep::saslprep(password).map_err(|_| BadPassword)?;
+    let mut n = p.len().min(127);
+    while !p.is_char_boundary(n) {
+        n -= 1;
+    }
+    Ok(p.as_bytes()[..n].to_vec())
+}
+
+/// The /P of an encryption dictionary.
+pub fn permissions_of(enc: &Dict) -> Permissions {
+    Permissions::from_p(int(enc, b"P") as i32)
 }
 
 fn sha256(parts: &[&[u8]]) -> Vec<u8> {
@@ -286,7 +449,7 @@ fn hash_r6(pw: &[u8], salt: &[u8], extra: &[u8]) -> Vec<u8> {
         }
         let key: [u8; 16] = k[..16].try_into().expect("16 bytes");
         let iv: [u8; 16] = k[16..32].try_into().expect("16 bytes");
-        aes128_cbc_encrypt_raw(&key, &iv, &mut k1);
+        aes_cbc_encrypt_raw(&key, &iv, &mut k1);
         let e = k1;
         let sum: u32 = e[..16].iter().map(|v| *v as u32).sum();
         k = match sum % 3 {
@@ -354,7 +517,7 @@ impl Aes {
     }
 }
 
-fn aes128_cbc_encrypt_raw(key: &[u8; 16], iv: &[u8; 16], data: &mut [u8]) {
+fn aes_cbc_encrypt_raw(key: &[u8], iv: &[u8; 16], data: &mut [u8]) {
     let Some(c) = Aes::new(key) else { return };
     let mut prev = *iv;
     for chunk in data.as_chunks_mut::<16>().0 {
@@ -435,5 +598,73 @@ mod tests {
         let key = [9u8; 32];
         let e = aes_cbc_encrypt(&key, &[2; 16], b"hello world");
         assert_eq!(aes_cbc_decrypt(&key, &e).unwrap(), b"hello world");
+    }
+
+    fn counter() -> impl FnMut(&mut [u8]) {
+        let mut n = 0u8;
+        move |b: &mut [u8]| {
+            for v in b {
+                n = n.wrapping_add(37);
+                *v = n;
+            }
+        }
+    }
+
+    #[test]
+    fn protection_opens_with_either_password_only() {
+        let perms = Permissions { print: false, print_high: false, copy: false, ..Permissions::default() };
+        let (d, c) =
+            protect("user pw", "\u{0643}\u{0644}\u{0645}\u{0629} \u{0633}\u{0631}", perms, &mut counter()).unwrap();
+        for pw in ["user pw", "\u{0643}\u{0644}\u{0645}\u{0629} \u{0633}\u{0631}"] {
+            let got = Crypt::new(&d, None, b"", pw.as_bytes()).expect(pw);
+            assert_eq!(got.key, c.key);
+        }
+        assert_eq!(Crypt::new(&d, None, b"", b"wrong").unwrap_err(), CryptError::Password);
+        assert_eq!(Crypt::new(&d, None, b"", b"").unwrap_err(), CryptError::Password);
+        assert_eq!(permissions_of(&d), perms);
+        // Perms decrypts to /P and "adb".
+        let mut block: [u8; 16] = bytes(&d, b"Perms").try_into().unwrap();
+        aes_cbc_decrypt_raw(&c.key, &[0; 16], &mut block);
+        assert_eq!(&block[..4], &perms.p().to_le_bytes());
+        assert_eq!(&block[9..12], b"adb");
+        // Strings round-trip.
+        let o = c.encrypt((4, 0), Obj::Str(b"secret".to_vec()));
+        assert_ne!(o, Obj::Str(b"secret".to_vec()));
+        assert_eq!(c.decrypt((4, 0), o), Obj::Str(b"secret".to_vec()));
+    }
+
+    #[test]
+    fn empty_user_password_opens_without_one() {
+        let (d, _) = protect("", "boss", Permissions::default(), &mut counter()).unwrap();
+        assert!(Crypt::new(&d, None, b"", b"").is_ok());
+        assert!(Crypt::new(&d, None, b"", b"boss").is_ok());
+    }
+
+    #[test]
+    fn passwords_are_prepared() {
+        // A no-break space becomes a space; mixed directions are refused.
+        assert_eq!(prepare("a\u{00A0}b").unwrap(), b"a b");
+        assert_eq!(prepare("user \u{0643}\u{0644}\u{0645}\u{0629}"), Err(BadPassword));
+        let (d, _) = protect("a\u{00A0}b", "o", Permissions::default(), &mut counter()).unwrap();
+        assert!(Crypt::new(&d, None, b"", "a\u{00A0}b".as_bytes()).is_ok());
+        assert!(Crypt::new(&d, None, b"", b"a b").is_ok());
+    }
+
+    #[test]
+    fn permission_bits() {
+        let all = Permissions::default();
+        assert_eq!(all.p(), -4);
+        let none = Permissions {
+            print: false,
+            print_high: false,
+            modify: false,
+            copy: false,
+            annotate: false,
+            fill: false,
+            assemble: false,
+        };
+        assert_eq!(none.p() as u32, 0xFFFF_F2C0);
+        assert_eq!(Permissions::from_p(none.p()), none);
+        assert_eq!(Permissions::from_p(-4), all);
     }
 }

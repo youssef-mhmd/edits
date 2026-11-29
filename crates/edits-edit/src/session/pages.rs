@@ -625,21 +625,43 @@ impl Session {
         }
         self.checked(pages)?;
         let order: Vec<PageSlot> = pages.iter().map(|i| self.order()[*i as usize].clone()).collect();
-        let (objects, _) = self.objects_for(&order, true)?;
-        let tail = crate::pdf::write::update(&self.base, &objects);
+        let (mut objects, _) = self.objects_for(&order, true)?;
+        let info = self.info_objects(&mut objects);
+        let tail = crate::pdf::write::update_with_info(&self.base, &objects, info);
         self.write_whole(Arc::new(tail), target)
     }
 
     /// Writes base plus `tail` to `target` as a new file with only what is
     /// in use, through a temporary file.
     pub(super) fn write_whole(&self, tail: Arc<Vec<u8>>, target: &Path) -> Result<u64, EditError> {
+        self.write_whole_as(tail, target, &crate::pdf::copy::Security::Keep)
+    }
+
+    /// `write_whole`, protected as `security` says.
+    pub(super) fn write_whole_as(
+        &self,
+        tail: Arc<Vec<u8>>,
+        target: &Path,
+        security: &crate::pdf::copy::Security,
+    ) -> Result<u64, EditError> {
+        let mut opts = crate::pdf::copy::Options { security, filter: None, info: true, pack: false };
+        self.write_whole_with(tail, target, &mut opts)
+    }
+
+    /// `write_whole` as `opts` says.
+    pub(super) fn write_whole_with(
+        &self,
+        tail: Arc<Vec<u8>>,
+        target: &Path,
+        opts: &mut crate::pdf::copy::Options,
+    ) -> Result<u64, EditError> {
         let src = crate::pdf::Layered::new(Arc::new(FileSource::open(&self.path)?), tail);
-        let f = PdfFile::open(src)?;
+        let f = PdfFile::open_with_password(src, self.password.as_bytes())?;
         let tmp = super::temp_path_for(target);
         let result = (|| -> Result<u64, EditError> {
             let file = std::fs::File::create(&tmp)?;
             let mut w = std::io::BufWriter::new(file);
-            let n = crate::pdf::copy::rewrite(&f, &mut w)?;
+            let n = crate::pdf::copy::rewrite_with(&f, &mut w, opts)?;
             let file = w.into_inner().map_err(|e| e.into_error())?;
             file.sync_all()?;
             drop(file);

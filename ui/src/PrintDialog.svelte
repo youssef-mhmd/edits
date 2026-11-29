@@ -3,6 +3,7 @@
   // that follows picks the printer, copies and paper.
   import { onMount, untrack } from "svelte";
   import type { Transport } from "./api";
+  import { returnFocus, trapTab } from "./focus";
   import { t } from "./i18n.svelte";
   import { parseRange, printPages } from "./print";
   import type { Viewer } from "./viewer";
@@ -65,20 +66,30 @@
     else onclose();
   }
 
-  onMount(() => firstField?.focus());
+  let box: HTMLFormElement | null = $state(null);
+
+  onMount(() => {
+    const back = returnFocus();
+    firstField?.focus();
+    return back;
+  });
 </script>
 
 <div
   class="overlay"
-  role="presentation"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="print-title"
+  tabindex="-1"
   onkeydown={(e) => {
     if (e.key === "Escape") {
       e.stopPropagation();
       cancel();
     }
+    trapTab(e, box);
   }}
 >
-  <form class="dialog" onsubmit={submit} aria-labelledby="print-title">
+  <form class="dialog" bind:this={box} onsubmit={submit}>
     <h1 id="print-title">{t("print.title")}</h1>
     <fieldset disabled={done >= 0}>
       <legend>{t("print.pages")}</legend>
@@ -142,11 +153,11 @@
     display: grid;
     gap: 12px;
     width: min(420px, 90vw);
-    padding: 18px 22px;
+    padding: 16px 24px;
     background: var(--bar);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--r-panel);
     box-shadow: 0 8px 32px var(--popup-shadow);
   }
   h1 {
@@ -156,14 +167,14 @@
   }
   fieldset {
     display: grid;
-    gap: 6px;
+    gap: 8px;
     margin: 0;
     padding: 0;
     border: 0;
   }
   legend {
     padding: 0;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
     color: var(--muted);
   }
   label {
@@ -178,8 +189,8 @@
     background: var(--control);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 3px 8px;
+    border-radius: var(--r-control);
+    padding: 4px 8px;
     font: inherit;
   }
   input[aria-invalid="true"] {
@@ -192,7 +203,7 @@
   }
   .progress {
     display: grid;
-    gap: 6px;
+    gap: 8px;
   }
   progress {
     width: 100%;
@@ -210,7 +221,7 @@
     background: var(--control);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--r-control);
     padding: 4px 12px;
     font: inherit;
     cursor: pointer;
@@ -233,6 +244,6 @@
   button:focus-visible,
   input:focus-visible {
     outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
 </style>

@@ -17,6 +17,8 @@ use crate::pdf::object::encode_text;
 use crate::pdf::{Dict, FileSource, Obj, PdfError, PdfFile, Ref, write};
 
 mod bookmarks;
+mod clean;
+mod compress;
 mod decor;
 mod fields;
 mod flatten;
@@ -25,9 +27,13 @@ mod links;
 mod objects;
 mod ocr;
 mod pages;
+mod protect;
+mod redact;
 mod scan;
 mod text;
 pub use bookmarks::{Bookmark, BookmarkOp};
+pub use clean::{Clean, Cleaned, DocProperties, HiddenData, Properties};
+pub use compress::{CompressLevel, Compressed};
 pub use decor::Decor;
 pub use fields::{FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families, system_fonts};
@@ -36,6 +42,8 @@ pub use objects::{ObjChange, ObjEdit, PageObject};
 pub use ocr::{OcrLayer, OcrWord};
 pub(crate) use pages::page_dict;
 pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
+pub use protect::{Protection, SecurityInfo};
+pub use redact::Redacted;
 pub use scan::ScanLook;
 pub use text::{ParaStyle, Paragraph, StylePatch, TextEdit};
 
@@ -97,6 +105,11 @@ enum Command {
     },
     /// The bookmarks changed (indexes into `Session::outlines`; None: the file's own).
     Outline {
+        from: Option<usize>,
+        to: Option<usize>,
+    },
+    /// The document properties changed (indexes into `Session::props`; None: the file's own).
+    Props {
         from: Option<usize>,
         to: Option<usize>,
     },
@@ -179,6 +192,10 @@ pub struct Recovery {
     field_values: Vec<(Ref, fields::FieldEntry)>,
     #[serde(default)]
     flattened: bool,
+    #[serde(default)]
+    props: Vec<Arc<Properties>>,
+    #[serde(default)]
+    props_at: Option<usize>,
 }
 
 fn stamp_of(path: &Path) -> Option<(u64, u128)> {
@@ -234,6 +251,10 @@ pub struct Session {
     /// (None: the file's own outline).
     outlines: Vec<Arc<Vec<Bookmark>>>,
     outline_at: Option<usize>,
+    /// Document properties, one per change; `props_at` is the current one
+    /// (None: the file's own).
+    props: Vec<Arc<Properties>>,
+    props_at: Option<usize>,
     /// Items saved in the base file, by base page, read when first asked for.
     saved: HashMap<u32, Option<Vec<Item>>>,
     next_item: u32,
@@ -295,6 +316,8 @@ impl Session {
             link_lists: Vec::new(),
             outlines: Vec::new(),
             outline_at: None,
+            props: Vec::new(),
+            props_at: None,
             saved: HashMap::new(),
             next_item: 0,
             redraw: BTreeSet::new(),
@@ -368,6 +391,8 @@ impl Session {
             next_item: self.next_item,
             field_values: fields::to_list(&self.field_values),
             flattened: self.flattened,
+            props: self.props.clone(),
+            props_at: self.props_at,
         })
     }
 
@@ -390,6 +415,8 @@ impl Session {
         self.saved_at = r.saved_at;
         self.field_values = fields::from_list(r.field_values);
         self.flattened = r.flattened;
+        self.props = r.props;
+        self.props_at = r.props_at.filter(|&k| k < self.props.len());
         if self.flattened {
             self.layout_changed = true;
         }
@@ -590,6 +617,10 @@ impl Session {
                 self.outline_at = if backwards { from } else { to };
                 Vec::new()
             }
+            Command::Props { from, to } => {
+                self.props_at = if backwards { from } else { to };
+                Vec::new()
+            }
             Command::Flatten { on } => {
                 self.flattened = on != backwards;
                 self.layout_changed = true;
@@ -620,9 +651,11 @@ impl Session {
 
     /// Rebuilds the update from the current state.
     fn rebuild(&mut self) -> Result<(), PdfError> {
-        let (objects, assigned) = self.objects()?;
+        let (mut objects, assigned) = self.objects()?;
+        let info = self.info_objects(&mut objects);
         self.assigned = assigned;
-        self.tail = if objects.is_empty() { None } else { Some(Arc::new(write::update(&self.base, &objects))) };
+        self.tail =
+            if objects.is_empty() { None } else { Some(Arc::new(write::update_with_info(&self.base, &objects, info))) };
         Ok(())
     }
 

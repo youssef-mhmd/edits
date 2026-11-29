@@ -125,7 +125,7 @@
     max-height: 300px;
     overflow: auto;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--r-control);
     background: var(--control);
   }
   .files button {
@@ -135,7 +135,7 @@
     border: none;
     background: none;
     text-align: start;
-    padding: 4px 6px;
+    padding: 4px 8px;
   }
   .files button.picked {
     background: var(--selected);
@@ -150,11 +150,11 @@
   }
   .empty {
     color: var(--muted);
-    padding: 6px;
+    padding: 8px;
   }
   .row {
     display: flex;
-    gap: 6px;
+    gap: 8px;
     flex-wrap: wrap;
   }
 </style>

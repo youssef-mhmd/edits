@@ -29,6 +29,10 @@ export interface Settings {
   /** Text recognition: options, and whether pages that have text are left alone. */
   ocr: OcrOptions;
   ocrSkipText: boolean;
+  /** The ribbon as one short row of icons (the simplified ribbon). */
+  ribbonSingle: boolean;
+  /** First-run tips: dismissed for good. */
+  tipsSeen: boolean;
 }
 
 interface Saved {
@@ -55,6 +59,8 @@ let saved: Saved = {
     markupColor: [1, 0.92, 0.23],
     ocr: { diacritics: true, digits: "keep" },
     ocrSkipText: true,
+    ribbonSingle: false,
+    tipsSeen: false,
   },
 };
 let timer = 0;

@@ -54,7 +54,7 @@
     "wait": 800
   },
   {
-    "eval": "[...document.querySelectorAll('.sidebar .tabs button')].find(b => b.textContent.includes('Bookmarks')).click(); 1",
+    "eval": "[...document.querySelectorAll('.sidebar .tabs button')].find(b => b.getAttribute('aria-label') === 'Bookmarks').click(); 1",
     "wait": 800,
     "log": "[!!document.querySelector('.bmbar'), document.querySelectorAll('.bookmarks .title').length, document.querySelector('.bookmarks .title')?.textContent.trim()]"
   },

@@ -106,7 +106,7 @@ pub fn content(a: &Annot) -> String {
                 );
             }
         }
-        Kind::Square | Kind::Circle => {
+        Kind::Square | Kind::Circle | Kind::Redact => {
             let w = a.width.max(0.0);
             let h = w / 2.0;
             let [l, bt, rt, tp] = a.rect;
@@ -115,7 +115,7 @@ pub fn content(a: &Annot) -> String {
             if let Some([fr, fg, fb]) = a.fill {
                 s += &format!("{} {} {} rg\n", n(fr), n(fg), n(fb));
             }
-            if a.kind == Kind::Square {
+            if a.kind != Kind::Circle {
                 s += &format!("{} {} {} {} re", n(l), n(bt), n(rt - l), n(tp - bt));
             } else {
                 // Four Bezier arcs.

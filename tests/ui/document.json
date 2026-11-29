@@ -1,0 +1,69 @@
+[
+  {
+    "eval": "window.__btn = (label) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label); window.__set = (sel, v) => { const el = document.querySelector(sel); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }; window.__inv = (cmd, args) => __TAURI_INTERNALS__.invoke(cmd, { doc: __viewer.info.doc, ...args }); window.__r = {}; __viewer.setZoom(1); __viewer.goToPage(0);",
+    "wait": 1500
+  },
+  { "eval": "__btn('Document').click()", "wait": 200, "log": "[...document.querySelectorAll('.panel:not([hidden]) button')].map((b) => b.textContent.trim())" },
+  {
+    "eval": "__btn('Properties…').click()",
+    "wait": 500,
+    "log": "[document.querySelector('.dlg h1')?.textContent, [...document.querySelectorAll('.dlg dt')].map((d) => d.textContent)]",
+    "shot": "document-1-properties"
+  },
+  {
+    "eval": "__set('#props-title', 'تقرير المبيعات 2026'); __set('#props-author', 'Edits test'); document.querySelector('.dlg .primary').click()",
+    "wait": 800,
+    "log": "[!!document.querySelector('.dlg'), !!document.querySelector('.tab .dirty')]"
+  },
+  {
+    "eval": "(async () => { __r.props = await __inv('doc_properties'); })()",
+    "wait": 300,
+    "log": "[__r.props.title, __r.props.author]"
+  },
+  {
+    "eval": "__btn('Remove hidden data…').click()",
+    "wait": 500,
+    "log": "[...document.querySelectorAll('.dlg label')].map((l) => [l.textContent.trim().replace(/\\s+/g, ' '), l.querySelector('input')?.checked, l.querySelector('input')?.disabled])",
+    "shot": "document-2-clean"
+  },
+  {
+    "eval": "document.querySelector('.dlg .primary').click()",
+    "wait": 2500,
+    "log": "[!!document.querySelector('.dlg'), document.querySelector('.toast, .notice')?.textContent?.trim(), !!document.querySelector('.tab .dirty')]"
+  },
+  {
+    "eval": "(async () => { __r.hidden = await __inv('hidden_data'); __r.props2 = await __inv('doc_properties'); })()",
+    "wait": 300,
+    "log": "[__r.hidden, __r.props2.title, __r.props2.producer]"
+  },
+  {
+    "eval": "__btn('Compress…').click()",
+    "wait": 500,
+    "log": "document.querySelector('.dlg .note')?.textContent",
+    "shot": "document-3-compress"
+  },
+  {
+    "eval": "document.querySelector('.dlg input[value=small]').click(); document.querySelector('.dlg .primary').click()",
+    "wait": 3000,
+    "log": "[!!document.querySelector('.dlg'), document.querySelector('.toast, .notice')?.textContent?.trim(), !!document.querySelector('.tab .dirty')]",
+    "shot": "document-4-compressed"
+  },
+  {
+    "eval": "__btn('Export…').click()",
+    "wait": 500,
+    "log": "[...document.querySelectorAll('.dlg label')].map((l) => l.textContent.trim().replace(/\\s+/g, ' '))",
+    "shot": "document-5-export"
+  },
+  {
+    "eval": "document.querySelector('.dlg input[value=jpeg]').click()",
+    "wait": 200,
+    "log": "[document.querySelector('.dlg select')?.value, [...document.querySelectorAll('.dlg option')].map((o) => o.textContent)]"
+  },
+  { "eval": "[...document.querySelectorAll('.dlg button')].find((b) => b.textContent.trim() === 'Cancel').click()", "wait": 300, "log": "!!document.querySelector('.dlg')" },
+  {
+    "eval": "(async () => { __r.png = await __inv('export_doc', { target: __out + '\\\\pages', stem: 'page', options: { format: 'png', pages: [0, 1], dpi: 100, quality: 85 } }); __r.txt = await __inv('export_doc', { target: __out + '\\\\text.txt', stem: 'x', options: { format: 'txt', pages: [], dpi: 150, quality: 85 } }); })()",
+    "wait": 3000,
+    "log": "[__r.png, __r.txt]"
+  },
+  { "eval": "document.querySelector('.scroller').scrollBy(0, 1500)", "wait": 1200, "shot": "document-6-after" }
+]

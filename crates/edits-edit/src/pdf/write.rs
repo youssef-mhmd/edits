@@ -9,6 +9,11 @@ use super::object::{Dict, Obj, Ref, write};
 /// or new versions of existing ones). Uses a cross-reference stream if the
 /// file's newest section is one, as readers expect.
 pub fn update<S: Source>(base: &PdfFile<S>, objects: &[(Ref, Obj)]) -> Vec<u8> {
+    update_with_info(base, objects, None)
+}
+
+/// `update`, with the trailer's /Info set to `info` when given.
+pub fn update_with_info<S: Source>(base: &PdfFile<S>, objects: &[(Ref, Obj)], info: Option<Ref>) -> Vec<u8> {
     let base_len = base.len();
     let mut out = Vec::new();
     // The original may not end with a line break.
@@ -31,6 +36,9 @@ pub fn update<S: Source>(base: &PdfFile<S>, objects: &[(Ref, Obj)]) -> Vec<u8> {
         if let Some(v) = base.trailer.get(key) {
             trailer.set(key, v.clone());
         }
+    }
+    if let Some(i) = info {
+        trailer.set(b"Info", Obj::Ref(i));
     }
     trailer.set(b"Prev", Obj::Int(base.startxref as i64));
 

@@ -1,0 +1,172 @@
+[
+  {
+    "eval": "window.__name = (el) => (el.getAttribute('aria-label') || (el.getAttribute('aria-labelledby') && document.getElementById(el.getAttribute('aria-labelledby'))?.textContent) || (el.labels && [...el.labels].map((l) => l.textContent).join(' ')) || el.getAttribute('title') || (el.tagName === 'BUTTON' ? el.textContent : '') || el.getAttribute('placeholder') || '').trim(); window.__unnamed = () => [...document.querySelectorAll('button, input:not([type=hidden]), select, textarea, [role=button], [role=slider], [role=tab], a[href]')].filter((el) => !__name(el)).map((el) => el.outerHTML.slice(0, 160)); window.__focus = () => { const a = document.activeElement; return a ? `${a.tagName.toLowerCase()}${a.className ? '.' + String(a.className).split(' ')[0] : ''} \"${__name(a).slice(0, 30)}\"` : 'none'; };",
+    "wait": 1500,
+    "log": "__unnamed()"
+  },
+  {
+    "eval": "document.activeElement?.blur(); document.body.focus()",
+    "wait": 100
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "Tab",
+    "wait": 80,
+    "log": "__focus()",
+    "shot": "a11y-1-focus"
+  },
+  {
+    "eval": "[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Document').click()",
+    "wait": 200
+  },
+  {
+    "eval": "const b = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Properties…'); b.focus(); b.click()",
+    "wait": 500,
+    "log": "[__focus(), __unnamed(), document.querySelector('[role=dialog]')?.getAttribute('aria-labelledby')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Tab",
+    "wait": 60,
+    "log": "[__focus(), !!document.activeElement.closest('[role=dialog]')]"
+  },
+  {
+    "key": "Escape",
+    "wait": 200,
+    "log": "[!!document.querySelector('.dlg'), __focus()]"
+  },
+  {
+    "eval": "document.querySelector('.rtab[aria-selected=true]').focus()",
+    "wait": 80,
+    "log": "__focus()"
+  },
+  {
+    "key": "ArrowRight",
+    "wait": 150,
+    "log": "[__focus(), document.querySelector('.rtab[aria-selected=true]').textContent.trim()]"
+  },
+  {
+    "key": "Home",
+    "wait": 150,
+    "log": "[__focus(), document.querySelector('.rtab[aria-selected=true]').textContent.trim()]"
+  },
+  {
+    "key": "ArrowLeft",
+    "wait": 150,
+    "log": "[__focus(), document.querySelector('.rtab[aria-selected=true]').textContent.trim()]",
+    "shot": "a11y-2-ribbon"
+  }
+]

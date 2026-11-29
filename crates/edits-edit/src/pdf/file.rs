@@ -616,6 +616,16 @@ fn num_token<T: std::str::FromStr>(b: &[u8], p: &mut usize) -> Option<T> {
 /// Decodes a stream's data (Flate, with PNG predictors), as cross-reference
 /// and object streams need. Other filters are not needed here.
 pub fn decode(d: &Dict, raw: &[u8]) -> Result<Vec<u8>, PdfError> {
+    decode_with(d, raw, false)
+}
+
+/// `decode`, failing on a damaged or truncated Flate stream instead of
+/// giving what it has (for writing data again: nothing may be lost).
+pub fn decode_strict(d: &Dict, raw: &[u8]) -> Result<Vec<u8>, PdfError> {
+    decode_with(d, raw, true)
+}
+
+fn decode_with(d: &Dict, raw: &[u8], strict: bool) -> Result<Vec<u8>, PdfError> {
     let filters: Vec<Vec<u8>> = match d.get(b"Filter") {
         None => Vec::new(),
         Some(Obj::Name(n)) => vec![n.clone()],
@@ -635,7 +645,9 @@ pub fn decode(d: &Dict, raw: &[u8]) -> Result<Vec<u8>, PdfError> {
                 let mut out = Vec::new();
                 let mut z = flate2::read::ZlibDecoder::new(&data[..]).take(MAX_DECODED as u64 + 1);
                 // A truncated stream still gives what it has.
-                let _ = z.read_to_end(&mut out);
+                if z.read_to_end(&mut out).is_err() && strict {
+                    return damaged("damaged Flate stream");
+                }
                 if out.len() > MAX_DECODED {
                     return damaged("stream too large");
                 }

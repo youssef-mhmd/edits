@@ -287,6 +287,100 @@ export const annotRemove = (doc: number, id: number) => invoke<Changed>("annot_r
 export const editUndo = (doc: number) => invoke<Changed>("edit_undo", { doc });
 export const editRedo = (doc: number) => invoke<Changed>("edit_redo", { doc });
 export const saveDoc = (doc: number, path: string | null = null) => invoke<Saved>("save_doc", { doc, path });
+
+// ------------------------------------------------------------------ document (M10)
+export interface Permissions {
+  print: boolean;
+  print_high: boolean;
+  modify: boolean;
+  copy: boolean;
+  annotate: boolean;
+  fill: boolean;
+  assemble: boolean;
+}
+export interface SecurityInfo {
+  encrypted: boolean;
+  password: boolean;
+  method: string;
+  permissions: Permissions;
+}
+export type Protection =
+  { kind: "remove" } | { kind: "set"; user: string; owner: string; permissions: Permissions };
+export const securityInfo = (doc: number) => invoke<SecurityInfo>("security_info", { doc });
+export const protectDoc = (doc: number, protection: Protection, path: string | null = null) =>
+  invoke<Saved>("protect_doc", { doc, path, protection });
+/** What applying redaction marks took out. */
+export interface Redacted {
+  marks: number;
+  pages: number[];
+  glyphs: number;
+  paths: number;
+  images: number;
+  annots: number;
+  fields: number;
+}
+export const redactApply = (doc: number, path: string | null = null) =>
+  invoke<Saved & { redacted: Redacted }>("redact_apply", { doc, path });
+/** Title, author, subject and keywords: what a reader can change. */
+export interface Properties {
+  title: string;
+  author: string;
+  subject: string;
+  keywords: string;
+}
+export interface DocProperties extends Properties {
+  creator: string;
+  producer: string;
+  /** PDF dates (D:YYYYMMDDHHmmSS...). */
+  created: string;
+  modified: string;
+  pages: number;
+  size: number;
+  encrypted: boolean;
+}
+export interface Clean {
+  metadata: boolean;
+  attachments: boolean;
+  scripts: boolean;
+  comments: boolean;
+}
+export interface HiddenData {
+  metadata: boolean;
+  attachments: number;
+  scripts: number;
+  comments: number;
+}
+export type Cleaned = { metadata: number; attachments: number; scripts: number; comments: number };
+export const docProperties = (doc: number) => invoke<DocProperties>("doc_properties", { doc });
+export const propsSet = (doc: number, props: Properties) => invoke<Changed>("props_set", { doc, props });
+export const hiddenData = (doc: number) => invoke<HiddenData>("hidden_data", { doc });
+export const cleanDoc = (doc: number, clean: Clean, path: string | null = null) =>
+  invoke<Saved & { cleaned: Cleaned }>("clean_doc", { doc, path, clean });
+export interface ExportOptions {
+  format: "png" | "jpeg" | "txt";
+  /** Page indexes; empty for all. */
+  pages: number[];
+  dpi: number;
+  quality: number;
+}
+export interface ExportProgress {
+  doc: number;
+  done: number;
+  total: number;
+}
+/** Pictures go to `target` as a folder (files named after `stem`), text to `target` as a file. */
+export const exportDoc = (doc: number, target: string, stem: string, options: ExportOptions) =>
+  invoke<{ files: string[]; complete: boolean }>("export_doc", { doc, target, stem, options });
+export const exportCancel = (doc: number) => invoke<void>("export_cancel", { doc });
+export type CompressLevel = "lossless" | "balanced" | "small";
+export interface Compressed {
+  before: number;
+  after: number;
+  pictures: number;
+  streams: number;
+}
+export const compressDoc = (doc: number, level: CompressLevel, path: string | null = null) =>
+  invoke<Saved & { compressed: Compressed }>("compress_doc", { doc, path, level });
 export const userName = () => invoke<string>("user_name");
 export const recoveryOffer = (doc: number) => invoke<number | null>("recovery_offer", { doc });
 export const recoveryRestore = (doc: number) => invoke<Changed>("recovery_restore", { doc });
@@ -391,6 +485,7 @@ export type AnnotKind =
   | "note"
   | "freetext"
   | "stamp"
+  | "redact"
   | "other";
 
 /** An annotation, geometry in page fractions (top-left origin, /Rotate applied). */

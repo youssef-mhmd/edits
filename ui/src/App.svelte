@@ -1,4 +1,9 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
+  import CommandPalette, { type Extra } from "./CommandPalette.svelte";
+  import SelectionBar from "./SelectionBar.svelte";
+  import TipsCard from "./TipsCard.svelte";
+  import { fitRibbon } from "./ribbonfit";
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -36,6 +41,22 @@
     formFields,
     fieldSet,
     flattenDoc,
+    securityInfo,
+    protectDoc,
+    redactApply,
+    docProperties,
+    propsSet,
+    hiddenData,
+    cleanDoc,
+    compressDoc,
+    type Clean,
+    type CompressLevel,
+    type DocProperties,
+    type HiddenData,
+    type Properties,
+    type Saved,
+    type SecurityInfo,
+    type Protection,
     fontFamilies,
     itemPicture,
     objectSet,
@@ -103,8 +124,13 @@
   import Dialog from "./Dialog.svelte";
   import SearchBar from "./SearchBar.svelte";
   import PrintDialog from "./PrintDialog.svelte";
+  import ProtectDialog from "./ProtectDialog.svelte";
+  import PropertiesDialog from "./PropertiesDialog.svelte";
+  import CleanDialog from "./CleanDialog.svelte";
+  import CompressDialog from "./CompressDialog.svelte";
+  import ExportDialog from "./ExportDialog.svelte";
   import SettingsDialog from "./SettingsDialog.svelte";
-  import { lang, t, type Key, type LangSetting } from "./i18n.svelte";
+  import { formatSize, lang, t, type Key, type LangSetting } from "./i18n.svelte";
   import Icon from "./Icon.svelte";
   import { LOGO_SVG } from "./logo";
   import { applyLook, type Theme } from "./look";
@@ -142,6 +168,8 @@
   }
 
   const STAMP_WORDS = ["معتمد", "مسودة", "سري", "APPROVED", "DRAFT", "CONFIDENTIAL", "RECEIVED"];
+  /** Redaction marks are drawn in red, whatever colour is chosen. */
+  const REDACT_COLOR = [0.86, 0.1, 0.1];
   // Ribbon commands: tool, icon (icons.ts) and short label (or none).
   const TOOLS: [Tool, string, Key | null][] = [
     ["note", "note", "tool.note"],
@@ -171,8 +199,8 @@
     ["single", "single", "bar.single"],
     ["two-page", "twoPage", "bar.twoPage"],
   ];
-  type RibbonTab = "home" | "insert" | "comment" | "view" | "format";
-  const RIBBON_TABS: RibbonTab[] = ["home", "insert", "comment", "view", "format"];
+  type RibbonTab = "home" | "insert" | "comment" | "view" | "document" | "format";
+  const RIBBON_TABS: RibbonTab[] = ["home", "insert", "comment", "view", "document", "format"];
 
   const MARKUP_COLORS: { rgb: number[]; css: string }[] = [
     { rgb: [1, 0.92, 0.23], css: "#ffeb3b" },
@@ -239,6 +267,8 @@
   let noteEdit: {
     a?: AnnotView;
     create?: { kind: "note" | "freetext"; page: number; rect: number[] };
+    /** A comment on selected text: a highlight with the comment as its contents. */
+    marks?: { page: number; rects: number[][] }[];
     text: string;
   } | null = $state(null);
   let textSize = $state(12);
@@ -256,6 +286,15 @@
   let signMenu = $state(false);
   let signDialog = $state(false);
   let flattenAsk = $state(false);
+  // Document tab: applying redaction marks is being asked about.
+  let redactAsk = $state(false);
+  // Document tab: protection being chosen (the document's current one).
+  let protectInfo: SecurityInfo | null = $state(null);
+  let propsInfo: DocProperties | null = $state(null);
+  let cleanFound: HiddenData | null = $state(null);
+  /** The file's size while the Compress dialog is open. */
+  let compressSize: number | null = $state(null);
+  let exportOpen = $state(false);
   // Text recognition: installed, its dialog open, and the tab offered it.
   let ocrInstalled = $state(false);
   let ocrOpen = $state(false);
@@ -320,9 +359,75 @@
   let splitOpen = $state(false);
   let mergeFiles_: string[] | null = $state(null);
   /** A message with a file to show in its folder. */
-  let notice: { text: string; path: string | null } | null = $state(null);
+  // A toast: a confirmation that needs no decision. It goes by itself
+  // (unless `sticky`, for work still going on) and waits while pointed at.
+  let notice: { text: string; path: string | null; sticky?: boolean } | null = $state(null);
+  let noticeHeld = $state(false);
+  $effect(() => {
+    const n = notice;
+    if (!n || n.sticky || noticeHeld) return;
+    const timer = setTimeout(
+      () => {
+        if (notice === n) notice = null;
+      },
+      n.path ? 10_000 : 6_000,
+    );
+    return () => clearTimeout(timer);
+  });
   let theme: Theme = $state("system");
   let language: LangSetting = $state("system");
+  let ribbonSingle = $state(false);
+  let paletteOpen = $state(false);
+  let tipsOpen = $state(false);
+
+  function closeTips() {
+    tipsOpen = false;
+    updateSettings({ tipsSeen: true });
+  }
+  $effect(() => {
+    document.documentElement.classList.toggle("ribbon-single", ribbonSingle);
+  });
+
+  $effect(() => {
+    const on = () => toggleRibbon();
+    window.addEventListener("edits-ribbon-toggle", on);
+    return () => window.removeEventListener("edits-ribbon-toggle", on);
+  });
+
+  /** The settings, as commands in the palette. */
+  function settingCommands(): Extra[] {
+    const set = (patch: Partial<{ theme: Theme; language: LangSetting }>) => () =>
+      changeSettings({ theme, language, checkUpdates, ...patch });
+    const g = t("pal.settings");
+    return [
+      { id: "th-light", label: t("pal.themeLight"), group: g, icon: "sun", run: set({ theme: "light" }) },
+      { id: "th-dark", label: t("pal.themeDark"), group: g, icon: "moon", run: set({ theme: "dark" }) },
+      { id: "th-sys", label: t("pal.themeSystem"), group: g, icon: "monitor", run: set({ theme: "system" }) },
+      { id: "lg-en", label: "English", group: g, icon: "language", run: set({ language: "en" }) },
+      { id: "lg-ar", label: "العربية", group: g, icon: "language", run: set({ language: "ar" }) },
+      {
+        id: "lg-sys",
+        label: t("pal.langSystem"),
+        group: g,
+        icon: "language",
+        run: set({ language: "system" }),
+      },
+      { id: "rib", label: t("rib.single"), group: g, icon: "collapse", run: toggleRibbon },
+      { id: "tips", label: t("tips.show"), group: g, icon: "tip", run: () => (tipsOpen = true) },
+      {
+        id: "set",
+        label: t("pal.allSettings"),
+        group: g,
+        icon: "settings",
+        run: () => (settingsOpen = true),
+      },
+    ];
+  }
+
+  function toggleRibbon() {
+    ribbonSingle = !ribbonSingle;
+    updateSettings({ ribbonSingle });
+  }
   let checkUpdates = $state(true);
   let update: Update | null = $state.raw(null);
   let updatePct = $state(-1); // -1 until installing
@@ -427,7 +532,7 @@
       error = t("ocr.missing");
       return;
     }
-    notice = { text: t("ocr.snipReading"), path: null };
+    notice = { text: t("ocr.snipReading"), path: null, sticky: true };
     try {
       const text = (await ocrRegion(v.info.doc, page, rect, ocrOptions)).trim();
       if (!text) {
@@ -679,7 +784,7 @@
       }
       const tab = tabs.find((x) => x.id === id);
       if (tab?.ocr) return;
-      notice = { text: t("etext.recognising", { page: page + 1 }), path: null };
+      notice = { text: t("etext.recognising", { page: page + 1 }), path: null, sticky: true };
       void startOcr([page], ocrOptions, ocrSkipText);
     };
     v.onLink = (o) => {
@@ -711,7 +816,13 @@
     v.drawStyle = { width: drawWidth, fill: drawFill ? drawColor : null, color: drawColor };
     v.editor = {
       add: (n) =>
-        runEdit(id, (doc) => annotAdd(doc, { ...n, color: drawColor, author: author || defaultAuthor })),
+        runEdit(id, (doc) =>
+          annotAdd(doc, {
+            ...n,
+            color: n.kind === "redact" ? REDACT_COLOR : drawColor,
+            author: author || defaultAuthor,
+          }),
+        ),
       move: (aid, dx, dy) => runEdit(id, (doc) => annotMove(doc, aid, dx, dy)),
       resize: (aid, rect) => runEdit(id, (doc) => annotResize(doc, aid, rect)),
       place: (tl, page, rect) => void place(id, tl, page, rect),
@@ -1223,9 +1334,228 @@
     if (tab) void runEdit(tab.id, (doc) => flattenDoc(doc));
   }
 
+  async function openProtect() {
+    const v = active?.viewer;
+    if (!v) return;
+    try {
+      protectInfo = await securityInfo(v.info.doc);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  /** Saves the active document protected as `p`; an error message, or null. */
+  function applyProtection(p: Protection): Promise<string | null> {
+    const tab = active;
+    const v = tab?.viewer;
+    if (!tab || !v) return Promise.resolve(null);
+    const run = editQueue.then(async () => {
+      try {
+        const r = await protectDoc(v.info.doc, p);
+        patchTab(tab.id, {
+          path: r.path,
+          name: nameOf(r.path),
+          dirty: r.status.dirty,
+          canUndo: r.status.can_undo,
+          canRedo: r.status.can_redo,
+        });
+        notice = { text: t(p.kind === "remove" ? "prot.removed" : "prot.done"), path: null };
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    });
+    editQueue = run.then(() => {});
+    return run;
+  }
+
+  async function openProperties() {
+    const v = active?.viewer;
+    if (!v) return;
+    try {
+      propsInfo = await docProperties(v.info.doc);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  /** Changes the active document's properties (an undo step); an error message, or null. */
+  function applyProperties(p: Properties): Promise<string | null> {
+    const tab = active;
+    const v = tab?.viewer;
+    if (!tab || !v) return Promise.resolve(null);
+    const run = editQueue.then(async () => {
+      try {
+        changed(tab.id, await propsSet(v.info.doc, p));
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    });
+    editQueue = run.then(() => {});
+    return run;
+  }
+
+  async function openClean() {
+    const v = active?.viewer;
+    if (!v) return;
+    try {
+      cleanFound = await hiddenData(v.info.doc);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  async function openCompress() {
+    const v = active?.viewer;
+    if (!v) return;
+    try {
+      compressSize = (await docProperties(v.info.doc)).size;
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  /**
+   * Saves the active document written anew by `fn` (cleaned, compressed),
+   * then shows it again from the saved file and tells `message`; an error
+   * message, or null.
+   */
+  function rewriteSave<R extends Saved>(
+    fn: (doc: number) => Promise<R>,
+    message: (r: R) => string,
+  ): Promise<string | null> {
+    const tab = active;
+    const v = tab?.viewer;
+    if (!tab || !v) return Promise.resolve(null);
+    const run = editQueue.then(async () => {
+      try {
+        const r = await fn(v.info.doc);
+        patchTab(tab.id, {
+          path: r.path,
+          name: nameOf(r.path),
+          dirty: r.status.dirty,
+          canUndo: r.status.can_undo,
+          canRedo: r.status.can_redo,
+        });
+        const all = [...Array(v.pageCount).keys()];
+        v.invalidatePages(all);
+        v.reloadAnnots(all);
+        v.items.reload(all);
+        notice = { text: message(r), path: null };
+        if (comments !== null) void loadComments();
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    });
+    editQueue = run.then(() => {});
+    return run;
+  }
+
+  const applyClean = (c: Clean) =>
+    rewriteSave(
+      (doc) => cleanDoc(doc, c),
+      () => t("clean.done"),
+    );
+
+  const applyCompress = (level: CompressLevel) =>
+    rewriteSave(
+      (doc) => compressDoc(doc, level),
+      (r) =>
+        r.compressed.after < r.compressed.before
+          ? t("compress.done", {
+              before: formatSize(r.compressed.before),
+              after: formatSize(r.compressed.after),
+            })
+          : t("compress.same"),
+    );
+
+  /** Arrow keys, Home and End move between the ribbon's tabs (reversed right to left). */
+  function ribbonKey(e: KeyboardEvent) {
+    const list = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>("[role=tab]")];
+    const at = list.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    const rtl = document.documentElement.dir === "rtl";
+    const step = { ArrowRight: rtl ? -1 : 1, ArrowLeft: rtl ? 1 : -1 }[e.key];
+    let to = -1;
+    if (step) to = (at + step + list.length) % list.length;
+    else if (e.key === "Home") to = 0;
+    else if (e.key === "End") to = list.length - 1;
+    if (to < 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    list[to].focus();
+    list[to].click();
+  }
+
+  /** The active document's name without .pdf, and its folder. */
+  function exportNames(): { stem: string; dir: string } {
+    const path = active?.path ?? "";
+    const name = active?.name ?? "document";
+    return { stem: name.replace(/\.pdf$/i, ""), dir: path.slice(0, path.length - nameOf(path).length) };
+  }
+
+  /** Saves the active document with its redaction marks applied. */
+  function applyRedactions() {
+    redactAsk = false;
+    const tab = active;
+    const v = tab?.viewer;
+    if (!tab || !v) return;
+    editQueue = editQueue.then(async () => {
+      try {
+        const r = await redactApply(v.info.doc);
+        patchTab(tab.id, {
+          path: r.path,
+          name: nameOf(r.path),
+          dirty: r.status.dirty,
+          canUndo: r.status.can_undo,
+          canRedo: r.status.can_redo,
+        });
+        const all = [...Array(v.pageCount).keys()];
+        v.invalidatePages(all);
+        v.reloadAnnots(all);
+        v.items.reload(all);
+        if (tool === "redact") setTool("select");
+        const d = r.redacted;
+        notice = {
+          text: t("redact.done", {
+            glyphs: d.glyphs,
+            images: d.images,
+            paths: d.paths,
+            annots: d.annots,
+            fields: d.fields,
+          }),
+          path: null,
+        };
+        if (comments !== null) void loadComments();
+      } catch (e) {
+        error = String(e);
+      }
+    });
+  }
+
   function saveNote() {
     const n = noteEdit;
     noteEdit = null;
+    if (n?.marks && active && n.text.trim()) {
+      const tabId = active.id;
+      for (const { page, rects } of n.marks)
+        void runEdit(tabId, (doc) =>
+          annotAdd(doc, {
+            page,
+            kind: "highlight",
+            rects,
+            color: markupColor,
+            opacity: 1,
+            contents: n.text,
+            author: author || defaultAuthor,
+          }),
+        );
+      viewer?.clearSelection();
+      viewer?.scroller.focus();
+      return;
+    }
     const c = n?.create;
     if (n && c && active && n.text.trim()) {
       const tabId = active.id;
@@ -1385,9 +1715,26 @@
     findBar?.focus();
   }
 
-  async function copySelection(v: Viewer) {
+  async function copySelection(v: Viewer, tell = false) {
     const text = await v.selectedText();
-    if (text) await copyText(text, v);
+    if (!text) return;
+    await copyText(text, v);
+    if (tell) notice = { text: t("selbar.copied"), path: null };
+  }
+
+  /** The selection toolbar's Comment: asks for the words, then highlights. */
+  async function commentSelection(v: Viewer) {
+    const marks = await v.selectionRects();
+    if (marks.length) noteEdit = { marks, text: "" };
+  }
+
+  /** The selection toolbar's Edit text: opens the paragraph the selection starts in. */
+  async function editSelection(v: Viewer) {
+    const first = (await v.selectionRects())[0];
+    const r = first?.rects[0];
+    v.clearSelection();
+    setTool("etext");
+    if (first && r) void v.textEdits.down(first.page, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
   }
 
   async function copyText(text: string, v: Viewer) {
@@ -1490,6 +1837,20 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    // The command palette and the ribbon's size work everywhere outside dialogs.
+    if (!document.querySelector("[aria-modal=true]")) {
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        paletteOpen = !paletteOpen;
+        return;
+      }
+      if (e.ctrlKey && e.key === "F1") {
+        e.preventDefault();
+        toggleRibbon();
+        return;
+      }
+    }
+    if (paletteOpen) return;
     // Dialogs handle their own keys.
     if (printOpen || settingsOpen || pwPrompt || unsavedPrompt || noteEdit || restoreOffer) return;
     if (
@@ -1499,6 +1860,12 @@
       mergeFiles_ ||
       signDialog ||
       flattenAsk ||
+      redactAsk ||
+      protectInfo ||
+      propsInfo ||
+      cleanFound ||
+      compressSize !== null ||
+      exportOpen ||
       ocrOpen ||
       picturesOpen ||
       newOpen ||
@@ -1610,6 +1977,9 @@
         if (Array.isArray(settings().markupColor)) markupColor = settings().markupColor;
         ocrOptions = settings().ocr;
         ocrSkipText = settings().ocrSkipText;
+        ribbonSingle = settings().ribbonSingle;
+        // First run: the tips card, once the window has settled.
+        if (!settings().tipsSeen) setTimeout(() => (tipsOpen = true), 1500);
         applyLook(theme, language);
         // Look for an update once start-up is well over, then every few hours.
         watchUpdates();
@@ -1811,26 +2181,48 @@
     {#if viewer}
       <!-- The ribbon: its tabs, then the chosen tab's commands on a card. -->
       <div class="ribbon">
-        <div class="rtabs" role="tablist" aria-label={t("rib.tabs")}>
+        <div class="rtabs" role="tablist" aria-label={t("rib.tabs")} tabindex="-1" onkeydown={ribbonKey}>
           {#each RIBBON_TABS as id (id)}
             {#if id !== "format" || selItems.length || editPara || editObj || editLink}
               <button
                 class="rtab"
+                data-tab={id}
                 class:on={ribbon === id}
                 class:contextual={id === "format"}
                 role="tab"
                 aria-selected={ribbon === id}
+                tabindex={ribbon === id ? 0 : -1}
                 onclick={() => {
                   ribbonSwitched = true;
                   ribbon = id;
                 }}
+                ondblclick={toggleRibbon}
               >
                 {t(`rib.${id}` as "rib.home")}
               </button>
             {/if}
           {/each}
+          <span class="grow"></span>
+          <button class="rtool" onclick={() => (paletteOpen = true)} title={t("pal.openTitle")}>
+            <Icon name="command" size={16} /><span class="rtool-label">{t("pal.open")}</span>
+          </button>
+          <button
+            class="rtool"
+            aria-pressed={ribbonSingle}
+            onclick={toggleRibbon}
+            title={t("rib.singleTitle")}
+            aria-label={t("rib.single")}
+          >
+            <Icon name="collapse" size={16} />
+          </button>
         </div>
-        <div class="ctxbar" class:switched={ribbonSwitched} role="toolbar" aria-label={t("ctx.label")}>
+        <div
+          class="ctxbar"
+          use:fitRibbon
+          class:switched={ribbonSwitched}
+          role="toolbar"
+          aria-label={t("ctx.label")}
+        >
           {#if active?.organize}
             <button
               class="big active"
@@ -1846,7 +2238,7 @@
             </button>
           {:else}
             <!-- Home -->
-            <div class="panel" hidden={ribbon !== "home"}>
+            <div class="panel" data-tab="home" hidden={ribbon !== "home"}>
               <button class="big" onclick={() => setOrganize(true)} title={t("org.openTitle")}>
                 <Icon name="pages" />{t("org.open")}
               </button>
@@ -1978,7 +2370,7 @@
               </button>
             </div>
             <!-- Comment: annotations -->
-            <div class="panel" hidden={ribbon !== "comment"}>
+            <div class="panel" data-tab="comment" hidden={ribbon !== "comment"}>
               {#each TOOLS as [id, icon, label] (id)}
                 <button
                   class="big"
@@ -2017,7 +2409,7 @@
                           title={t("sig.forget")}
                           onclick={() => forgetSignature(png)}
                         >
-                          ×
+                          <Icon name="dismiss" size={16} />
                         </button>
                       </span>
                     {/each}
@@ -2039,7 +2431,7 @@
               </button>
             </div>
             <!-- Insert: page content -->
-            <div class="panel" hidden={ribbon !== "insert"}>
+            <div class="panel" data-tab="insert" hidden={ribbon !== "insert"}>
               {#each ITEM_TOOLS as [id, icon, label] (id)}
                 <button
                   class="big"
@@ -2065,8 +2457,41 @@
                 <Icon name="link" /><span class="lbl">{t("rib.elink")}</span>
               </button>
             </div>
+            <!-- Document: protect, clean, export -->
+            <div class="panel" data-tab="document" hidden={ribbon !== "document"}>
+              <button class="big" onclick={() => void openProtect()} title={t("prot.buttonTitle")}>
+                <Icon name="lock" />{t("prot.button")}
+              </button>
+              <span class="sep"></span>
+              <button
+                class="big"
+                class:active={tool === "redact"}
+                aria-pressed={tool === "redact"}
+                title={t("tool.redact")}
+                onclick={() => setTool(tool === "redact" ? "select" : "redact")}
+              >
+                <Icon name="redact" />{t("redact.mark")}
+              </button>
+              <button class="big" onclick={() => (redactAsk = true)} title={t("redact.applyTitle")}>
+                <Icon name="applyRedact" />{t("redact.apply")}
+              </button>
+              <span class="sep"></span>
+              <button class="big" onclick={() => void openProperties()} title={t("props.buttonTitle")}>
+                <Icon name="properties" />{t("props.button")}
+              </button>
+              <button class="big" onclick={() => void openClean()} title={t("clean.buttonTitle")}>
+                <Icon name="clean" />{t("clean.button")}
+              </button>
+              <button class="big" onclick={() => void openCompress()} title={t("compress.buttonTitle")}>
+                <Icon name="compress" />{t("compress.button")}
+              </button>
+              <span class="sep"></span>
+              <button class="big" onclick={() => (exportOpen = true)} title={t("export.buttonTitle")}>
+                <Icon name="exportImage" />{t("export.button")}
+              </button>
+            </div>
             <!-- View -->
-            <div class="panel" hidden={ribbon !== "view"}>
+            <div class="panel" data-tab="view" hidden={ribbon !== "view"}>
               <button
                 class="big"
                 class:active={fit === "width"}
@@ -2145,7 +2570,7 @@
             </div>
             <!-- Format: the chosen page items -->
             {#if selItems.length && viewer}
-              <div class="panel" hidden={ribbon !== "format"}>
+              <div class="panel" data-tab="format" hidden={ribbon !== "format"}>
                 <ItemBar
                   items={selItems}
                   layer={viewer.items}
@@ -2155,11 +2580,11 @@
                 />
               </div>
             {:else if editPara && viewer}
-              <div class="panel" hidden={ribbon !== "format"}>
+              <div class="panel" data-tab="format" hidden={ribbon !== "format"}>
                 <ParaBar para={editPara} edits={viewer.textEdits} {fonts} />
               </div>
             {:else if editObj && viewer}
-              <div class="panel" hidden={ribbon !== "format"}>
+              <div class="panel" data-tab="format" hidden={ribbon !== "format"}>
                 <span class="objbar" role="group" aria-label={t("eobj.bar")}>
                   <span class="ctx-kind">{t(`eobj.kind.${editObj.obj.kind}` as Key)}</span>
                   {#if editObj.obj.kind === "image"}
@@ -2175,7 +2600,7 @@
               </div>
             {:else if editLink && viewer}
               {@const target = editLink.obj.target}
-              <div class="panel" hidden={ribbon !== "format"}>
+              <div class="panel" data-tab="format" hidden={ribbon !== "format"}>
                 <span class="objbar" role="group" aria-label={t("elink.bar")}>
                   <span class="ctx-kind">{t("elink.bar")}</span>
                   <select bind:value={linkKind} aria-label={t("elink.bar")}>
@@ -2230,7 +2655,7 @@
                   </span>{/if}
               </span>
             {/if}
-            {#if (!selAnnot && tool !== "select" && tool !== "snip" && tool !== "etext" && tool !== "eobj" && tool !== "elink" && !itemTool) || (selAnnot && ["ink", "line", "square", "circle"].includes(selAnnot.kind))}
+            {#if (!selAnnot && tool !== "select" && tool !== "snip" && tool !== "redact" && tool !== "etext" && tool !== "eobj" && tool !== "elink" && !itemTool) || (selAnnot && ["ink", "line", "square", "circle"].includes(selAnnot.kind))}
               <label class="ctx-width">
                 {t("ctx.width")}
                 <select
@@ -2310,7 +2735,9 @@
       >
         {t("ocr.offerButton")}
       </button>
-      <button onclick={() => (ocrOffer = null)} aria-label={t("app.dismiss")}>×</button>
+      <button onclick={() => (ocrOffer = null)} aria-label={t("app.dismiss")}>
+        <Icon name="dismiss" size={16} />
+      </button>
     </div>
   {/if}
   <div class="body">
@@ -2381,6 +2808,39 @@
       {#if signDialog}
         <SignatureDialog ondone={addSignature} onclose={() => (signDialog = false)} />
       {/if}
+      {#if protectInfo}
+        <ProtectDialog info={protectInfo} onapply={applyProtection} onclose={() => (protectInfo = null)} />
+      {/if}
+      {#if propsInfo}
+        <PropertiesDialog info={propsInfo} onapply={applyProperties} onclose={() => (propsInfo = null)} />
+      {/if}
+      {#if cleanFound}
+        <CleanDialog found={cleanFound} onapply={applyClean} onclose={() => (cleanFound = null)} />
+      {/if}
+      {#if compressSize !== null}
+        <CompressDialog size={compressSize} onapply={applyCompress} onclose={() => (compressSize = null)} />
+      {/if}
+      {#if exportOpen && viewer}
+        {@const names = exportNames()}
+        <ExportDialog
+          {viewer}
+          stem={names.stem}
+          dir={names.dir}
+          {normalize}
+          ondone={(text, path) => (notice = { text, path })}
+          onclose={() => (exportOpen = false)}
+        />
+      {/if}
+      {#if redactAsk}
+        <Dialog
+          title={t("redact.title")}
+          ok={t("redact.ok")}
+          onok={applyRedactions}
+          oncancel={() => (redactAsk = false)}
+        >
+          <p class="note">{t("redact.body")}</p>
+        </Dialog>
+      {/if}
       {#if flattenAsk}
         <Dialog
           title={t("flat.title")}
@@ -2420,7 +2880,14 @@
         <MergeDialog initial={mergeFiles_} onmerge={combine} onclose={() => (mergeFiles_ = null)} />
       {/if}
       {#if notice}
-        <div class="toast notice" role="status">
+        <div
+          class="toast notice"
+          role="status"
+          onmouseenter={() => (noticeHeld = true)}
+          onmouseleave={() => (noticeHeld = false)}
+          onfocusin={() => (noticeHeld = true)}
+          onfocusout={() => (noticeHeld = false)}
+        >
           <span dir="auto">{notice.text}</span>
           {#if notice.path}
             {@const where = notice.path}
@@ -2428,7 +2895,9 @@
               {t("org.showFile")}
             </button>
           {/if}
-          <button onclick={() => (notice = null)} aria-label={t("app.dismiss")}>×</button>
+          <button onclick={() => (notice = null)} aria-label={t("app.dismiss")}>
+            <Icon name="dismiss" size={16} />
+          </button>
         </div>
       {/if}
       {#if viewer && active && findOpen && !active.organize}
@@ -2451,7 +2920,9 @@
       {#if error}
         <div class="toast" role="alert">
           <span>{error}</span>
-          <button onclick={() => (error = "")} aria-label={t("app.dismiss")}>×</button>
+          <button onclick={() => (error = "")} aria-label={t("app.dismiss")}>
+            <Icon name="dismiss" size={16} />
+          </button>
         </div>
       {/if}
       {#if pwPrompt}
@@ -2505,8 +2976,12 @@
               </button>
             </div>
             <p class="hint">{t("app.openHint")}</p>
-            {#if recent.length}
-              <h2>{t("app.recent")}</h2>
+            <h2>{t("app.recent")}</h2>
+            {#if !recent.length}
+              <div class="recent">
+                <EmptyState icon="folder" title={t("empty.recent")} text={t("empty.recentHint")} />
+              </div>
+            {:else}
               <ul class="recent">
                 {#each recent.slice(0, 12) as r (r.path)}
                   <li>
@@ -2527,7 +3002,7 @@
                         recent = recentFiles();
                       }}
                     >
-                      ×
+                      <Icon name="dismiss" size={16} />
                     </button>
                   </li>
                 {/each}
@@ -2535,6 +3010,28 @@
             {/if}
           </div>
         </div>
+      {/if}
+      {#if viewer && hasSel && tool === "select" && !active?.organize && !noteEdit}
+        {@const v = viewer}
+        <SelectionBar
+          viewer={v}
+          editable={!!v.editor}
+          onhighlight={() => markup("highlight")}
+          oncopy={() => void copySelection(v, true)}
+          oncomment={() => void commentSelection(v)}
+          onedit={() => void editSelection(v)}
+        />
+      {/if}
+      {#if tipsOpen}
+        <TipsCard onclose={closeTips} />
+      {/if}
+      {#if paletteOpen}
+        <CommandPalette
+          extras={settingCommands()}
+          onclose={() => {
+            paletteOpen = false;
+          }}
+        />
       {/if}
       {#if restoreOffer}
         <div class="overlay">
@@ -2563,9 +3060,11 @@
             }}
           >
             <label>
-              {noteEdit.create?.kind === "freetext" || noteEdit.a?.kind === "freetext"
-                ? t("ctx.textTitle")
-                : t("ctx.noteTitle")}
+              {noteEdit.marks
+                ? t("selbar.commentTitle")
+                : noteEdit.create?.kind === "freetext" || noteEdit.a?.kind === "freetext"
+                  ? t("ctx.textTitle")
+                  : t("ctx.noteTitle")}
               <!-- svelte-ignore a11y_autofocus -->
               <textarea
                 rows="5"
@@ -2768,7 +3267,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding-inline: 12px 6px;
+    padding-inline: 12px 8px;
   }
   /* The brand symbol on a small tile (docs/brand.md). */
   .logo {
@@ -2792,10 +3291,10 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    padding-inline-end: 6px;
+    padding-inline-end: 8px;
     margin-inline-end: 4px;
     border-inline-end: 1px solid var(--title-hover);
-    margin-block: 9px;
+    margin-block: 8px;
   }
   .qat button,
   .title-btn,
@@ -2804,7 +3303,7 @@
     place-content: center;
     height: 30px;
     min-width: 30px;
-    padding: 0 6px;
+    padding: 0 8px;
     border: 0;
     border-radius: 6px;
     background: transparent;
@@ -2827,7 +3326,7 @@
     align-items: flex-end;
     gap: 2px;
     min-width: 0;
-    padding: 6px 12px 0;
+    padding: 8px 12px 0;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -2865,17 +3364,17 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     height: 34px;
     max-width: 230px;
     min-width: 90px;
-    padding: 0 6px 0 10px;
+    padding: 0 8px 0 8px;
     border-radius: 9px 9px 0 0;
     color: var(--tab-text);
     cursor: default;
     transition:
-      background-color 0.15s,
-      color 0.15s;
+      background-color var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease);
   }
   .tab:hover {
     background: var(--tab-hover);
@@ -2910,7 +3409,7 @@
   .tab-icon,
   .file-icon {
     flex: none;
-    padding: 1px 3px;
+    padding: 1px 4px;
     border-radius: 3px;
     background: var(--pdf-badge);
     color: var(--on-accent);
@@ -2960,14 +3459,14 @@
   }
   .rtab {
     position: relative;
-    padding: 5px 12px 7px;
+    padding: 4px 12px 8px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--r-control);
     background: transparent;
     color: var(--muted);
     transition:
-      color 0.15s,
-      background-color 0.15s;
+      color var(--dur-fast) var(--ease),
+      background-color var(--dur-fast) var(--ease);
   }
   .rtab:hover {
     background: var(--control-hover);
@@ -2987,10 +3486,29 @@
     border-radius: 2px;
     background: currentColor;
     transform: translateX(-50%);
-    transition: width 0.2s ease;
+    transition: width var(--dur) var(--ease);
   }
   .rtab.on::after {
     width: calc(100% - 22px);
+  }
+  .rtool {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: center;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: var(--r-control);
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .rtool:hover {
+    background: var(--control-hover);
+    color: var(--text);
+  }
+  .rtool[aria-pressed="true"] :global(svg) {
+    transform: rotate(180deg);
   }
   .rtab.contextual,
   .rtab.contextual.on {
@@ -3000,11 +3518,11 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 6px;
+    gap: 4px 8px;
     min-height: 48px;
-    padding: 4px 10px;
+    padding: 4px 8px;
     background: var(--ribbon);
-    border-radius: 10px;
+    border-radius: var(--r-panel);
     /* The shadow stays inside the ribbon's padding: one reaching over the
        page view makes scrolling repaint it. */
     box-shadow:
@@ -3021,7 +3539,7 @@
   /* Only when the reader changes tab: an animation as a document opens
      delays its first pages. */
   .ctxbar.switched .panel {
-    animation: panel-in 0.18s ease;
+    animation: panel-in var(--dur) var(--ease);
   }
   .panel[hidden] {
     display: none;
@@ -3043,11 +3561,11 @@
   .ctxbar button:not(.primary):not(.swatch) {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     min-height: 36px;
     transition:
-      background-color 0.12s,
-      transform 0.08s;
+      background-color var(--dur-fast) var(--ease),
+      transform var(--dur-fast) var(--ease);
   }
   .ctxbar button:not(.primary):not(.swatch):hover:not(:disabled),
   header select:hover,
@@ -3064,7 +3582,7 @@
     border-color: transparent;
   }
   .ctxbar button.big {
-    padding: 4px 10px;
+    padding: 4px 8px;
   }
   .grow {
     flex: 1;
@@ -3078,14 +3596,14 @@
   .objbar {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
   }
   .objbar select,
   .objbar input {
     height: 30px;
-    padding: 0 6px;
+    padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--r-panel);
     background: var(--ribbon);
     color: var(--text);
     font: inherit;
@@ -3103,13 +3621,13 @@
   .ctx-width {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     color: var(--muted);
   }
   .ocr-run {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     margin-inline-start: 8px;
   }
   .ocr-run progress {
@@ -3121,8 +3639,8 @@
     background: var(--control);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 6px 8px;
+    border-radius: var(--r-control);
+    padding: 8px 8px;
     font: inherit;
     resize: vertical;
   }
@@ -3145,7 +3663,7 @@
     border-radius: 50%;
     border: 2px solid var(--ribbon);
     box-shadow: 0 0 0 1px var(--border);
-    transition: transform 0.12s;
+    transition: transform var(--dur-fast) var(--ease);
   }
   .swatch:hover {
     transform: scale(1.15);
@@ -3156,7 +3674,7 @@
   .mk {
     display: inline-block;
     min-width: 16px;
-    padding: 0 3px;
+    padding: 0 4px;
     line-height: 18px;
     font-size: 14px;
     font-weight: 600;
@@ -3182,21 +3700,21 @@
   .update {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     margin: 8px 8px 0;
-    padding: 6px 8px 6px 14px;
+    padding: 8px 8px 8px 16px;
     background: var(--note-bg);
     border: 1px solid var(--note-border);
-    border-radius: 10px;
+    border-radius: var(--r-panel);
     flex: none;
   }
   .update button:not(.primary) {
     border-color: transparent;
     background: transparent;
-    border-radius: 6px;
+    border-radius: var(--r-panel);
   }
   .update + .update {
-    margin-top: 6px;
+    margin-top: 8px;
   }
   .update + .body,
   .update ~ .body {
@@ -3216,7 +3734,7 @@
     align-items: center;
     gap: 4px;
     height: 30px;
-    padding: 0 10px;
+    padding: 0 8px;
     flex: none;
     background: var(--bar);
     border-top: 1px solid var(--edge);
@@ -3251,7 +3769,7 @@
   .wzoom {
     height: 24px;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: var(--r-control);
     background: transparent;
     color: inherit;
     font: inherit;
@@ -3259,7 +3777,7 @@
   .pageno {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     font-variant-numeric: tabular-nums;
   }
   .pageno input {
@@ -3269,7 +3787,7 @@
     text-align: center;
     border-color: transparent;
     background: var(--field-bg);
-    border-radius: 5px;
+    border-radius: var(--r-control);
     font-size: 12px;
   }
   .zoom-slider {
@@ -3293,14 +3811,14 @@
     border-radius: 50%;
     background: var(--ribbon);
     border: 2px solid var(--accent);
-    transition: transform 0.1s;
+    transition: transform var(--dur-fast) var(--ease);
   }
   .zoom-slider:hover::-webkit-slider-thumb {
     transform: scale(1.2);
   }
   .zoom {
     min-width: 6ch;
-    padding: 2px 6px !important;
+    padding: 2px 8px !important;
     text-align: center;
     font-size: 12px;
     color: inherit;
@@ -3312,8 +3830,8 @@
     background: var(--control);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 3px 8px;
+    border-radius: var(--r-control);
+    padding: 4px 8px;
     font: inherit;
   }
   button {
@@ -3335,12 +3853,13 @@
   select:focus-visible,
   input:focus-visible {
     outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
   .body {
     flex: 1;
     display: flex;
     min-height: 0;
+    background: var(--canvas);
   }
   main {
     position: relative;
@@ -3372,7 +3891,7 @@
     padding: 20px 24px;
     background: var(--bar);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--r-panel);
     color: var(--text);
   }
   .password p {
@@ -3399,12 +3918,32 @@
     gap: 12px;
     align-items: center;
     max-width: min(640px, 90%);
-    padding: 8px 8px 8px 14px;
+    padding: 8px 8px 8px 16px;
     background: var(--toast-bg);
     border: 1px solid var(--toast-border);
-    border-radius: 6px;
+    border-radius: var(--r-panel);
     color: var(--toast-text);
+    box-shadow: 0 8px 24px var(--popup-shadow);
     z-index: 11;
+    animation: toast-in var(--dur) var(--ease);
+  }
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 8px);
+    }
+  }
+  .toast button:not(.primary) {
+    display: inline-grid;
+    place-content: center;
+    min-width: 28px;
+    min-height: 28px;
+    border-color: transparent;
+    background: transparent;
+    color: inherit;
+  }
+  .toast button:not(.primary):hover {
+    background: color-mix(in srgb, currentColor 12%, transparent);
   }
   .menu {
     position: relative;
@@ -3418,10 +3957,10 @@
     flex-direction: column;
     gap: 4px;
     min-width: 220px;
-    padding: 6px;
+    padding: 8px;
     background: var(--control);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--r-panel);
     box-shadow: 0 4px 12px var(--popup-shadow);
   }
   .sig-item {
@@ -3453,10 +3992,10 @@
     background: radial-gradient(1200px 400px at 10% -10%, var(--accent-soft), transparent 70%), var(--bg);
   }
   .start-inner {
-    max-width: 860px;
+    max-width: 960px;
     margin: 44px auto;
     padding: 0 24px;
-    animation: panel-in 0.25s ease;
+    animation: panel-in var(--dur-slow) var(--ease);
   }
   h1 {
     margin: 0 0 24px;
@@ -3465,25 +4004,25 @@
   }
   .cards {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-    gap: 14px;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 16px;
   }
   .card {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 10px;
-    padding: 10px 10px 12px;
+    gap: 8px;
+    padding: 8px 8px 12px;
     border: 1px solid var(--edge);
-    border-radius: 12px;
+    border-radius: var(--r-panel);
     background: var(--ribbon);
     text-align: start;
     font-weight: 600;
     box-shadow: 0 1px 3px var(--ribbon-shadow);
     transition:
-      transform 0.15s,
-      box-shadow 0.15s,
-      border-color 0.15s;
+      transform var(--dur-fast) var(--ease),
+      box-shadow var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease);
   }
   .card:hover {
     background: var(--ribbon) !important;
@@ -3495,7 +4034,7 @@
     display: grid;
     place-content: center;
     height: 92px;
-    border-radius: 8px;
+    border-radius: var(--r-panel);
     background: var(--bar);
   }
   .primary-card .card-art {
@@ -3507,17 +4046,17 @@
     background: var(--accent);
     border-color: var(--accent);
     color: #fff;
-    padding: 6px 14px;
+    padding: 8px 16px;
   }
   .primary:hover {
     background: var(--primary-hover) !important;
   }
   .hint {
-    margin: 14px 0 0;
+    margin: 16px 0 0;
     color: var(--muted);
   }
   h2 {
-    margin: 32px 0 10px;
+    margin: 32px 0 8px;
     font-size: 15px;
     font-weight: 600;
     color: var(--text);
@@ -3527,14 +4066,14 @@
     margin: 0;
     padding: 4px;
     border: 1px solid var(--edge);
-    border-radius: 12px;
+    border-radius: var(--r-panel);
     background: var(--ribbon);
   }
   .recent li {
     display: flex;
     align-items: stretch;
-    border-radius: 8px;
-    transition: background-color 0.12s;
+    border-radius: var(--r-panel);
+    transition: background-color var(--dur-fast) var(--ease);
   }
   .recent li:hover {
     background: var(--control-hover);
@@ -3550,16 +4089,16 @@
     align-items: center;
     column-gap: 12px;
     row-gap: 2px;
-    padding: 8px 10px;
+    padding: 8px 8px;
     background: none;
     border: 0;
     text-align: start;
   }
   .recent-open .file-icon {
     grid-area: icon;
-    padding: 5px 4px;
+    padding: 4px 4px;
     font-size: 9px;
-    border-radius: 4px;
+    border-radius: var(--r-control);
   }
   .recent-open:hover {
     background: none !important;

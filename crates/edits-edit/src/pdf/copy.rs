@@ -119,11 +119,52 @@ fn live_tree<S: Source>(f: &PdfFile<S>) -> Result<(HashSet<u32>, HashSet<u32>), 
     Ok((nodes, pages))
 }
 
+/// How a file written anew is protected.
+pub enum Security {
+    /// As the file it is made from (same key and ID).
+    Keep,
+    /// Not at all.
+    Remove,
+    /// With a new encryption dictionary and its keys (`crypt::protect`);
+    /// `id` is the file ID used when the file has none.
+    New { dict: Dict, crypt: super::crypt::Crypt, id: Vec<u8> },
+}
+
 /// Writes the whole document in `f` to `out` as a new file holding only the
 /// objects still in use: pages no longer in the page tree, and old versions
 /// of changed objects, are left behind (their content is really gone).
 /// References to dropped pages become null. Returns the bytes written.
 pub fn rewrite<S: Source>(f: &PdfFile<S>, out: &mut dyn Write) -> Result<u64, PdfError> {
+    rewrite_as(f, out, &Security::Keep)
+}
+
+/// `rewrite`, protected as `security` says.
+pub fn rewrite_as<S: Source>(f: &PdfFile<S>, out: &mut dyn Write, security: &Security) -> Result<u64, PdfError> {
+    rewrite_with(f, out, &mut Options { security, filter: None, info: true, pack: false })
+}
+
+/// Changes an object before it is written: given its reference, the object
+/// and a way to read objects it refers to. What it no longer refers to is
+/// not written (unless something else does).
+pub type Filter<'a> = &'a mut dyn FnMut(Ref, &mut Obj, &dyn Fn(&Obj) -> Option<Obj>);
+
+/// How a file is written anew.
+pub struct Options<'a> {
+    pub security: &'a Security,
+    pub filter: Option<Filter<'a>>,
+    /// Keep the document information dictionary (/Info).
+    pub info: bool,
+    /// Put objects other than streams into compressed object streams, with
+    /// a cross-reference stream (smaller files; not for protected ones).
+    pub pack: bool,
+}
+
+/// Objects per object stream.
+const PACK: usize = 200;
+
+/// `rewrite` with `opts`.
+pub fn rewrite_with<S: Source>(f: &PdfFile<S>, out: &mut dyn Write, opts: &mut Options) -> Result<u64, PdfError> {
+    let security = opts.security;
     let (nodes, pages) = live_tree(f)?;
     let mut w = Counting { inner: out, n: 0 };
     w.write_all(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")?;
@@ -143,7 +184,16 @@ pub fn rewrite<S: Source>(f: &PdfFile<S>, out: &mut dyn Write) -> Result<u64, Pd
     let mut trailer = Dict::default();
     // A protected file stays protected the same way (same key and ID).
     let mut enc_obj = None;
+    let keep = matches!(security, Security::Keep);
+    let crypt = match security {
+        Security::Keep => f.crypt.as_ref(),
+        Security::Remove => None,
+        Security::New { crypt, .. } => Some(crypt),
+    };
     for key in [&b"Root"[..], b"Info", b"Encrypt"] {
+        if (key == b"Encrypt" && !keep) || (key == b"Info" && !opts.info) {
+            continue;
+        }
         match f.trailer.get(key) {
             Some(Obj::Ref(r)) => {
                 let n = number(*r, &mut work, &mut map);
@@ -158,39 +208,127 @@ pub fn rewrite<S: Source>(f: &PdfFile<S>, out: &mut dyn Write) -> Result<u64, Pd
     }
     if let Some(id) = f.trailer.get(b"ID") {
         trailer.set(b"ID", f.resolve(id)?);
+    } else if let Security::New { id, .. } = security {
+        trailer.set(b"ID", Obj::Array(vec![Obj::Str(id.clone()), Obj::Str(id.clone())]));
     }
+    // In a protected file the object streams are encrypted, not the objects
+    // in them; the encryption dictionary is never packed.
+    let pack = opts.pack;
+    // Packed objects: (stream, index in it) by number, and the streams' objects.
+    let mut packed: HashMap<u32, (usize, usize)> = HashMap::new();
+    let mut packs: Vec<Vec<(u32, Vec<u8>)>> = vec![Vec::new()];
     let mut buf = Vec::new();
     while let Some((r, n)) = work.pop_front() {
         // A file with objects that cannot be read is not written anew: what
         // they hold would be lost.
-        let got = f.get(r)?;
+        let mut got = f.get(r)?;
+        if let Some(filter) = opts.filter.as_mut() {
+            filter(r, &mut got, &|o: &Obj| f.resolve(o).ok());
+        }
         let dead = got.as_dict().is_some_and(|d| match d.name(b"Type") {
             Some(b"Page") => !pages.contains(&r.0),
             Some(b"Pages") => !nodes.contains(&r.0),
             _ => false,
         });
         let o = if dead { Obj::Null } else { renumber(&got, &mut |r| number(r, &mut work, &mut map)) };
-        let o = match &f.crypt {
+        debug_assert_eq!(n as usize, offsets.len());
+        if pack && !matches!(o, Obj::Stream(..)) && Some(n) != enc_obj {
+            if packs.last().is_some_and(|p| p.len() >= PACK) {
+                packs.push(Vec::new());
+            }
+            let last = packs.len() - 1;
+            let mut b = Vec::new();
+            write(&o, &mut b);
+            packed.insert(n, (last, packs[last].len()));
+            packs[last].push((n, b));
+            offsets.push(0);
+            continue;
+        }
+        let o = match crypt {
             Some(c) if Some(n) != enc_obj => c.encrypt_renumbered((n, 0), o),
             _ => o,
         };
-        debug_assert_eq!(n as usize, offsets.len());
         offsets.push(w.n);
         buf.clear();
-        buf.extend_from_slice(
-            format!(
-                "{n} 0 obj
-"
-            )
-            .as_bytes(),
-        );
+        buf.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
         write(&o, &mut buf);
-        buf.extend_from_slice(
-            b"
-endobj
-",
-        );
+        buf.extend_from_slice(b"\nendobj\n");
         w.write_all(&buf)?;
+    }
+    if let Security::New { dict, .. } = security {
+        // The encryption dictionary itself is never encrypted.
+        let n = offsets.len() as u32;
+        offsets.push(w.n);
+        buf.clear();
+        buf.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+        write(&Obj::Dict(dict.clone()), &mut buf);
+        buf.extend_from_slice(b"\nendobj\n");
+        w.write_all(&buf)?;
+        trailer.set(b"Encrypt", Obj::Ref((n, 0)));
+    }
+    if pack {
+        // The object streams take the next numbers, the xref stream the last.
+        let first = offsets.len() as u32;
+        for objs in packs.iter().filter(|p| !p.is_empty()) {
+            let n = offsets.len() as u32;
+            offsets.push(w.n);
+            let mut head = String::new();
+            let mut body = Vec::new();
+            for (num, b) in objs {
+                head.push_str(&format!("{num} {} ", body.len()));
+                body.extend_from_slice(b);
+                body.push(b'\n');
+            }
+            let mut data = head.into_bytes();
+            let first_at = data.len();
+            data.extend_from_slice(&body);
+            let mut d = Dict::default();
+            d.set(b"Type", Obj::name("ObjStm"));
+            d.set(b"N", Obj::Int(objs.len() as i64));
+            d.set(b"First", Obj::Int(first_at as i64));
+            d.set(b"Filter", Obj::name("FlateDecode"));
+            buf.clear();
+            buf.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+            let st = Obj::Stream(d, zlib(&data));
+            let st = match crypt {
+                Some(c) => c.encrypt_renumbered((n, 0), st),
+                None => st,
+            };
+            write(&st, &mut buf);
+            buf.extend_from_slice(b"\nendobj\n");
+            w.write_all(&buf)?;
+        }
+        let own = offsets.len() as u32;
+        let xref_at = w.n;
+        offsets.push(xref_at);
+        let width = if xref_at > u32::MAX as u64 { 8 } else { 4 };
+        let mut data = vec![0u8; 1 + width + 2];
+        data[1 + width..].copy_from_slice(&[0xff, 0xff]);
+        for (n, off) in offsets.iter().enumerate().skip(1) {
+            match packed.get(&(n as u32)) {
+                Some(&(p, i)) => {
+                    data.push(2);
+                    data.extend_from_slice(&(first as u64 + p as u64).to_be_bytes()[8 - width..]);
+                    data.extend_from_slice(&(i as u16).to_be_bytes());
+                }
+                None => {
+                    data.push(1);
+                    data.extend_from_slice(&off.to_be_bytes()[8 - width..]);
+                    data.extend_from_slice(&[0, 0]);
+                }
+            }
+        }
+        trailer.set(b"Type", Obj::name("XRef"));
+        trailer.set(b"Size", Obj::Int(own as i64 + 1));
+        trailer.set(b"W", Obj::Array(vec![Obj::Int(1), Obj::Int(width as i64), Obj::Int(2)]));
+        trailer.set(b"Filter", Obj::name("FlateDecode"));
+        buf.clear();
+        buf.extend_from_slice(format!("{own} 0 obj\n").as_bytes());
+        write(&Obj::Stream(trailer, zlib(&data)), &mut buf);
+        buf.extend_from_slice(format!("\nendobj\nstartxref\n{xref_at}\n%%EOF\n").as_bytes());
+        w.write_all(&buf)?;
+        w.flush()?;
+        return Ok(w.n);
     }
     let size = offsets.len();
     let xref_at = w.n;
@@ -207,6 +345,12 @@ endobj
     w.write_all(&buf)?;
     w.flush()?;
     Ok(w.n)
+}
+
+fn zlib(d: &[u8]) -> Vec<u8> {
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    let _ = z.write_all(d);
+    z.finish().unwrap_or_default()
 }
 
 /// `o` with every reference given the number `num` returns for it.
@@ -257,6 +401,57 @@ mod tests {
         assert_eq!(annots.len(), 1);
         let a = g.resolve(&annots[0]).unwrap();
         assert_eq!(a.as_dict().unwrap().name(b"Subtype"), Some(&b"Square"[..]));
+    }
+
+    #[test]
+    fn packed_objects_read_back() {
+        let f = PdfFile::open(crate::pdf::write::tiny_pdf()).unwrap();
+        let mut plain = Vec::new();
+        rewrite(&f, &mut plain).unwrap();
+        let mut out = Vec::new();
+        rewrite_with(&f, &mut out, &mut Options { security: &Security::Keep, filter: None, info: true, pack: true })
+            .unwrap();
+        assert!(!out.windows(6).any(|w| w == b"\nxref\n"), "no xref table");
+        let g = PdfFile::open(out).unwrap();
+        assert!(g.xref_stream);
+        assert_eq!(g.pages().unwrap().len(), 1);
+        let (_, _, annots) = g.page_annots(0).unwrap();
+        let a = g.resolve(&annots[0]).unwrap();
+        assert_eq!(a.as_dict().unwrap().name(b"Subtype"), Some(&b"Square"[..]));
+    }
+
+    #[test]
+    fn protection_is_added_and_removed() {
+        use crate::pdf::crypt::{Permissions, protect};
+        let mut n = 0u8;
+        let mut random = |b: &mut [u8]| {
+            for v in b {
+                n = n.wrapping_mul(31).wrapping_add(7);
+                *v = n;
+            }
+        };
+        let f = PdfFile::open(crate::pdf::write::tiny_pdf()).unwrap();
+        let (dict, crypt) = protect("u", "o", Permissions::default(), &mut random).unwrap();
+        let mut out = Vec::new();
+        rewrite_as(&f, &mut out, &Security::New { dict, crypt, id: vec![1; 16] }).unwrap();
+        assert!(matches!(PdfFile::open(out.clone()), Err(PdfError::Encrypted)));
+        for pw in [&b"u"[..], b"o"] {
+            let g = PdfFile::open_with_password(out.clone(), pw).unwrap();
+            let (_, _, annots) = g.page_annots(0).unwrap();
+            let a = g.resolve(&annots[0]).unwrap();
+            assert_eq!(a.as_dict().unwrap().name(b"Subtype"), Some(&b"Square"[..]));
+        }
+        // Written anew keeping it, then without it.
+        let g = PdfFile::open_with_password(out, b"u").unwrap();
+        let mut kept = Vec::new();
+        rewrite(&g, &mut kept).unwrap();
+        assert!(PdfFile::open_with_password(kept, b"o").is_ok());
+        let mut plain = Vec::new();
+        rewrite_as(&g, &mut plain, &Security::Remove).unwrap();
+        let h = PdfFile::open(plain.clone()).unwrap();
+        assert!(!h.is_encrypted());
+        assert_eq!(h.pages().unwrap().len(), 1);
+        assert!(!plain.windows(8).any(|w| w == b"/Encrypt"));
     }
 
     #[test]

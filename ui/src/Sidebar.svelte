@@ -1,4 +1,6 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
+  import Icon from "./Icon.svelte";
   // Side panel: page thumbnails and the bookmark tree for the active tab.
   import { onDestroy, tick } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -245,7 +247,7 @@
               aria-label={open ? t("side.collapse") : t("side.expand")}
               onclick={() => toggle(id)}
             >
-              {open ? "▾" : "▸"}
+              <Icon name={open ? "chevron" : "chevronRight"} size={14} />
             </button>
           {:else}
             <span class="twisty"></span>
@@ -293,15 +295,18 @@
 
 <aside class="sidebar" aria-label={t("side.label")}>
   <div class="tabs" role="tablist">
-    <button role="tab" aria-selected={panel === "pages"} onclick={() => showPanel("pages")}>
-      {t("side.pages")}
-    </button>
-    <button role="tab" aria-selected={panel === "comments"} onclick={() => showPanel("comments")}>
-      {t("side.comments")}
-    </button>
-    <button role="tab" aria-selected={panel === "bookmarks"} onclick={() => showPanel("bookmarks")}>
-      {t("side.bookmarks")}
-    </button>
+    {#each [["pages", "pages", t("side.pages")], ["comments", "comment", t("side.comments")], ["bookmarks", "bookmark", t("side.bookmarks")]] as const as [id, icon, name] (id)}
+      <button
+        role="tab"
+        aria-selected={panel === id}
+        aria-label={name}
+        title={name}
+        onclick={() => showPanel(id)}
+      >
+        <Icon name={icon} size={16} />
+        {#if panel === id}<span>{name}</span>{/if}
+      </button>
+    {/each}
   </div>
 
   {#if panel === "pages"}
@@ -338,7 +343,7 @@
       {#if comments === null}
         <p class="note">{t("side.loading")}</p>
       {:else if comments.length === 0}
-        <p class="note">{t("side.noComments")}</p>
+        <EmptyState icon="comment" title={t("empty.comments")} text={t("empty.commentsHint")} />
       {:else}
         <ul>
           {#each comments as c (c.id)}
@@ -364,15 +369,22 @@
   {:else}
     {#if editable}
       <div class="bmbar" role="toolbar" aria-label={t("bm.tools")}>
-        <button onclick={add} title={t("bm.add")} aria-label={t("bm.add")}>＋</button>
-        <button disabled={!chosen} onclick={() => chosen && (renaming = chosen)} title={t("bm.rename")}>
-          ✎
+        <button onclick={add} title={t("bm.add")} aria-label={t("bm.add")}>
+          <Icon name="bookmarkAdd" size={16} />
+        </button>
+        <button
+          disabled={!chosen}
+          onclick={() => chosen && (renaming = chosen)}
+          title={t("bm.rename")}
+          aria-label={t("bm.rename")}
+        >
+          <Icon name="rename" size={16} />
         </button>
         <button disabled={!chosen} onclick={retarget} title={t("bm.here")} aria-label={t("bm.here")}>
-          ⌖
+          <Icon name="target" size={16} />
         </button>
         <button disabled={!chosen} onclick={() => move("up")} title={t("bm.up")} aria-label={t("bm.up")}>
-          ↑
+          <Icon name="arrowUp" size={16} />
         </button>
         <button
           disabled={!chosen}
@@ -380,16 +392,16 @@
           title={t("bm.down")}
           aria-label={t("bm.down")}
         >
-          ↓
+          <Icon name="arrowDown" size={16} />
         </button>
         <button disabled={!chosen} onclick={() => move("in")} title={t("bm.in")} aria-label={t("bm.in")}>
-          ⇥
+          <Icon name="indentMore" size={16} />
         </button>
         <button disabled={!chosen} onclick={() => move("out")} title={t("bm.out")} aria-label={t("bm.out")}>
-          ⇤
+          <Icon name="indentLess" size={16} />
         </button>
         <button disabled={!chosen} onclick={remove} title={t("bm.delete")} aria-label={t("bm.delete")}>
-          🗑
+          <Icon name="delete" size={16} />
         </button>
       </div>
     {/if}
@@ -398,7 +410,11 @@
       {#if outline === null}
         <p class="note">{t("side.loading")}</p>
       {:else if outline.length === 0}
-        <p class="note">{t("side.noBookmarks")}</p>
+        <EmptyState
+          icon="bookmarkAdd"
+          title={t("empty.bookmarks")}
+          text={editable ? t("empty.bookmarksHint") : t("side.noBookmarks")}
+        />
       {:else}
         {@render tree(outline, "", 0)}
       {/if}
@@ -416,26 +432,42 @@
     border-inline-end: 1px solid var(--edge);
     min-height: 0;
   }
+  /* A segmented control: three equal parts in one rounded track. */
   .tabs {
     display: flex;
     gap: 2px;
-    padding: 6px 6px 0;
-    border-bottom: 1px solid var(--edge);
+    margin: 8px;
+    padding: 2px;
+    border-radius: var(--r-panel);
+    background: var(--control-hover);
   }
+  /* Icons; the open panel's tab also shows its name and takes the room. */
   .tabs button {
-    flex: 1;
-    padding: 5px 2px;
-    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    flex: 0 0 36px;
+    min-width: 0;
+    padding: 4px;
+    border: 0;
+    border-radius: var(--r-control);
     background: transparent;
     color: var(--muted);
-    border: 0;
-    border-bottom: 2px solid transparent;
     font: inherit;
-    cursor: pointer;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tabs button:hover {
+    color: var(--text);
   }
   .tabs button[aria-selected="true"] {
+    flex: 1 1 auto;
+    background: var(--bar);
     color: var(--text);
-    border-bottom-color: var(--accent);
+    box-shadow: 0 1px 2px var(--ribbon-shadow);
   }
   .thumbs,
   .comments,
@@ -452,7 +484,7 @@
     flex-direction: column;
     align-items: center;
     gap: 4px;
-    padding: 6px 0 0;
+    padding: 8px 0 0;
     background: none;
     border: 0;
     color: var(--muted);
@@ -462,7 +494,7 @@
   .thumb .img {
     display: block;
     background: #fff;
-    box-shadow: 0 1px 3px rgb(0 0 0 / 0.6);
+    box-shadow: var(--page-elev);
     outline: 2px solid transparent;
     outline-offset: 2px;
   }
@@ -488,7 +520,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 2px;
-    padding: 4px 6px;
+    padding: 4px 8px;
     border-bottom: 1px solid var(--border);
   }
   .bmbar button {
@@ -496,7 +528,7 @@
     height: 26px;
     padding: 0 4px;
     border: 1px solid transparent;
-    border-radius: 5px;
+    border-radius: var(--r-control);
     background: none;
     color: var(--text);
     font: inherit;
@@ -511,14 +543,14 @@
   }
   .title.chosen {
     outline: 1.5px solid var(--accent);
-    border-radius: 3px;
+    border-radius: var(--r-control);
   }
   .rename {
     flex: 1;
     min-width: 0;
     padding: 2px 4px;
     border: 1px solid var(--accent);
-    border-radius: 3px;
+    border-radius: var(--r-control);
     background: var(--ribbon);
     color: var(--text);
     font: inherit;
@@ -529,13 +561,13 @@
     padding: 0;
   }
   .bookmarks > ul {
-    padding: 6px 0;
+    padding: 8px 0;
   }
   .row {
     display: flex;
     align-items: flex-start;
     gap: 2px;
-    padding-inline-end: 6px;
+    padding-inline-end: 8px;
   }
   .row.current {
     background: var(--selected);
@@ -543,7 +575,7 @@
   .twisty {
     flex: none;
     width: 18px;
-    padding: 3px 0;
+    padding: 4px 0;
     background: none;
     border: 0;
     color: var(--muted);
@@ -553,7 +585,7 @@
   .title {
     flex: 1;
     min-width: 0;
-    padding: 3px 2px;
+    padding: 4px 2px;
     background: none;
     border: 0;
     color: var(--text);
@@ -582,7 +614,7 @@
     display: grid;
     gap: 2px;
     width: 100%;
-    padding: 6px 10px;
+    padding: 8px 8px;
     background: none;
     border: 0;
     color: var(--text);
@@ -599,7 +631,7 @@
   .c-head {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
   }
   .dot {
     width: 10px;
