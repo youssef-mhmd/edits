@@ -263,7 +263,7 @@ Notes:
 
 ## M9: Document writer (release 0.9)
 
-- [ ] Spike: Typst as layout engine or own layout (PRD 8.6); decision recorded
+- [x] Spike: Typst as layout engine or own layout (PRD 8.6); decision recorded *(Typst 0.14 as a library: a word changed in a 20-page Arabic and English report is laid out and its page drawn again in 13 ms, 40 ms at 100 pages; decision and numbers in PRD 8.6)*
 - [ ] Rich text editor: paragraphs, headings, bold, italic, underline, lists, alignment, direction
 - [ ] Tables and images
 - [ ] Page setup, page breaks, headers, footers, page numbers
@@ -272,6 +272,9 @@ Notes:
 - [ ] Editable source file format; reopen and continue
 
 Done when: a 20-page Arabic and English report with headings, tables and images can be written and exported.
+
+Notes:
+- Spike (2026-11-29): `crates/edits-writer` holds a Typst `World` (`Doc`: one source, the bundled Plex fonts and installed families read on first use, pictures in memory) with layout, PDF export and page render. `cargo run --release -p edits-writer --example spike [PAGES] [OUT.pdf]` builds a report and times cold layout, one-word edits and edit-to-preview. Not yet in the app.
 
 ## M10: Protect, clean, export, release (release 1.0)
 

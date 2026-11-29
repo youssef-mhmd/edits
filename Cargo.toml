@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/edits-core", "crates/edits-edit", "crates/edits-text", "crates/edits-ocr", "crates/edits-bench", "src-tauri"]
+members = ["crates/edits-core", "crates/edits-edit", "crates/edits-text", "crates/edits-ocr", "crates/edits-writer", "crates/edits-bench", "src-tauri"]
 
 [workspace.package]
 version = "0.8.0"
