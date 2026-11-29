@@ -23,7 +23,7 @@ use unicode_bidi::BidiInfo;
 /// The bundled font: IBM Plex Sans Arabic (SIL Open Font License), which
 /// covers Arabic and Latin.
 pub static FONT_DATA: &[u8] = include_bytes!("../fonts/IBMPlexSansArabic-Regular.ttf");
-static BOLD_DATA: &[u8] = include_bytes!("../fonts/IBMPlexSansArabic-Bold.ttf");
+pub static BOLD_DATA: &[u8] = include_bytes!("../fonts/IBMPlexSansArabic-Bold.ttf");
 /// The name the font is embedded under.
 pub const FONT_NAME: &str = "IBMPlexSansArabic";
 

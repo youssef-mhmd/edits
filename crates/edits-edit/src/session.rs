@@ -30,7 +30,7 @@ mod text;
 pub use bookmarks::{Bookmark, BookmarkOp};
 pub use decor::Decor;
 pub use fields::{FieldView, WidgetView};
-pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families};
+pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families, system_fonts};
 pub use links::{LinkChange, LinkEdit, PageLink, Target};
 pub use objects::{ObjChange, ObjEdit, PageObject};
 pub use ocr::{OcrLayer, OcrWord};

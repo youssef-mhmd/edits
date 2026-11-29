@@ -200,6 +200,23 @@ The writer needs a layout engine that breaks text into lines and pages, includin
 
 Recommendation: option 1, unless the spike shows the edit-to-preview delay is above 100 ms.
 
+**Decision (M9 spike, 2026-11-29): Typst as a library** (`typst` 0.14.0, the last release that builds with Rust 1.88; 0.15 needs 1.92). Measured in the spike on a generated Arabic and English report (headings, justified paragraphs, lists, tables, pictures, header, footer, page numbers); `edits-bench writer OUT [SECTIONS]` now repeats it through the document model:
+
+| | 20 pages | 102 pages |
+|---|---|---|
+| Cold layout | 41 ms | 145 ms |
+| One word changed, layout again (English or Arabic, middle or start) | 8.6 ms median, 11 ms p95 | 36 ms median, 43 ms p95 |
+| Change + layout + render the changed page (1.5 px/pt) | 13 ms median, 18 ms p95 | 40 ms median, 47 ms p95 |
+| Change + layout + whole PDF | 21 ms median, 24 ms p95 | 89 ms median, 98 ms p95 |
+| PDF export alone | 16 ms (326 KB) | 57 ms (1.3 MB) |
+
+- Arabic is shaped and justified; right-to-left lists and tables are mirrored; mixed Arabic and English lines are in the right order. The PDF has embedded TrueType subsets with ToUnicode maps, /ActualText for multi-glyph clusters, and bookmarks from headings. edits and PDFium open it.
+- The preview is drawn from Typst's laid-out pages (`typst-render`, the same frames the PDF is made from), only for the pages in view, and reaches the interface as pixels through the same WebView2 shared buffers as page tiles (SVG pages were 600–900 KB each). The whole PDF is made on export, since at 100 pages it alone is near 100 ms.
+- The editor's model is written out as Typst markup by edits (users never see Typst), with every piece of text escaped.
+- In the app (M9, 21-page report): a key press to the changed page drawn in the preview takes 39 ms median, 43 ms p95.
+- Size: the installer grew from 38 MB to 47.5 MB (45.3 MiB; the exe from 21.5 to 55.5 MB), within the 60 MB target. Licences: Typst and its dependencies pass `cargo deny`.
+- To watch: Typst's memo cache grows with every layout and must be trimmed (`comemo::evict`); the font book reads each installed font's header once, which needs a cache for start-up; edits' own text reader doubles lam-alef with tanween in Typst's files (the reader, not the file, to be checked in Acrobat).
+
 ## 9. Quality
 - Test corpus: a collection of real PDFs (Arabic and Latin, scanned and digital, forms, encrypted, damaged, very large). Every file must open without a crash, and every file saved by edits must open in Chrome, Edge and Acrobat Reader.
 - Unit tests in each crate; end-to-end tests that drive the app.

@@ -18,20 +18,27 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use windows_core::{HSTRING, Interface, PCWSTR};
 
 fn post(pw: tauri::webview::PlatformWebview, tile: &Tile, id: u64) -> windows_core::Result<()> {
-    let meta = HSTRING::from(format!(
+    let meta = format!(
         r#"{{"id":{id},"w":{},"h":{},"render_us":{},"queued_us":{}}}"#,
         tile.w, tile.h, tile.render_us, tile.queued_us
-    ));
+    );
+    post_rgba(pw, &tile.rgba, &meta)
+}
+
+/// Posts RGBA pixels to script as a shared buffer with `meta` (JSON) as
+/// its additional data.
+pub fn post_rgba(pw: tauri::webview::PlatformWebview, rgba: &[u8], meta: &str) -> windows_core::Result<()> {
+    let meta = HSTRING::from(meta);
     // SAFETY: plain COM calls on the UI thread with live interface pointers
     // from Tauri. The copy writes exactly `len` bytes into a buffer that
     // WebView2 just allocated with that size.
     unsafe {
         let env: ICoreWebView2Environment12 = pw.environment().cast()?;
-        let len = tile.rgba.len();
+        let len = rgba.len();
         let buffer = env.CreateSharedBuffer(len as u64)?;
         let mut ptr: *mut u8 = std::ptr::null_mut();
         buffer.Buffer(&mut ptr)?;
-        std::ptr::copy_nonoverlapping(tile.rgba.as_ptr(), ptr, len);
+        std::ptr::copy_nonoverlapping(rgba.as_ptr(), ptr, len);
         let core: ICoreWebView2_17 = pw.controller().CoreWebView2()?.cast()?;
         core.PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, PCWSTR(meta.as_ptr()))?;
         // Script holds its own reference; this releases ours.

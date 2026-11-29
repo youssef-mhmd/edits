@@ -75,8 +75,17 @@
     type OutlineItem,
     type SearchOptions,
     type Transport,
+    writerClose,
+    writerExport,
+    writerNew,
+    writerOpen,
+    writerPicture,
+    writerSave,
+    type WriterOpened,
   } from "./api";
-  import { Viewer, type FitMode, type Tool, type ViewMode } from "./viewer";
+  import type { Writer, WriterStatus } from "./writer/writer";
+  import WriterBar from "./writer/WriterBar.svelte";
+  import { Viewer, type FitMode, type Tool, type ViewMode, type ViewState } from "./viewer";
   import { benchNoFile, benchWithFile } from "./bench";
   import Sidebar from "./Sidebar.svelte";
   import PageGrid, { type InsertKind } from "./PageGrid.svelte";
@@ -128,6 +137,8 @@
     ocr: { run: number; done: number; total: number } | null;
     /** The offer to recognise text on a page without any was shown or answered. */
     ocrOffered: boolean;
+    /** A document being written (M9) instead of a PDF; `path` is empty until saved. */
+    writer: Writer | null;
   }
 
   const STAMP_WORDS = ["معتمد", "مسودة", "سري", "APPROVED", "DRAFT", "CONFIDENTIAL", "RECEIVED"];
@@ -178,6 +189,9 @@
   const hosts: Record<number, HTMLDivElement> = $state({});
   const active = $derived(tabs.find((t) => t.id === activeId) ?? null);
   const viewer = $derived(active?.viewer ?? null);
+  const writer = $derived(active?.writer ?? null);
+  /** The active writer's state, for its ribbon and status bar. */
+  let wstatus: WriterStatus | null = $state.raw(null);
 
   // Toolbar state, copied from the active viewer on every update.
   let page = $state(0); // 0-based
@@ -440,6 +454,11 @@
     await tick();
     const t = tabs.find((x) => x.id === id);
     t?.viewer?.setActive(true);
+    if (t?.writer) {
+      (window as unknown as { __writer: Writer }).__writer = t.writer;
+      t.writer.setActive(true);
+      t.writer.refreshStatus();
+    }
     if (t?.viewer) {
       (window as unknown as { __viewer: Viewer }).__viewer = t.viewer;
       hasSel = t.viewer.hasSelection;
@@ -457,6 +476,10 @@
     path = path === null ? null : normalize(path);
     const realPath = path ?? (initialPath && normalize(initialPath));
     if (!realPath) return null;
+    if (isWriterFile(realPath)) {
+      await openWriter(realPath);
+      return null;
+    }
     const existing = tabs.find((t) => samePath(t.path, realPath));
     if (existing && pw === null) {
       activate(existing.id);
@@ -484,6 +507,7 @@
           organize: false,
           ocr: null,
           ocrOffered: false,
+          writer: null,
         },
       ];
       activeId = id;
@@ -513,6 +537,114 @@
         error = `${nameOf(realPath)}: ${e}`;
       }
       return null;
+    }
+  }
+
+  const isWriterFile = (p: string) => /\.edoc$/i.test(p);
+  const writerFilter = () => [{ name: t("w.fileType"), extensions: ["edoc"] }];
+
+  /** Opens a document to write: a saved one (`.edoc`), or a new one with null. */
+  async function openWriter(path: string | null): Promise<Writer | null> {
+    error = "";
+    const existing = path ? tabs.find((x) => samePath(x.path, path)) : null;
+    if (existing) {
+      await activate(existing.id);
+      return existing.writer;
+    }
+    let opened: WriterOpened;
+    let mod: typeof import("./writer/writer");
+    try {
+      // The editor loads only when a document is written, not at start-up.
+      [opened, mod] = await Promise.all([path ? writerOpen(path) : writerNew(), import("./writer/writer")]);
+    } catch (e) {
+      error = path ? `${nameOf(path)}: ${e}` : String(e);
+      return null;
+    }
+    loadFonts();
+    const id = nextId++;
+    for (const x of tabs) x.viewer?.setActive(false);
+    tabs = [
+      ...tabs,
+      {
+        id,
+        path: path ?? "",
+        name: path ? nameOf(path) : t("w.untitled"),
+        viewer: null,
+        outline: null,
+        dirty: false,
+        canUndo: false,
+        canRedo: false,
+        organize: false,
+        ocr: null,
+        ocrOffered: false,
+        writer: null,
+      },
+    ];
+    activeId = id;
+    await tick();
+    const w = new mod.Writer(hosts[id], opened, {
+      pageBreak: t("w.pageBreakLabel"),
+      preview: t("w.preview"),
+      page: (n) => t("w.pageN", { n }),
+    });
+    w.onStatus = (s) => {
+      const tab = tabs.find((x) => x.id === id);
+      if (tab && (tab.dirty !== s.dirty || tab.canUndo !== s.canUndo || tab.canRedo !== s.canRedo))
+        patchTab(id, { dirty: s.dirty, canUndo: s.canUndo, canRedo: s.canRedo });
+      if (id === activeId) wstatus = s;
+    };
+    w.onError = (e) => (error = e);
+    w.pickPicture = async () => {
+      const r = await pickFile({
+        filters: [{ name: t("tool.image"), extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
+      });
+      return typeof r === "string" ? writerPicture(w.id, normalize(r)) : null;
+    };
+    patchTab(id, { writer: w });
+    if (path && !bench) remember(path, nameOf(path), 0, {} as ViewState);
+    await activate(id);
+    return w;
+  }
+
+  /** Saves the document being written in `tab` (`.edoc`), to a new file with `as`. */
+  async function saveWriter(tab: Tab, as: boolean): Promise<boolean> {
+    const w = tab.writer;
+    if (!w) return false;
+    let path = tab.path;
+    if (as || !path) {
+      const picked = await pickSavePath({
+        defaultPath: path || `${tab.name}.edoc`,
+        filters: writerFilter(),
+      });
+      if (!picked) return false;
+      path = normalize(picked);
+      if (!isWriterFile(path)) path += ".edoc";
+    }
+    try {
+      await writerSave(w.id, path, w.setup, w.content());
+      w.markSaved();
+      patchTab(tab.id, { path, name: nameOf(path) });
+      if (!bench) remember(path, nameOf(path), wstatus?.pages ?? 0, {} as ViewState);
+      return true;
+    } catch (e) {
+      error = t("save.failed", { error: String(e) });
+      return false;
+    }
+  }
+
+  /** Lays out the active document and saves it as a PDF. */
+  async function exportWriter() {
+    const tab = active;
+    const w = tab?.writer;
+    if (!tab || !w) return;
+    const base = tab.path ? tab.path.replace(/\.edoc$/i, "") : tab.name;
+    const picked = await pickSavePath({ defaultPath: `${base}.pdf`, filters: pdfFilter });
+    if (!picked) return;
+    try {
+      const out = await writerExport(w.id, normalize(picked), w.setup, w.content());
+      notice = { text: t("w.exported", { name: nameOf(out) }), path: out };
+    } catch (e) {
+      error = t("w.exportFailed", { error: String(e) });
     }
   }
 
@@ -632,7 +764,7 @@
     await activate(tab.id);
     const r = await askUnsaved(tab);
     if (r === "cancel") return false;
-    if (r === "save") return save(tab, false);
+    if (r === "save") return tab.writer ? saveWriter(tab, false) : save(tab, false);
     if (tab.viewer) await recoveryDiscard(tab.viewer.info.doc).catch(() => {});
     return true;
   }
@@ -647,6 +779,11 @@
       if (!bench) remember(t.path, t.name, t.viewer.pageCount, t.viewer.viewState());
       void closeDoc(t.viewer.info.doc);
       t.viewer.destroy();
+    }
+    if (t.writer) {
+      void writerClose(t.writer.id).catch(() => {});
+      t.writer.destroy();
+      if (activeId === id) wstatus = null;
     }
     tabs = tabs.filter((x) => x.id !== id);
     delete hosts[id];
@@ -727,6 +864,7 @@
   }
 
   function undo() {
+    if (writer) return writer.undo();
     edit(async (tab, v) => {
       changed(tab.id, await editUndo(v.info.doc));
       v.reloadFields();
@@ -735,6 +873,7 @@
   }
 
   function redo() {
+    if (writer) return writer.redo();
     edit(async (tab, v) => {
       changed(tab.id, await editRedo(v.info.doc));
       v.reloadFields();
@@ -1160,6 +1299,11 @@
 
   function saveActive(as: boolean) {
     const tab = active;
+    if (tab?.writer && !busy) {
+      busy = true;
+      void saveWriter(tab, as).finally(() => (busy = false));
+      return;
+    }
     if (tab && !busy) {
       busy = true;
       // After the edits already asked for.
@@ -1174,7 +1318,14 @@
   }
 
   async function openDialog() {
-    const picked = await pickFile({ multiple: true, filters: [{ name: "PDF", extensions: ["pdf"] }] });
+    const picked = await pickFile({
+      multiple: true,
+      filters: [
+        { name: `PDF, ${t("w.fileType")}`, extensions: ["pdf", "edoc"] },
+        { name: "PDF", extensions: ["pdf"] },
+        ...writerFilter(),
+      ],
+    });
     const paths = Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : [];
     for (const p of paths) await open(p);
   }
@@ -1330,7 +1481,7 @@
     if (e.key === "F4") return () => toggleSidebar();
     if (viewer && e.ctrlKey && k === "f") return () => void openFind();
     if (viewer && e.ctrlKey && k === "p") return () => (printOpen = true);
-    if (viewer && e.ctrlKey && k === "s") return () => saveActive(e.shiftKey);
+    if ((viewer || writer) && e.ctrlKey && k === "s") return () => saveActive(e.shiftKey);
     if (e.ctrlKey && e.key === ",") return () => (settingsOpen = true);
     if (viewer && e.key === "F3") {
       return () => (findOpen && findBar ? findBar.step(e.shiftKey ? -1 : 1) : void openFind());
@@ -1494,7 +1645,7 @@
           })();
           return;
         }
-        for (const p of paths.filter((p) => p.toLowerCase().endsWith(".pdf"))) void open(p);
+        for (const p of paths.filter((p) => /\.(pdf|edoc)$/i.test(p))) void open(p);
       }
     });
     // Files from a second launch (double-click while running).
@@ -1550,7 +1701,7 @@
         <span class="logo" aria-hidden="true">{@html LOGO_SVG}</span>
         {#if !tabs.length}<span class="app-name" data-tauri-drag-region>edits</span>{/if}
       </span>
-      {#if viewer}
+      {#if viewer || writer}
         <div class="qat" role="toolbar" aria-label={t("rib.quick")}>
           <button
             onclick={() => saveActive(false)}
@@ -1591,7 +1742,9 @@
             onkeydown={(e) => e.key === "Enter" && activate(tab.id)}
             onauxclick={(e) => e.button === 1 && closeTab(tab.id)}
           >
-            <span class="tab-icon" aria-hidden="true">PDF</span>
+            <span class="tab-icon" class:docfile={!!tab.writer} aria-hidden="true">
+              {tab.writer ? "DOC" : "PDF"}
+            </span>
             <span class="tab-name" dir="auto">{tab.name}</span>
             {#if tab.dirty}<span class="dirty" title={t("unsaved.marker")}>●</span>{/if}
             <button
@@ -2130,6 +2283,8 @@
           {/if}
         </div>
       </div>
+    {:else if writer && wstatus}
+      <WriterBar {writer} status={wstatus} {fonts} onexport={() => void exportWriter()} />
     {/if}
   </header>
   {#if update}
@@ -2332,6 +2487,10 @@
                 <span class="card-art"><Icon name="open" size={34} /></span>
                 {t("app.openPdf")}
               </button>
+              <button class="card" onclick={() => void openWriter(null)}>
+                <span class="card-art"><Icon name="writeDoc" size={34} /></span>
+                {t("w.new")}
+              </button>
               <button class="card" onclick={() => (newOpen = true)}>
                 <span class="card-art"><Icon name="newDoc" size={34} /></span>
                 {t("new.open")}
@@ -2352,7 +2511,9 @@
                 {#each recent.slice(0, 12) as r (r.path)}
                   <li>
                     <button class="recent-open" onclick={() => open(r.path)} title={r.path}>
-                      <span class="file-icon" aria-hidden="true">PDF</span>
+                      <span class="file-icon" class:docfile={isWriterFile(r.path)} aria-hidden="true">
+                        {isWriterFile(r.path) ? "DOC" : "PDF"}
+                      </span>
                       <span class="recent-name" dir="auto">{r.name}</span>
                       <span class="recent-meta">{describeRecent(r)}</span>
                       <span class="recent-path" dir="auto">{r.path}</span>
@@ -2555,6 +2716,32 @@
         {zoomPct}%
       </button>
     </footer>
+  {:else if writer && wstatus}
+    {@const ws = wstatus}
+    <!-- The writer's status bar: pages, words, the preview's zoom. -->
+    <footer>
+      <span>{t("w.pageOf", { page: Math.min(ws.page + 1, Math.max(1, ws.pages)), pages: ws.pages })}</span>
+      <span class="sep"></span>
+      <span>{t("w.words", { n: ws.words })}</span>
+      {#if ws.dirty}<span class="st-dirty">{t("unsaved.marker")}</span>{/if}
+      {#if ws.error}
+        <span class="sep"></span>
+        <span class="st-error" dir="auto" title={ws.error}>{t("w.layoutFailed", { error: ws.error })}</span>
+      {/if}
+      <span class="grow"></span>
+      <select
+        class="wzoom"
+        aria-label={t("w.zoom")}
+        title={t("w.zoom")}
+        value={String(writer.previewZoom)}
+        onchange={(e) => writer?.setPreviewZoom(Number(e.currentTarget.value))}
+      >
+        <option value="0">{t("w.fit")}</option>
+        {#each [0.5, 0.75, 1, 1.5, 2] as z (z)}
+          <option value={String(z)}>{Math.round(z * 100)}%</option>
+        {/each}
+      </select>
+    </footer>
   {/if}
 </div>
 
@@ -2730,6 +2917,10 @@
     font-size: 8px;
     font-weight: 700;
     letter-spacing: 0.02em;
+  }
+  .tab-icon.docfile,
+  .file-icon.docfile {
+    background: var(--brand);
   }
   .tab-name {
     flex: 1;
@@ -3051,6 +3242,19 @@
     border-radius: 10px;
     background: var(--accent-soft);
     color: var(--accent);
+  }
+  .st-error {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--error);
+  }
+  .wzoom {
+    height: 24px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
   }
   .pageno {
     display: flex;

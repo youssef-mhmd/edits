@@ -19,6 +19,7 @@ mod state;
 mod text;
 mod textedit;
 mod tiles;
+mod writer;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -151,7 +152,12 @@ fn set_viewport(state: tauri::State<'_, AppState>, doc: DocId, keep: Vec<[u32; 2
         .cancel_where(|s| s.doc == doc && !keep.contains(&[s.page, s.page_w]) && !keep_widths.contains(&s.page_w))
 }
 
-/// PDF paths from another launch's command line, made absolute.
+/// A document being written (`.edoc`), as opposed to a PDF.
+fn is_writer_file(p: &std::path::Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("edoc"))
+}
+
+/// File paths from another launch's command line, made absolute.
 fn files_from_argv(argv: &[String], cwd: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut skip_next = false;
@@ -188,7 +194,8 @@ pub fn run() {
     }
 
     let initial: InitialOpen = Arc::new(Mutex::new(None));
-    if let Some(file) = &args.file {
+    // Documents being written (.edoc) are opened by the writer, not PDFium.
+    if let Some(file) = args.file.as_ref().filter(|f| !is_writer_file(f)) {
         let (tx, rx) = std::sync::mpsc::channel();
         engine.open_with(file.clone(), None, move |r| {
             let _ = tx.send(r);
@@ -225,6 +232,7 @@ pub fn run() {
         .manage(Arc::new(text::Searches::default()))
         .manage(edit::EditState::default())
         .manage(ocr::OcrState::default())
+        .manage(writer::WriterState::default())
         .manage(AppState { engine, args, initial, main_unix_ms, setup_unix_ms: setup_ms.clone() })
         .invoke_handler(tauri::generate_handler![
             startup,
@@ -285,6 +293,15 @@ pub fn run() {
             objedit::object_set,
             linkedit::links_page,
             linkedit::link_set,
+            writer::writer_new,
+            writer::writer_open,
+            writer::writer_close,
+            writer::writer_layout,
+            writer::writer_page,
+            writer::writer_picture,
+            writer::writer_picture_data,
+            writer::writer_save,
+            writer::writer_export,
             linkedit::bookmark_edit,
             items::items_page,
             items::items_set,

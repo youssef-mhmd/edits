@@ -54,6 +54,12 @@
         "description": "PDF document",
         "role": "Viewer",
         "mimeType": "application/pdf"
+      },
+      {
+        "ext": ["edoc"],
+        "name": "edits.edoc",
+        "description": "edits document",
+        "role": "Editor"
       }
     ],
     "windows": {

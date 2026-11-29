@@ -26,6 +26,7 @@
 //! edits-bench ocr-parity [TESTS] [IMAGES]       edits-ocr against arabic-ocr's stored output (tests/ocr)
 //! edits-bench ocr IN OUT [--correct-words]     OCR a PNG or a folder of PNGs into arabic-ocr JSON files
 //! edits-bench ocr-pdf SRC OUT [FIRST [LAST]]    searchable copy of SRC, its text read back and searched
+//! edits-bench writer OUT_DIR [SECTIONS]         a report made with the document writer: .edoc, PDF, edit-to-preview timing
 //! ```
 
 mod app;
@@ -36,6 +37,7 @@ mod corpus;
 mod ocr;
 mod stats;
 mod targets;
+mod writer;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -175,6 +177,10 @@ fn main() -> ExitCode {
                 ocr::to_pdf(Path::new(i), Path::new(o), range)
             }
             _ => Err("ocr-pdf needs SRC OUT [FIRST [LAST]]".into()),
+        },
+        "writer" => match args.first() {
+            Some(o) => writer::run(Path::new(o), args.get(1).and_then(|v| v.parse().ok()).unwrap_or(20)),
+            None => Err("writer needs OUT_DIR [SECTIONS]".into()),
         },
         // Internal: run by `check` in a child process so a crash is contained.
         "render-file" => match args.first() {
