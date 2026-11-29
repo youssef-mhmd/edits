@@ -264,17 +264,20 @@ Notes:
 ## M9: Document writer (release 0.9)
 
 - [x] Spike: Typst as layout engine or own layout (PRD 8.6); decision recorded *(Typst 0.14 as a library: a word changed in a 20-page Arabic and English report is laid out and its page drawn again in 13 ms, 40 ms at 100 pages; decision and numbers in PRD 8.6)*
-- [ ] Rich text editor: paragraphs, headings, bold, italic, underline, lists, alignment, direction
-- [ ] Tables and images
-- [ ] Page setup, page breaks, headers, footers, page numbers
-- [ ] Live paginated preview
-- [ ] Export to PDF with embedded fonts and bookmarks from headings
-- [ ] Editable source file format; reopen and continue
+- [x] Rich text editor: paragraphs, headings, bold, italic, underline, lists, alignment, direction *(ProseMirror; also strikethrough, superscript, subscript, font, size and colour)*
+- [x] Tables and images *(header rows, merged cells, column widths; pictures from files, pasted or dropped, with width, alignment and caption)*
+- [x] Page setup, page breaks, headers, footers, page numbers *(size, orientation, margins, body and Arabic fonts, line spacing, numbered headings, no header on a title page)*
+- [x] Live paginated preview *(a key press to the changed page drawn: 39 ms median, 43 ms p95 on a 21-page report)*
+- [x] Export to PDF with embedded fonts and bookmarks from headings
+- [x] Editable source file format; reopen and continue *(`.edoc`: JSON with the pictures inside)*
 
 Done when: a 20-page Arabic and English report with headings, tables and images can be written and exported.
 
 Notes:
-- Spike (2026-11-29): `crates/edits-writer` holds a Typst `World` (`Doc`: one source, the bundled Plex fonts and installed families read on first use, pictures in memory) with layout, PDF export and page render. `cargo run --release -p edits-writer --example spike [PAGES] [OUT.pdf]` builds a report and times cold layout, one-word edits and edit-to-preview. Not yet in the app.
+- Spike (2026-11-29): `crates/edits-writer` holds a Typst `World` (`Doc`: one source, the bundled Plex fonts and installed families read on first use, pictures in memory) with layout, PDF export and page render.
+- Writer (2026-11-29): the document is the editor's own JSON (`edits_writer::model`, ProseMirror node and mark names), written out as Typst markup by `markup.rs` (text only ever as string literals; each top-level block gets an invisible `metadata` marker, so a layout says on which page and how far down every block starts). `.edoc` files hold the setup, the content and the pictures (base64); pictures no block uses are dropped on save, and nodes or marks from a newer edits are skipped. App: `src-tauri/src/writer.rs` (commands `writer_*`; pages reach the preview through WebView2 shared buffers), `ui/src/writer/` (`schema.ts`, `writer.ts` with the editor and preview, `WriterBar.svelte` with Home, Insert and Layout). The editor loads only when a document is written (`import()`), so start-up is unchanged. Start page card "Write a document"; Open, drag and drop, the command line and the recent list take `.edoc`, and the installer registers it. The preview follows the cursor (an orange mark where its block starts) and a click on a page puts the cursor there. Captions read as written (no "Figure 1:"). Not yet: crash recovery for documents being written, footnotes, a table of contents.
+- Checks: `edits-bench writer OUT [SECTIONS]` builds a 20-section Arabic and English report (title page, headings, justified paragraphs, lists, tables, a chart picture with captions, header, footer, page numbers), saves and rereads the `.edoc`, times 30 one-word changes (fails over 100 ms p95), exports, and checks the PDF with PDFium: 21 pages, 20 top-level bookmarks with 20 under them, English and Arabic text found. Today: cold layout 113 ms, one word changed 17 ms median, 18 ms p95, with the page drawn 21 ms median, 29 ms p95, export 14 ms (349 KB). UI: `tests/ui/writer.json` (writes, formats, adds a table, picture and page break, turns the page, undoes, saves, exports and reads the file back) and `tests/ui/writer-report.json` (opens the bench's `report.edoc` from the command line and times 20 key presses to the preview drawn).
+- Benchmarks: `edits-bench app` on latin-text-2000p against the installed 0.8.0, 5 runs each: cold start 455 vs 471 ms, first page 583 vs 598 ms, scroll p95 7.1 vs 7.1 ms, sharp p95 18.1 vs 17.9 ms, zoom p95 58.5 vs 60.1 ms, memory at end 539 vs 535 MB (over target before, as in earlier milestones). `edits-bench core` passes (latin-text-2000p, vector-heavy-5p). Installer 45.3 MiB with the OCR models (was 38 MB).
 
 ## M10: Protect, clean, export, release (release 1.0)
 

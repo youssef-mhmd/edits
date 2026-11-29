@@ -177,6 +177,55 @@ export const ICONS: Record<string, { hue?: Hue; parts: Part[] }> = {
     ],
   },
   comment: { hue: "yellow", parts: [p("M3 4h14v9.5H9l-4 3v-3H3z", true)] },
+  // The document writer.
+  writeDoc: {
+    hue: "blue",
+    parts: [p("M5 2.5h6.5L15.5 6.5v11H5z"), p("M11.5 2.5v4h4"), p("M7.5 9.5h5M7.5 12h5M7.5 14.5h3", true)],
+  },
+  exportPdf: {
+    hue: "red",
+    parts: [
+      p("M5 2.5h6.5L15.5 6.5v4"),
+      p("M11.5 2.5v4h4"),
+      p("M5 2.5v15h5"),
+      p("M12 13h6M15.5 10.5 18 13l-2.5 2.5", true),
+    ],
+  },
+  alignLeft: { parts: [p("M3 4.5h14M3 8.5h9M3 12.5h14M3 16.5h9")] },
+  alignCenter: { parts: [p("M3 4.5h14M5.5 8.5h9M3 12.5h14M5.5 16.5h9")] },
+  alignRight: { parts: [p("M3 4.5h14M8 8.5h9M3 12.5h14M8 16.5h9")] },
+  alignJustify: { parts: [p("M3 4.5h14M3 8.5h14M3 12.5h14M3 16.5h14")] },
+  listBullet: {
+    hue: "blue",
+    parts: [p("M8 5h9M8 10h9M8 15h9"), p("M3.5 4h2v2h-2zM3.5 9h2v2h-2zM3.5 14h2v2h-2z", true, true)],
+  },
+  listNumber: {
+    hue: "blue",
+    parts: [
+      p("M8 5h9M8 10h9M8 15h9"),
+      p("M3.5 3.5 5 3v4M3 8.5h2.5l-2.5 3h2.5M3 13.5h2.5l-1 1.5 1 1.5H3", true),
+    ],
+  },
+  indentMore: { hue: "blue", parts: [p("M3 4h14M9 8h8M9 12h8M3 16h14"), p("M3 7.5 6 10l-3 2.5", true)] },
+  indentLess: { hue: "blue", parts: [p("M3 4h14M9 8h8M9 12h8M3 16h14"), p("M6 7.5 3 10l3 2.5", true)] },
+  pageBreak: {
+    hue: "teal",
+    parts: [p("M5 2.5v5h10v-5M5 17.5v-5h10v5"), p("M2.5 10h2M7 10h2M11 10h2M15.5 10h2", true)],
+  },
+  pageSetup: {
+    hue: "teal",
+    parts: [p("M5 2.5h10v15H5z"), p("M7.5 5.5h5v9h-5z", true)],
+  },
+  header: {
+    hue: "teal",
+    parts: [p("M4 2.5h12v15H4z"), p("M6.5 5.5h7", true), p("M6.5 9h7M6.5 11.5h7M6.5 14h5")],
+  },
+  footer: {
+    hue: "teal",
+    parts: [p("M4 2.5h12v15H4z"), p("M6.5 14.5h7", true), p("M6.5 6h7M6.5 8.5h7M6.5 11h5")],
+  },
+  pageNumber: { hue: "teal", parts: [p("M4 2.5h12v15H4z"), p("M9 11.5l1.5-1v4.5M9 15h3", true)] },
+  orientation: { hue: "teal", parts: [p("M3 6h10v11H3z"), p("M8 3h9v7", true)] },
 };
 
 const built = new Map<string, string>();

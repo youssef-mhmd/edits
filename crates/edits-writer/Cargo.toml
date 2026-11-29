@@ -1,6 +1,6 @@
 [package]
 name = "edits-writer"
-description = "Document writer for edits: layout and PDF export"
+description = "Document writer for edits: layout (Typst) and PDF export"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,9 +8,16 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+# 0.14 is the last Typst that builds with Rust 1.88 (PRD 8.6).
 typst = "=0.14.0"
 typst-pdf = "=0.14.0"
 typst-render = "=0.14.0"
+comemo = "0.5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+base64 = "0.22"
+unicode-bidi = "0.3.18"
+serde.workspace = true
+serde_json.workspace = true
 edits-text.workspace = true
 
 [lints]

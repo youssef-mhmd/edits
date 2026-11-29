@@ -11,6 +11,8 @@ publish = false
 edits-core.workspace = true
 edits-edit.workspace = true
 edits-ocr.workspace = true
+edits-text.workspace = true
+edits-writer.workspace = true
 png = "0.18"
 lopdf = { workspace = true, default-features = false }
 serde.workspace = true

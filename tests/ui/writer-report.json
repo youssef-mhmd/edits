@@ -1,0 +1,17 @@
+[
+  {
+    "wait": 2500,
+    "log": "[!!window.__writer, document.querySelector('.tab.active .tab-name')?.textContent, document.querySelectorAll('.wpage').length, document.querySelector('footer')?.textContent.replace(/\\s+/g, ' ').trim()]",
+    "shot": "writer-report-1"
+  },
+  {
+    "eval": "(async () => { const w = __writer; const v = w.view; const times = []; const at = v.state.doc.child(0).nodeSize + 3; for (let k = 0; k < 20; k++) { const t0 = performance.now(); v.dispatch(v.state.tr.insertText('x', at)); await new Promise((r) => { const tick = () => (w.idle ? r() : setTimeout(tick, 1)); setTimeout(tick, 1); }); times.push(performance.now() - t0); } times.sort((a, b) => a - b); window.__typing = { median: +times[10].toFixed(1), p95: +times[18].toFixed(1), max: +times[19].toFixed(1) }; })()",
+    "wait": 500,
+    "log": "__typing"
+  },
+  {
+    "eval": "__writer.previewPane.scrollTop = 1e9",
+    "wait": 1500,
+    "shot": "writer-report-2-end"
+  }
+]

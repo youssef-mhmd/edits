@@ -18,6 +18,9 @@ tauri-build = { version = "2", features = [] }
 edits-core.workspace = true
 edits-edit.workspace = true
 edits-ocr.workspace = true
+edits-text.workspace = true
+edits-writer.workspace = true
+base64 = "0.22"
 tauri = { version = "2", features = [] }
 serde.workspace = true
 serde_json.workspace = true

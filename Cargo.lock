@@ -1260,9 +1260,12 @@ dependencies = [
 name = "edits"
 version = "0.8.0"
 dependencies = [
+ "base64 0.22.1",
  "edits-core",
  "edits-edit",
  "edits-ocr",
+ "edits-text",
+ "edits-writer",
  "log",
  "serde",
  "serde_json",
@@ -1285,6 +1288,8 @@ dependencies = [
  "edits-core",
  "edits-edit",
  "edits-ocr",
+ "edits-text",
+ "edits-writer",
  "lopdf",
  "png 0.18.1",
  "serde",
@@ -1353,10 +1358,16 @@ dependencies = [
 name = "edits-writer"
 version = "0.8.0"
 dependencies = [
+ "base64 0.22.1",
+ "comemo",
  "edits-text",
+ "image",
+ "serde",
+ "serde_json",
  "typst",
  "typst-pdf",
  "typst-render",
+ "unicode-bidi",
 ]
 
 [[package]]

@@ -629,3 +629,92 @@ export const fontFamilies = () => invoke<[string, boolean][]>("font_families");
 export const newDocument = (target: string, size: number[], pages: number, margins: number[]) =>
   invoke<string>("new_document", { target, size, pages, margins });
 export const docMargins = (doc: number) => invoke<number[] | null>("doc_margins", { doc });
+
+// The document writer (M9). The editor keeps the document; Rust keeps its
+// pictures and last layout.
+
+export type WriterAlign = "start" | "left" | "center" | "right" | "justify";
+
+export interface Band {
+  left: string;
+  center: string;
+  right: string;
+}
+
+/** Page setup and default text; lengths in millimetres, sizes in points. */
+export interface WriterSetup {
+  page: [number, number];
+  margins: [number, number, number, number];
+  font: string;
+  arabic_font: string;
+  size: number;
+  line_spacing: number;
+  header: Band;
+  footer: Band;
+  title_page: boolean;
+  number_headings: boolean;
+  title: string;
+}
+
+export interface WriterPicture {
+  key: string;
+  name: string;
+  url: string;
+  w: number;
+  h: number;
+}
+
+export interface WriterOpened {
+  id: number;
+  setup: WriterSetup;
+  content: unknown;
+  pictures: WriterPicture[];
+}
+
+export interface WriterLayout {
+  pages: { w: number; h: number; hash: string }[];
+  /** Per top-level block: [page, y in points], or null. */
+  blocks: ([number, number] | null)[];
+  warnings: string[];
+  ms: number;
+}
+
+export const writerNew = () => invoke<WriterOpened>("writer_new");
+export const writerOpen = (path: string) => invoke<WriterOpened>("writer_open", { path });
+export const writerClose = (id: number) => invoke<void>("writer_close", { id });
+export const writerLayout = (id: number, setup: WriterSetup, content: unknown) =>
+  invoke<WriterLayout>("writer_layout", { id, setup, content });
+export const writerPicture = (id: number, path: string) =>
+  invoke<WriterPicture>("writer_picture", { id, path });
+export const writerPictureData = (id: number, url: string) =>
+  invoke<WriterPicture>("writer_picture_data", { id, url });
+export const writerSave = (id: number, path: string, setup: WriterSetup, content: unknown) =>
+  invoke<string>("writer_save", { id, path, setup, content });
+export const writerExport = (id: number, path: string, setup: WriterSetup, content: unknown) =>
+  invoke<string>("writer_export", { id, path, setup, content });
+
+/** Draws page `page` of the last layout at `scale` pixels a point. */
+export async function writerPage(id: number, page: number, scale: number): Promise<TileData> {
+  const t0 = performance.now();
+  if (webview2) {
+    const msg = nextShmId++;
+    const done = new Promise<TileData>((resolve) => pendingShm.set(msg, { t0, resolve }));
+    try {
+      await invoke("writer_page", { id, page, scale, msg });
+    } catch (e) {
+      pendingShm.delete(msg);
+      throw e;
+    }
+    return done;
+  }
+  const buf = await invoke<ArrayBuffer>("writer_page", { id, page, scale, msg: null });
+  const head = new Uint32Array(buf, 0, 4);
+  return {
+    w: head[0],
+    h: head[1],
+    renderUs: head[2],
+    queuedUs: 0,
+    rgba: new Uint8ClampedArray(buf, 16),
+    totalMs: performance.now() - t0,
+  };
+}

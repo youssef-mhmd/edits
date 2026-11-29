@@ -1,0 +1,135 @@
+[
+  {
+    "eval": "[...document.querySelectorAll('.card')].find(b => b.textContent.includes('Write a document')).click()",
+    "wait": 2500,
+    "log": "[!!window.__writer, document.querySelector('.tab.active .tab-icon')?.textContent, document.querySelectorAll('.wpage').length]"
+  },
+  {
+    "eval": "window.__w = () => __writer; window.__ins = (s) => { const v = __writer.view; v.dispatch(v.state.tr.insertText(s)); }; window.__btn = (title) => [...document.querySelectorAll('.ctxbar button')].find(b => b.title === title || b.textContent.trim() === title).click(); window.__tab = (name) => [...document.querySelectorAll('.rtab')].find(b => b.textContent.trim() === name).click(); window.__pages = () => [...document.querySelectorAll('.wpage canvas')].map(c => c.width > 0); window.__foot = () => document.querySelector('footer')?.textContent.replace(/\\s+/g, ' ').trim(); __ins('Annual report 2026');",
+    "wait": 100
+  },
+  {
+    "select": [
+      ".ctxbar select.style",
+      "h1"
+    ],
+    "wait": 100
+  },
+  {
+    "key": "Enter",
+    "vk": 13,
+    "wait": 50
+  },
+  {
+    "eval": "__ins('Revenue rose by 12% this year. ');",
+    "wait": 50
+  },
+  {
+    "eval": "__btn('Bold (Ctrl B)'); __ins('Costs fell.'); __btn('Bold (Ctrl B)');",
+    "wait": 50
+  },
+  {
+    "key": "Enter",
+    "vk": 13,
+    "wait": 50
+  },
+  {
+    "eval": "__ins('التقرير السنوي يبين نمو الإيرادات بنسبة ١٢٪ هذا العام.');",
+    "wait": 50
+  },
+  {
+    "eval": "__btn('Justify (Ctrl J)');",
+    "wait": 50
+  },
+  {
+    "key": "Enter",
+    "vk": 13,
+    "wait": 50
+  },
+  {
+    "eval": "__btn('Bulleted list'); __ins('First point'); ",
+    "wait": 50
+  },
+  {
+    "key": "Enter",
+    "vk": 13,
+    "wait": 50
+  },
+  {
+    "eval": "__ins('Second point');",
+    "wait": 50
+  },
+  {
+    "key": "Enter",
+    "vk": 13,
+    "wait": 50
+  },
+  {
+    "key": "Enter",
+    "vk": 13,
+    "wait": 1500,
+    "log": "[__w().content().content.map(b => b.type + (b.attrs?.level ? b.attrs.level : '')), __foot()]",
+    "shot": "writer-1-text"
+  },
+  {
+    "eval": "__tab('Insert'); __btn('Insert a table with this many rows and columns'); __ins('Quarter'); __w().view.dispatch(__w().view.state.tr); ",
+    "wait": 50
+  },
+  {
+    "key": "Tab",
+    "vk": 9,
+    "wait": 50
+  },
+  {
+    "eval": "__ins('الإيرادات');",
+    "wait": 1500,
+    "log": "[__w().content().content.map(b => b.type), [...document.querySelectorAll('.ctxbar .ctx-kind')].map(e => e.textContent)]"
+  },
+  {
+    "eval": "(async () => { const c = document.createElement('canvas'); c.width = 300; c.height = 160; const g = c.getContext('2d'); g.fillStyle = '#2b4ee6'; g.fillRect(0, 0, 300, 160); g.fillStyle = '#ff6a3d'; g.fillRect(40, 60, 60, 100); __btn('Start a new page (Ctrl Enter)'); __ins('Second page'); __w().view.dispatch(__w().view.state.tr.split(__w().view.state.selection.from)); await window.__TAURI_INTERNALS__.invoke('writer_picture_data', { id: __w().id, url: c.toDataURL('image/png') }).then(p => __w().insertPicture(p)); })()",
+    "wait": 1500,
+    "log": "[__w().content().content.map(b => b.type), !!document.querySelector('.wpicture img')?.naturalWidth, [...document.querySelectorAll('.ctxbar .ctx-kind')].map(e => e.textContent)]"
+  },
+  {
+    "eval": "__w().setPicture({ caption: 'Figure 1: revenue', width: 60 });",
+    "wait": 2000,
+    "log": "[__foot(), __pages()]",
+    "shot": "writer-2-table-picture"
+  },
+  {
+    "eval": "__tab('Layout'); __btn('Show page numbers in the footer'); __btn('Landscape');",
+    "wait": 2000,
+    "log": "[__w().setup.page, __w().setup.footer, __pages()]",
+    "shot": "writer-3-landscape"
+  },
+  {
+    "eval": "__btn('Landscape'); __tab('Home');",
+    "wait": 300
+  },
+  {
+    "key": "z",
+    "code": "KeyZ",
+    "ctrl": true,
+    "vk": 90,
+    "wait": 1200,
+    "log": "[__w().content().content.length, __foot()]"
+  },
+  {
+    "key": "y",
+    "code": "KeyY",
+    "ctrl": true,
+    "vk": 89,
+    "wait": 1200,
+    "log": "[__w().content().content.length, !!document.querySelector('.tab.active .dirty')]"
+  },
+  {
+    "eval": "(async () => { const w = __w(); window.__saved = await window.__TAURI_INTERNALS__.invoke('writer_save', { id: w.id, path: __out + '/writer.edoc', setup: w.setup, content: w.content() }); w.markSaved(); window.__pdf = await window.__TAURI_INTERNALS__.invoke('writer_export', { id: w.id, path: __out + '/writer.pdf', setup: w.setup, content: w.content() }); })()",
+    "wait": 500,
+    "log": "[__saved, __pdf, !!document.querySelector('.tab.active .dirty')]"
+  },
+  {
+    "eval": "(async () => { const w = __w(); const o = await window.__TAURI_INTERNALS__.invoke('writer_open', { path: __out + '/writer.edoc' }); const canon = (x) => Array.isArray(x) ? x.map(canon) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().filter(k => !(Array.isArray(x[k]) && !x[k].length)).map(k => [k, canon(x[k])])) : x; window.__same = JSON.stringify(canon(o.content)) === JSON.stringify(canon(w.content())) && JSON.stringify(o.setup) === JSON.stringify(w.setup) && o.pictures.length === 1; await window.__TAURI_INTERNALS__.invoke('writer_close', { id: o.id }); })()",
+    "wait": 100,
+    "log": "__same"
+  }
+]

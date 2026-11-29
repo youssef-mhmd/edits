@@ -13,6 +13,7 @@ edits-core = { path = "crates/edits-core" }
 edits-edit = { path = "crates/edits-edit" }
 edits-text = { path = "crates/edits-text" }
 edits-ocr = { path = "crates/edits-ocr" }
+edits-writer = { path = "crates/edits-writer" }
 pdfium-render = { version = "0.9.6", default-features = false, features = ["pdfium_8125", "thread_safe"] }
 lopdf = { version = "0.47", default-features = false }
 thiserror = "2"

@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { resolve } from "node:path";
 
 const [pdf, stepsFile, outDir] = process.argv.slice(2);
 const steps = JSON.parse(readFileSync(stepsFile, "utf8"));
@@ -63,6 +64,8 @@ const evaluate = async (expression) => {
 };
 
 await sleep(1500);
+// Scenarios that write files put them in the output folder.
+await evaluate(`window.__out = ${JSON.stringify(resolve(outDir).replaceAll("\\", "/"))}`);
 for (const s of steps) {
   if (s.eval) await evaluate(s.eval);
   if (s.click) await evaluate(`document.querySelector(${JSON.stringify(s.click)}).click()`);
