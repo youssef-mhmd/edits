@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.9.0 (2026-11-29)
+
+Write documents.
+
+- "Write a document" on the start page opens an editor beside a live preview of the printed pages. The preview follows what you type, and a click on a page takes you to that place in the text.
+- Text: headings, bold, italic, underline, strikethrough, superscript and subscript, font, size, colour, alignment, bulleted and numbered lists. Arabic and English can be mixed freely; each paragraph's direction follows its first letter, or can be set by hand.
+- Tables with a header row, merged cells and adjustable columns. Pictures from a file, pasted or dropped, with a width, an alignment and a caption.
+- Page setup: size, landscape, margins, the text and Arabic fonts, line spacing, page breaks, a header and footer with page numbers, numbered headings, and no header on a title page.
+- Save as PDF makes a PDF with its fonts embedded and bookmarks from the headings. Ctrl S saves the document itself as an `.edoc` file, which opens again in edits to carry on writing.
+
 ## 0.8.0 (2026-11-29)
 
 Edit Arabic text.

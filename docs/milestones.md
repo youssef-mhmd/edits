@@ -273,6 +273,8 @@ Notes:
 
 Done when: a 20-page Arabic and English report with headings, tables and images can be written and exported.
 
+Release 0.9 published 2026-11-29 (notes in [release-notes.md](release-notes.md)). PDFs made by the writer were checked with PDFium only, not opened in Chrome, Edge or Acrobat Reader before the release; check them.
+
 Notes:
 - Spike (2026-11-29): `crates/edits-writer` holds a Typst `World` (`Doc`: one source, the bundled Plex fonts and installed families read on first use, pictures in memory) with layout, PDF export and page render.
 - Writer (2026-11-29): the document is the editor's own JSON (`edits_writer::model`, ProseMirror node and mark names), written out as Typst markup by `markup.rs` (text only ever as string literals; each top-level block gets an invisible `metadata` marker, so a layout says on which page and how far down every block starts). `.edoc` files hold the setup, the content and the pictures (base64); pictures no block uses are dropped on save, and nodes or marks from a newer edits are skipped. App: `src-tauri/src/writer.rs` (commands `writer_*`; pages reach the preview through WebView2 shared buffers), `ui/src/writer/` (`schema.ts`, `writer.ts` with the editor and preview, `WriterBar.svelte` with Home, Insert and Layout). The editor loads only when a document is written (`import()`), so start-up is unchanged. Start page card "Write a document"; Open, drag and drop, the command line and the recent list take `.edoc`, and the installer registers it. The preview follows the cursor (an orange mark where its block starts) and a click on a page puts the cursor there. Captions read as written (no "Figure 1:"). Not yet: crash recovery for documents being written, footnotes, a table of contents.
