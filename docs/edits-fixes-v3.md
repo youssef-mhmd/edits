@@ -98,7 +98,7 @@ Screenshots of the current interface are still needed for a specific review; the
 
 ### Look (Fluent)
 
-- [ ] ~~Mica window backdrop (Tauri window effects)~~ *(S)* *(tried and dropped: the look was not wanted. The window stays `transparent`: without it the first page came 15–20 ms later in `edits-bench app`)*
+- [ ] ~~Mica window backdrop (Tauri window effects)~~ *(S)* *(tried and dropped: the look was not wanted. The window is opaque again: `transparent` showed the desktop at start-up and only hid a first-page cost that came from `:has()` selectors, now replaced)*
 - [x] One icon set across the whole interface: use the kubai icons skill to choose and add the icons; replace every existing icon so ribbon, toolbars, panels, menus and the start page match *(S)* *(Kubai line icons, two-tone, stroke 2, made into `ui/src/icons.ts` by `scripts/gen-icons.mjs`; drawn without the kit's masks, which cost about 20 ms to the first page and 30 MB. `edits-bench app`: first page 587 ms, as 0.9.0)*
 - [x] Spacing on a 4 px grid; corner rounding 4 px for controls, 8 px for panels and dialogs *(S)* *(`--r-control`, `--r-panel`)*
 - [x] Short, consistent motion: 150–250 ms, one easing curve, respecting Windows "reduce animations" *(S)* *(`--dur-fast`, `--dur`, `--dur-slow`, `--ease`; `prefers-reduced-motion` stops them)*
