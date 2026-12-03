@@ -306,6 +306,24 @@ Notes:
 
 ---
 
+## M11: Text editing rebuild
+
+Editing existing text rebuilt so it keeps the file's look, edits exactly what the reader meant, and works in any script. Design: [superpowers/specs/2026-12-03-text-editing-rebuild-design.md](superpowers/specs/2026-12-03-text-editing-rebuild-design.md).
+
+- [x] Stage 0: text editing in its own module (`crates/edits-edit/src/textedit`), with the same behaviour *(every existing check gives the same results)*
+- [ ] Stage 1: choose exactly what to edit: stricter grouping, hit testing by line, line outlines, split and join *(done when `edits-bench group-check` passes 97% on 40 hand-marked pages, and no block crosses a column or takes in a heading)*
+- [ ] Stage 2: fonts per character: the file's font, then the same family installed, then a font with the same widths, then the nearest for the script *(done when, after one letter the subset lacks is typed, at least 95% of glyphs stay in the file's font)*
+- [ ] Stage 3: the editor drawn by the engine while typing *(done when edit-to-preview p95 is under 50 ms typical and under 100 ms worst, the caret is right in mixed Arabic and English, and `edits-bench app` is unchanged)*
+- [ ] Stage 4: styled spans; formatting on the selection; superscripts and subscripts kept *(done when retyping a mixed paragraph's text unchanged gives the same pixels, and bold words survive a sentence rewrite)*
+- [ ] Stage 5: Arabic in the file's own font, with the letter forms learned from the page *(done when at least 80% of edited Arabic words in the Arabic Word corpus and Chrome-made files are set in the file's font)*
+- [ ] Stage 6: more scripts: Hebrew, Greek and Cyrillic, then Devanagari and Bengali *(done when a sentence rewrite in each is shaped right and kept in logical order)*
+
+Done when: every stage is ticked, and editing text keeps the file's look in Word, LaTeX, Arabic and real-world files.
+
+Notes:
+
+---
+
 ## After 1.0
 
 See PRD section 6. First in line: macOS (Apple Silicon) and Linux builds.

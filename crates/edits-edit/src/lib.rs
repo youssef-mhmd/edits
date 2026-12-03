@@ -9,6 +9,7 @@ pub mod image;
 pub mod model;
 pub mod pdf;
 pub mod session;
+mod textedit;
 
 pub use model::{Annot, AnnotId, Kind, pdf_date_now};
 pub use session::{

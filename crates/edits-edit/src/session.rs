@@ -45,6 +45,8 @@ pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
 pub use protect::{Protection, SecurityInfo};
 pub use redact::Redacted;
 pub use scan::ScanLook;
+pub(crate) use scan::scan_style;
+pub(crate) use text::OrigLine;
 pub use text::{ParaStyle, Paragraph, StylePatch, TextEdit};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

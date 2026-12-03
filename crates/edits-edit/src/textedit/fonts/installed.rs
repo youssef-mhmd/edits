@@ -1,0 +1,167 @@
+//! Installed families that stand in for a file's fonts.
+
+/// The installed family for a PDF font name ("TimesNewRomanPS-BoldMT",
+/// "Calibri,Bold", "CMR10"), and whether it is the same family.
+pub(crate) fn family_for(pdf_name: &str) -> (String, bool) {
+    let faces = crate::session::system_fonts();
+    let base = pdf_name.split(['-', ',', '+']).next().unwrap_or(pdf_name);
+    let squash = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let mut want = squash(base);
+    for suffix in ["psmt", "mt", "ps"] {
+        if want.len() > suffix.len() + 2 && want.ends_with(suffix) {
+            want.truncate(want.len() - suffix.len());
+        }
+    }
+    if let Some(f) = faces.iter().find(|f| squash(&f.family) == want) {
+        return (f.family.clone(), true);
+    }
+    // Known equivalents, then serif or sans by the name.
+    let alias = match want.as_str() {
+        "helvetica" | "arial" | "liberationsans" | "nimbussans" | "nimbussanl" => Some("Arial"),
+        "times" | "timesroman" | "liberationserif" | "nimbusroman" | "nimbusromno9l" => Some("Times New Roman"),
+        "courier" | "liberationmono" | "nimbusmono" => Some("Courier New"),
+        _ => None,
+    };
+    if let Some(a) = alias {
+        return (a.to_string(), true);
+    }
+    let serif =
+        ["times", "roman", "serif", "cm", "lm", "georgia", "garamond", "minion", "book", "cambria", "nimbusrom"]
+            .iter()
+            .any(|k| want.starts_with(k) || want.contains("serif") && !want.contains("sans"));
+    let mono = want.contains("mono") || want.contains("courier") || want.starts_with("cmtt");
+    let fallback = if mono {
+        "Courier New"
+    } else if serif {
+        "Times New Roman"
+    } else {
+        "Arial"
+    };
+    (fallback.to_string(), false)
+}
+
+/// Installed fonts that stand in for Arabic fonts of each style, by the
+/// words their names carry. The first class whose words a name has wins;
+/// Naskh (the common book style) is the default.
+pub(crate) const ARABIC_CLASSES: &[(&[&str], &[&str])] = &[
+    // Nastaliq (Urdu, Persian).
+    (&["nastaliq", "nastaleeq", "jameel", "urdu"], &["Urdu Typesetting"]),
+    // Calligraphic: Ruqaa, Diwani, Thuluth.
+    (
+        &["ruqaa", "ruqa", "diwani", "thuluth", "thulth", "reem", "aldhabi", "andalus", "mohanad"],
+        &["Aldhabi", "Andalus", "Arabic Typesetting"],
+    ),
+    // Kufi and sans: geometric, even strokes.
+    (
+        &[
+            "kufi",
+            "sans",
+            "cairo",
+            "tajawal",
+            "almarai",
+            "dubai",
+            "din",
+            "frutiger",
+            "helvetica",
+            "tahoma",
+            "segoe",
+            "plex",
+            "gess",
+            "hacen",
+            "droid",
+            "harmattan",
+            "changa",
+            "mada",
+            "messiri",
+            "lalezar",
+            "rubik",
+            "arial",
+            "transparent",
+            "neue",
+            "myriad",
+            "univers",
+            "calibri",
+            "verdana",
+            "janna",
+            "bahij",
+            "vazir",
+            "sahel",
+            "shabnam",
+            "samim",
+            "estedad",
+            "iransans",
+            "yekan",
+            "bukra",
+            "greta",
+            "ibm",
+        ],
+        &["Segoe UI", "Tahoma", "Arial", "IBM Plex Sans Arabic"],
+    ),
+    // Naskh: the book style (Noto Naskh, Amiri, Lotus, Adobe Arabic...).
+    (&[], &["Sakkal Majalla", "Simplified Arabic", "Traditional Arabic", "Arabic Typesetting", "Times New Roman"]),
+];
+
+/// The installed family to set an Arabic paragraph in, for a PDF font name,
+/// and whether it is the same family. The same family if it is installed
+/// with Arabic letters; else, of the installed Arabic fonts of the name's
+/// style, the one that sets `sample` (a line of the paragraph, `width`
+/// points wide in the file at `size`) closest to that width; else the
+/// bundled IBM Plex Sans Arabic.
+pub(crate) fn arabic_family(
+    pdf_name: &str,
+    bold: bool,
+    italic: bool,
+    sample: &str,
+    size: f32,
+    width: f32,
+) -> (String, bool) {
+    let faces = crate::session::system_fonts();
+    let base = pdf_name.split(['-', ',', '+']).next().unwrap_or(pdf_name);
+    let squash = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let mut want = squash(base);
+    for suffix in ["psmt", "mt", "ps", "bold", "regular", "italic"] {
+        if want.len() > suffix.len() + 2 && want.ends_with(suffix) {
+            want.truncate(want.len() - suffix.len());
+        }
+    }
+    if let Some(f) = faces.iter().find(|f| f.arabic && squash(&f.family) == want) {
+        return (f.family.clone(), true);
+    }
+    // Arial's Arabic letters are Arabic Transparent's.
+    if want == "arabictransparent" && faces.iter().any(|f| f.arabic && f.family == "Arial") {
+        return ("Arial".into(), true);
+    }
+    let class = ARABIC_CLASSES
+        .iter()
+        .find(|(words, _)| words.is_empty() || words.iter().any(|w| want.contains(w)))
+        .map_or(&[][..], |(_, fonts)| *fonts);
+    // Of those installed, the one whose width for the sample is nearest.
+    let mut best: Option<(f32, String)> = None;
+    let sample = sample.trim();
+    for family in class {
+        let Some(face) = edits_text::system::pick(faces, family, bold, italic).filter(|f| f.arabic) else { continue };
+        let Ok(font) = edits_text::load(&face.path, face.index) else { continue };
+        let fit = if sample.is_empty() || width <= 0.0 {
+            0.0
+        } else {
+            let style = edits_text::Style {
+                font,
+                size: size.clamp(1.0, 400.0),
+                line_height: 1.2,
+                align: edits_text::Align::Start,
+                rtl: Some(true),
+                indent: 0.0,
+            };
+            let lay = edits_text::layout_with(sample, &style, 1.0e6);
+            let w: f32 = lay.lines.iter().map(|l| l.width).sum();
+            if w <= 0.0 { f32::INFINITY } else { (width / w).ln().abs() }
+        };
+        if best.as_ref().is_none_or(|(b, _)| fit < *b) {
+            best = Some((fit, face.family.clone()));
+        }
+    }
+    match best {
+        Some((_, family)) => (family, false),
+        None => ("IBM Plex Sans Arabic".into(), false),
+    }
+}

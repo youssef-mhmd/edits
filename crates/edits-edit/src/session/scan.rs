@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use super::ocr::{OcrLayer, OcrWord};
 use super::pages::PageSrc;
-use super::text::{OrigLine, ParaStyle, Paragraph, TextEdit, arabic_family, family_for};
+use super::text::{OrigLine, ParaStyle, Paragraph, TextEdit};
 use super::{EditError, Session};
 use crate::content::layout::reading_order;
+use crate::textedit::fonts::installed::{arabic_family, family_for};
 
 /// How an edit on a scan covers what it replaces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,7 +126,7 @@ fn line_box(boxes: &[[f32; 4]], words: &[usize]) -> [f32; 4] {
 /// recognised box runs from the tallest letters to the deepest), the size
 /// and baseline; the font, of those installed, that sets the old text
 /// closest to the line's width; then the size fitted to that width.
-pub(super) fn scan_style(lines: &[[f32; 4]], text: &str, ink: [f32; 3], look: Option<&ScanLook>) -> ParaStyle {
+pub(crate) fn scan_style(lines: &[[f32; 4]], text: &str, ink: [f32; 3], look: Option<&ScanLook>) -> ParaStyle {
     let rtl = text.chars().filter(|c| crate::content::layout::is_rtl(*c)).count() * 2 > text.chars().count();
     let mut heights: Vec<f32> = lines.iter().map(|b| b[3] - b[1]).collect();
     heights.sort_by(f32::total_cmp);
