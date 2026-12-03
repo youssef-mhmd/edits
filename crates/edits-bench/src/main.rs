@@ -34,6 +34,7 @@ mod check;
 mod content_check;
 mod core_bench;
 mod corpus;
+mod group_check;
 mod ocr;
 mod protect;
 mod redact;
@@ -147,6 +148,13 @@ fn main() -> ExitCode {
         "content-check" => content_check::run(&dir_arg(&args)),
         "rewrite-check" => content_check::rewrite_check(&dir_arg(&args)),
         "own-check" => content_check::own_check(&dir_arg(&args)),
+        "group-check" => group_check::run(&dir_arg(&args)),
+        "group-mark" => match (args.first(), args.get(1).and_then(|p| p.parse::<u32>().ok()), args.get(2)) {
+            (Some(f), Some(page), Some(out)) => {
+                group_check::mark(Path::new(DEFAULT_CORPUS), f, page.saturating_sub(1), Path::new(out))
+            }
+            _ => Err("group-mark needs FILE (under the corpus) PAGE (from 1) OUT".into()),
+        },
         "arabic-check" => content_check::arabic_check(&dir_arg(&args)),
         "damage-check" => content_check::damage_check(&dir_arg(&args), args.get(1).map(Path::new)),
         "text-edit" => match args.first() {

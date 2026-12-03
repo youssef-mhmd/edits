@@ -1,0 +1,44 @@
+{
+  "file": "real/data-science-en.pdf",
+  "page": 2,
+  "blocks": [
+    [
+      "Data Science"
+    ],
+    [
+      "Introduction"
+    ],
+    [
+      "Data science is the practice of turning raw data into decisions. It stands at the",
+      "meeting point of three traditions: statistics, which supplies the theory of",
+      "inference and uncertainty; computing, which supplies the tools to store,",
+      "transform and model data at scale; and domain knowledge, which tells us",
+      "which questions are worth asking and which answers are plausible."
+    ],
+    [
+      "NOTE"
+    ],
+    [
+      "Data science is defined by its goal, not by its tools. The same method may be a",
+      "spreadsheet formula or a neural network; what makes it data science is that it is aimed at",
+      "a decision."
+    ],
+    [
+      "The field grew out of earlier strands — exploratory data analysis, data mining and business",
+      "intelligence — and acquired its present name and shape in the early 2000s. Its modern form is",
+      "inseparable from cheap storage, open-source software and the wide availability of machine-",
+      "learning libraries."
+    ],
+    [
+      "The value of data science is realised in decisions, not in",
+      "models; an unread analysis changes nothing."
+    ],
+    [
+      "This report sets out the standard workflow, the core methods, the way models are evaluated,",
+      "the tooling that supports the work, and the ethical questions that accompany it."
+    ],
+    [
+      "3"
+    ]
+  ]
+}

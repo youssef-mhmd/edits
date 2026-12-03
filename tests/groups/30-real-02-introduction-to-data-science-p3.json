@@ -1,0 +1,39 @@
+{
+  "file": "real/#02 Introduction to Data Science.pdf",
+  "page": 2,
+  "blocks": [
+    [
+      "o The Data Science workflow typically follows",
+      "these steps:"
+    ],
+    [
+      "1.Data Collection: Gathering data from internal",
+      "or external sources."
+    ],
+    [
+      "2.Data Cleaning: Handling missing values,",
+      "outliers, and irrelevant data."
+    ],
+    [
+      "The Data",
+      "Science",
+      "Process"
+    ],
+    [
+      "3.Exploratory Data Analysis (EDA): Analyzing",
+      "data distributions and identifying patterns."
+    ],
+    [
+      "4.Modeling: Training machine learning",
+      "algorithms to find predictive patterns."
+    ],
+    [
+      "5.Deployment: Deploying the model in a real-",
+      "world system for use."
+    ],
+    [
+      "o Each step is iterative, as insights from later steps",
+      "may lead to revisiting earlier ones."
+    ]
+  ]
+}

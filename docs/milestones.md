@@ -321,6 +321,7 @@ Editing existing text rebuilt so it keeps the file's look, edits exactly what th
 Done when: every stage is ticked, and editing text keeps the file's look in Word, LaTeX, Arabic and real-world files.
 
 Notes:
+- Paragraph grouping check (2026-12-03): `edits-bench group-check` compares `content::layout` paragraphs with 40 hand-marked pages in `tests/groups` (6 Arabic Word, 5 Word, 8 LaTeX, 13 real files, 8 forms; see its README). Before stage 1: 841 of 1,060 blocks exact (79.3%). Most misses are table cells without rules merged down a column (LaTeX tables, Transformer page 9: 42 of 105), figure labels joined to each other or to a caption, labels on forms that wrap, and an Arabic line starting with a dash taken for a list item.
 
 ---
 

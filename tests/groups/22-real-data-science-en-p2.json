@@ -1,0 +1,45 @@
+{
+  "file": "real/data-science-en.pdf",
+  "page": 1,
+  "blocks": [
+    [
+      "Data Science"
+    ],
+    [
+      "Contents"
+    ],
+    [
+      "Introduction"
+    ],
+    [
+      "The data science lifecycle"
+    ],
+    [
+      "From raw data to ready data"
+    ],
+    [
+      "Statistics and machine learning"
+    ],
+    [
+      "Evaluating models"
+    ],
+    [
+      "The data science toolbox"
+    ],
+    [
+      "Applications and impact"
+    ],
+    [
+      "Challenges and ethics"
+    ],
+    [
+      "Conclusion"
+    ],
+    [
+      "References"
+    ],
+    [
+      "2"
+    ]
+  ]
+}

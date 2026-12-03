@@ -1,0 +1,307 @@
+{
+  "file": "forms/fss4.pdf",
+  "page": 0,
+  "blocks": [
+    [
+      "OMB No. 1545-0003"
+    ],
+    [
+      "Application for Employer Identification Number"
+    ],
+    [
+      "Form SS-4",
+      "(Rev. December 2025)"
+    ],
+    [
+      "Department of the Treasury",
+      "Internal Revenue Service"
+    ],
+    [
+      "EIN"
+    ],
+    [
+      "(For use by employers, corporations, partnerships, trusts, estates, churches,",
+      "government agencies, Indian tribal entities, certain individuals, and others.)"
+    ],
+    [
+      "See separate instructions for each line. Keep a copy for your records.",
+      "Go to www.irs.gov/FormSS4 for instructions and the latest information."
+    ],
+    [
+      "1 Legal name of entity (or individual) for whom the EIN is being requested"
+    ],
+    [
+      "2 Trade name of business (if different from name on line 1)"
+    ],
+    [
+      "3 Executor, administrator, trustee, “care of” name"
+    ],
+    [
+      "4a Mailing address (room, apt., suite no. and street, or P.O. box) 5a Street address (if different) (Don’t enter a P.O. box.)"
+    ],
+    [
+      "4b City, state, and ZIP code (if foreign, see instructions)"
+    ],
+    [
+      "5b City, state, and ZIP code (if foreign, see instructions)"
+    ],
+    [
+      "6 County and state where principal business is located"
+    ],
+    [
+      "7a Name of responsible party"
+    ],
+    [
+      "7b SSN, ITIN, or EIN"
+    ],
+    [
+      "8b If 8a is “Yes,” enter the number of",
+      "LLC members . . . . . . ."
+    ],
+    [
+      "8a Is this application for a limited liability company (LLC)",
+      "(or a foreign equivalent)? . . . . . . . ."
+    ],
+    [
+      "Yes"
+    ],
+    [
+      "No"
+    ],
+    [
+      "8c If 8a is “Yes,” was the LLC organized in the United States? . . . . . . . . . . . . . . . . . ."
+    ],
+    [
+      "Yes"
+    ],
+    [
+      "No"
+    ],
+    [
+      "9a Type of entity (check only one box). Caution: If 8a is “Yes,” see the instructions for the correct box to check."
+    ],
+    [
+      "Sole proprietor (SSN)"
+    ],
+    [
+      "Partnership"
+    ],
+    [
+      "Estate (SSN of decedent)"
+    ],
+    [
+      "Plan administrator (TIN)"
+    ],
+    [
+      "Trust (TIN of grantor)"
+    ],
+    [
+      "Military/National Guard"
+    ],
+    [
+      "Farmers’ cooperative"
+    ],
+    [
+      "REMIC"
+    ],
+    [
+      "Corporation (enter form number to be filed)"
+    ],
+    [
+      "Personal service corporation"
+    ],
+    [
+      "State/local government"
+    ],
+    [
+      "Federal government"
+    ],
+    [
+      "Church or church-controlled organization"
+    ],
+    [
+      "Other nonprofit organization (specify)"
+    ],
+    [
+      "Other (specify)"
+    ],
+    [
+      "Indian tribal governments/enterprises"
+    ],
+    [
+      "Group Exemption Number (GEN) if any"
+    ],
+    [
+      "State"
+    ],
+    [
+      "Foreign country"
+    ],
+    [
+      "9b If a corporation, name the state or foreign country (if",
+      "applicable) where incorporated"
+    ],
+    [
+      "10 Reason for applying (check only one box)"
+    ],
+    [
+      "Banking purpose (specify purpose)"
+    ],
+    [
+      "Started new business (specify type)"
+    ],
+    [
+      "Changed type of organization (specify new type)"
+    ],
+    [
+      "Purchased going business"
+    ],
+    [
+      "Hired employees (Check the box and see line 13.)"
+    ],
+    [
+      "Compliance with IRS withholding regulations"
+    ],
+    [
+      "Other (specify)"
+    ],
+    [
+      "Created a trust (specify type)"
+    ],
+    [
+      "Created a pension plan (specify type)"
+    ],
+    [
+      "12 Closing month of accounting year"
+    ],
+    [
+      "11 Date business started or acquired (month, day, year). See instructions."
+    ],
+    [
+      "13 Highest number of employees expected in the next 12 months (enter -0- if none). 14 If you expect your employment tax liability to be $1,000 or less in a"
+    ],
+    [
+      "full calendar year and want to file Form 944 annually instead of Forms",
+      "941 quarterly, check here. (Your employment tax liability will generally",
+      "be $1,000 or less if you expect to pay $5,000 or less, $6,536 or less if",
+      "you're in a U.S. territory, in total wages.) If you don't check this box,",
+      "you must file Form 941 for every quarter . . . . . ."
+    ],
+    [
+      "If no employees expected, skip line 14."
+    ],
+    [
+      "Agricultural"
+    ],
+    [
+      "Household"
+    ],
+    [
+      "Other"
+    ],
+    [
+      "15 First date wages or annuities were paid (month, day, year). Note: If applicant is a withholding agent, enter date income will first be paid to",
+      "nonresident alien (month, day, year) . . . . . . . . . . . . . . . . ."
+    ],
+    [
+      "16 Check one box that best describes the principal activity of your business."
+    ],
+    [
+      "Rental & leasing"
+    ],
+    [
+      "Health care & social assistance"
+    ],
+    [
+      "Accommodation & food service"
+    ],
+    [
+      "Other (specify)"
+    ],
+    [
+      "Wholesale—agent/broker"
+    ],
+    [
+      "Wholesale—other"
+    ],
+    [
+      "Construction"
+    ],
+    [
+      "Real estate"
+    ],
+    [
+      "Transportation & warehousing"
+    ],
+    [
+      "Finance & insurance"
+    ],
+    [
+      "Retail"
+    ],
+    [
+      "Manufacturing"
+    ],
+    [
+      "17 Indicate principal line of merchandise sold, specific construction work done, products produced, or services provided."
+    ],
+    [
+      "18 Has the applicant entity shown on line 1 ever applied for and received an EIN?"
+    ],
+    [
+      "Yes"
+    ],
+    [
+      "No"
+    ],
+    [
+      "If “Yes,” write previous EIN here"
+    ],
+    [
+      "Complete this section only if you want to authorize the named individual to receive the entity’s EIN and answer questions about the completion of this form."
+    ],
+    [
+      "Designee’s name"
+    ],
+    [
+      "Designee’s telephone number (include area code)"
+    ],
+    [
+      "Third",
+      "Party"
+    ],
+    [
+      "Designee Address and ZIP code"
+    ],
+    [
+      "Designee’s fax number (include area code)"
+    ],
+    [
+      "Under penalties of perjury, I declare that I have examined this application, and to the best of my knowledge and belief, it is true, correct, and complete. Applicant’s telephone number (include area code)"
+    ],
+    [
+      "Name and title (type or print clearly)"
+    ],
+    [
+      "Applicant’s fax number (include area code)"
+    ],
+    [
+      "Signature"
+    ],
+    [
+      "Date"
+    ],
+    [
+      "For Privacy Act and Paperwork Reduction Act Notice, see separate instructions."
+    ],
+    [
+      "Cat. No. 16055N"
+    ],
+    [
+      "Form SS-4 (Rev. 12-2025) Created 10/17/25"
+    ],
+    [
+      "Type or print clearly."
+    ]
+  ]
+}
