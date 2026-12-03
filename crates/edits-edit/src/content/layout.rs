@@ -44,6 +44,9 @@ pub struct Line {
     pub invisible: bool,
     /// Most letters are right to left.
     pub rtl: bool,
+    /// The font its glyphs are in (`Font::name`, ",Bold" added for a bold
+    /// font whose name does not say so); empty when they mix fonts.
+    pub font: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,6 +65,9 @@ pub struct Paragraph {
     pub align: Align,
     /// Distance between baselines (0 for one line).
     pub spacing: f32,
+    /// Positions in `lines` (from 1) where joining to the line before was
+    /// unsure: the interface offers to split there.
+    pub unsure: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -97,6 +103,15 @@ const SPLIT_GAP: f32 = 1.6;
 const SPACE_GAP: f32 = 0.18;
 /// Lines further apart than this (in em) are not one paragraph.
 const MAX_LEADING: f32 = 1.75;
+/// Lines shorter than this (in em) with another line of their size beside
+/// them on their baseline, less than `CELL_GAP` away, are table cells.
+const CELL_WIDTH: f32 = 18.0;
+const CELL_GAP: f32 = 40.0;
+
+/// The text ends a sentence or introduces what follows.
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end().ends_with(['.', ':', '!', '?', ';', '\u{061F}', '\u{061B}', '\u{2026}'])
+}
 
 fn union(a: &mut [f32; 4], b: &[f32; 4]) {
     a[0] = a[0].min(b[0]);
@@ -316,7 +331,9 @@ pub fn layout(content: &PageContent) -> Layout {
         let first = out.lines.len();
         for cluster in marks_join(baselines(glyphs)) {
             for line in split(cluster) {
-                out.lines.push(make_line(line, dir, invisible));
+                let mut line = make_line(line, dir, invisible);
+                line.font = main_font(content, &line);
+                out.lines.push(line);
             }
         }
         let lines: Vec<usize> = (first..out.lines.len()).collect();
@@ -325,6 +342,33 @@ pub fn layout(content: &PageContent) -> Layout {
         out.paragraphs.extend(paragraphs(&out.lines, &lines, rules));
     }
     out
+}
+
+/// The font a line's visible glyphs are in: empty when no font has 90% of
+/// them (a line with bold words in it).
+fn main_font(content: &PageContent, line: &Line) -> String {
+    let mut counts: std::collections::HashMap<String, usize> = Default::default();
+    for g in &line.glyphs {
+        let Some(Element::Text(run)) = content.elements.get(g.el) else { continue };
+        if run.glyphs.get(g.g).is_none_or(|x| x.text.trim().is_empty()) {
+            continue;
+        }
+        let f = &run.font;
+        let name = if f.bold && !f.name.to_ascii_lowercase().contains("bold") {
+            format!("{},Bold", f.name)
+        } else {
+            f.name.clone()
+        };
+        *counts.entry(name).or_default() += 1;
+    }
+    let total: usize = counts.values().sum();
+    // Only a line set (almost) wholly in one font has one.
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+        .filter(|(_, n)| *n as f32 >= 0.9 * total as f32)
+        .map(|(n, _)| n)
+        .unwrap_or_default()
 }
 
 /// Glyphs into baselines, with superscripts and subscripts joined to theirs.
@@ -581,6 +625,7 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
         size,
         invisible,
         rtl: rtl > ltr,
+        font: String::new(),
     }
 }
 
@@ -589,6 +634,23 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
 fn starts_item(text: &str) -> bool {
     let mut chars = text.chars();
     let Some(c) = chars.next() else { return false };
+    // Footnotes: "†Work performed while ...".
+    if matches!(c, '\u{2020}' | '\u{2021}' | '\u{00A7}') {
+        return true;
+    }
+    // Numbered headings: "3.1. Residual Learning" (not "1.5 million").
+    let mut groups = 0;
+    let mut rest = text;
+    while let Some(n) = rest.find(|c: char| !c.is_ascii_digit()).filter(|&n| (1..=2).contains(&n)) {
+        if !rest[n..].starts_with('.') {
+            break;
+        }
+        groups += 1;
+        rest = &rest[n + 1..];
+    }
+    if groups >= 2 && rest.starts_with(' ') {
+        return true;
+    }
     if matches!(c, '•' | '◦' | '▪' | '■' | '●' | '–' | '—' | '-' | '*' | '\u{F0B7}' | '\u{F0A7}') {
         return text.chars().nth(1).is_none_or(|c| c == ' ');
     }
@@ -629,19 +691,60 @@ fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragrap
     order.sort_by(|&a, &b| {
         lines[b].baseline.total_cmp(&lines[a].baseline).then(lines[a].start.total_cmp(&lines[b].start))
     });
-    let mut paras: Vec<Vec<usize>> = Vec::new();
+    // Table cells: short lines with another line beside them on their
+    // baseline. Cells are not joined down a column.
+    let cell: Vec<bool> = (0..lines.len())
+        .map(|i| {
+            let l = &lines[i];
+            ids.contains(&i)
+                && l.end - l.start < CELL_WIDTH * l.size
+                && ids.iter().any(|&j| {
+                    let m = &lines[j];
+                    j != i
+                        && (m.size - l.size).abs() <= 0.1 * l.size.max(m.size)
+                        && (m.baseline - l.baseline).abs() <= SAME_BASELINE * l.size.max(m.size)
+                        && (m.end <= l.start || m.start >= l.end)
+                        && (m.start - l.end).max(l.start - m.end) < CELL_GAP * l.size
+                })
+        })
+        .collect();
+    // Each paragraph's lines, and where joining a line was unsure.
+    let mut paras: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
     for &i in &order {
         let l = &lines[i];
-        let mut best: Option<(usize, f32)> = None;
-        if !starts_item(&l.text) {
-            for (p, para) in paras.iter().enumerate() {
+        let mut best: Option<(usize, f32, bool)> = None;
+        let item = starts_item(&l.text);
+        // A dash may go on with the sentence above rather than start an item.
+        let dash = item && l.text.starts_with(['\u{2014}', '\u{2013}']);
+        if !item || dash {
+            for (p, (para, _)) in paras.iter().enumerate() {
                 let last = &lines[*para.last().unwrap()];
+                if item && (ends_sentence(&last.text) || starts_item(&last.text)) {
+                    continue;
+                }
                 let em = l.size.max(last.size);
                 let gap = last.baseline - l.baseline;
                 if gap <= 0.1 * em || gap > MAX_LEADING * em {
                     continue;
                 }
-                if (l.size - last.size).abs() > 0.15 * em {
+                if (l.size - last.size).abs() > 0.10 * em {
+                    continue;
+                }
+                // A whole line in another font below a shorter line on its own:
+                // a heading in the body's size.
+                if para.len() == 1
+                    && last.end - last.start < l.end - l.start - 2.0 * em
+                    && !l.font.is_empty()
+                    && !last.font.is_empty()
+                    && l.font != last.font
+                    && l.text.chars().count() > 3
+                    && last.text.chars().count() > 3
+                {
+                    continue;
+                }
+                // A cell's lines go on with a small letter ("First date of"
+                // then "employment"); a line below that does not is the next row.
+                if cell[i] && cell[*para.last().unwrap()] && !l.text.starts_with(char::is_lowercase) {
                     continue;
                 }
                 if ruled_between(&original[*para.last().unwrap()], &original[i], rules) {
@@ -653,12 +756,14 @@ fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragrap
                     continue;
                 }
                 // Steady spacing.
+                let mut unsure = para.len() == 1 && gap > 1.4 * em;
                 if para.len() >= 2 {
                     let prev = &lines[para[para.len() - 2]];
                     let spacing = prev.baseline - last.baseline;
-                    if (gap - spacing).abs() > 0.15 * em.max(spacing) {
+                    if (gap - spacing).abs() > 0.15 * em.max(spacing) || gap > 1.5 * spacing {
                         continue;
                     }
+                    unsure |= (gap - spacing).abs() > 0.08 * em;
                 }
                 // Lines line up as paragraphs do: same start (a first line may
                 // be indented), same centre, or same end; and overlap.
@@ -667,9 +772,17 @@ fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragrap
                 let starts = (l.start - last.start).abs() < 1.0 * em;
                 let centres = ((l.start + l.end) - (last.start + last.end)).abs() / 2.0 < 1.0 * em;
                 let ends = (l.end - last.end).abs() < 0.5 * em;
-                if overlap <= 0.0 || !(starts || indented_first || centres || ends) {
+                // A hanging indent: the second line starts under the first
+                // line's second word, after a short label or bullet ("6a", "o").
+                let hanging = para.len() == 1 && l.start > last.start + 0.2 * em && {
+                    let label = last.text.split_whitespace().next().map_or(0, |w| w.chars().count());
+                    let per_char = (last.end - last.start) / last.text.chars().count().max(1) as f32;
+                    label > 0 && label <= 3 && (l.start - last.start - per_char * (label as f32 + 1.0)).abs() < 1.0 * em
+                };
+                if overlap <= 0.0 || !(starts || indented_first || centres || ends || hanging) {
                     continue;
                 }
+                unsure |= !(starts || indented_first || hanging);
                 // In lines that start together, the line above ending where
                 // this line's first word would have fitted was ended on
                 // purpose: a heading, or the end of a paragraph. And a line
@@ -692,37 +805,43 @@ fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragrap
                         continue;
                     }
                 }
-                if best.is_none_or(|(_, g)| gap < g) {
-                    best = Some((p, gap));
+                if best.is_none_or(|(_, g, _)| gap < g) {
+                    best = Some((p, gap, unsure));
                 }
             }
         }
         match best {
-            Some((p, _)) => paras[p].push(i),
-            None => paras.push(vec![i]),
+            Some((p, _, unsure)) => {
+                let (para, doubts) = &mut paras[p];
+                if unsure {
+                    doubts.push(para.len());
+                }
+                para.push(i);
+            }
+            None => paras.push((vec![i], Vec::new())),
         }
     }
     // A first line far in from lines that all start together is not their
     // first line (a right-aligned date above a paragraph, say).
     let mut split = Vec::with_capacity(paras.len());
-    for p in paras {
+    for (p, doubts) in paras {
         if p.len() >= 3 {
             let em = lines[p[1]].size;
             let body = &p[1..];
             let lo = body.iter().map(|&i| lines[i].start).fold(f32::INFINITY, f32::min);
             let hi = body.iter().map(|&i| lines[i].start).fold(f32::NEG_INFINITY, f32::max);
             if hi - lo < 0.3 * em && lines[p[0]].start - lo > 5.0 * em {
-                split.push(vec![p[0]]);
-                split.push(body.to_vec());
+                split.push((vec![p[0]], Vec::new()));
+                split.push((body.to_vec(), doubts.iter().filter(|&&k| k > 1).map(|k| k - 1).collect()));
                 continue;
             }
         }
-        split.push(p);
+        split.push((p, doubts));
     }
-    split.into_iter().map(|p| paragraph(original, p)).collect()
+    split.into_iter().map(|(p, doubts)| Paragraph { unsure: doubts, ..paragraph(original, p) }).collect()
 }
 
-fn paragraph(lines: &[Line], ids: Vec<usize>) -> Paragraph {
+pub(crate) fn paragraph(lines: &[Line], ids: Vec<usize>) -> Paragraph {
     let mut bbox = lines[ids[0]].bbox;
     for &i in &ids {
         union(&mut bbox, &lines[i].bbox);
@@ -733,7 +852,7 @@ fn paragraph(lines: &[Line], ids: Vec<usize>) -> Paragraph {
         0.0
     };
     let align = alignment(&ids.iter().map(|&i| &lines[i]).collect::<Vec<_>>());
-    Paragraph { lines: ids, bbox, align, spacing }
+    Paragraph { lines: ids, bbox, align, spacing, unsure: Vec::new() }
 }
 
 fn alignment(lines: &[&Line]) -> Align {
@@ -790,12 +909,68 @@ fn alignment_ltr(lines: &[&Line]) -> Align {
 mod tests {
     use super::*;
     use crate::content::page_content;
-    use crate::content::tests::{HELV, pdf_with};
+    use crate::content::tests::{HELV, pdf_with, pdf_with_fonts};
     use crate::pdf::PdfFile;
 
     fn lay(src: &[u8]) -> Layout {
         let f = PdfFile::open(pdf_with(src, HELV)).unwrap();
         layout(&page_content(&f, 0).unwrap())
+    }
+
+    /// As `lay`, with Helvetica Bold as F2.
+    fn lay2(src: &[u8]) -> Layout {
+        let bold = HELV.replace("/Helvetica ", "/Helvetica-Bold ");
+        let f = PdfFile::open(pdf_with_fonts(src, &[HELV, &bold])).unwrap();
+        layout(&page_content(&f, 0).unwrap())
+    }
+
+    fn firsts(l: &Layout) -> Vec<&str> {
+        l.paragraphs.iter().map(|p| l.lines[p.lines[0]].text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_heading_in_the_body_size_and_another_font_stands_apart() {
+        let l = lay2(
+            b"BT /F2 10 Tf 72 700 Td (Results) Tj ET \
+            BT /F1 10 Tf 12 TL 72 688 Td (The body text starts here and) Tj T* (goes on for a second line.) Tj ET",
+        );
+        assert_eq!(l.lines[0].font, "Helvetica-Bold");
+        assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_small_size_change_ends_a_paragraph() {
+        let l = lay(b"BT /F1 10 Tf 72 700 Td (A line set at ten points here) Tj ET \
+            BT /F1 11.5 Tf 72 688 Td (and one at eleven and a half) Tj ET");
+        assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn loose_first_joins_are_marked_unsure() {
+        let l = lay(b"BT /F1 10 Tf 15 TL 72 700 Td (One line of the paragraph here) Tj T* (One line of the paragraph here) Tj ET");
+        assert_eq!(l.paragraphs.len(), 1, "{:?}", firsts(&l));
+        assert_eq!(l.paragraphs[0].unsure, vec![1]);
+        let tight = lay(b"BT /F1 10 Tf 12 TL 72 700 Td (One line of the paragraph here) Tj T* (One line of the paragraph here) Tj ET");
+        assert!(tight.paragraphs[0].unsure.is_empty());
+    }
+
+    #[test]
+    fn table_cells_stay_apart() {
+        let l = lay(b"BT /F1 10 Tf 72 700 Td (Region) Tj 128 0 Td (Q1) Tj ET \
+            BT /F1 10 Tf 72 688 Td (North) Tj 128 0 Td (1,200) Tj ET");
+        assert_eq!(l.lines.len(), 4);
+        assert_eq!(l.paragraphs.len(), 4, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_dash_inside_a_sentence_is_not_a_list_item() {
+        // An em dash (WinAnsi 0227) going on with the sentence above.
+        let l = lay(b"BT /F1 10 Tf 12 TL 72 700 Td (The field grew out of earlier strands) Tj T* (\\227 and acquired its present name.) Tj ET");
+        assert_eq!(l.paragraphs.len(), 1, "{:?}", firsts(&l));
+        // After a sentence that ends, a dash starts an item.
+        let l =
+            lay(b"BT /F1 10 Tf 12 TL 72 700 Td (The steps are these ones:) Tj T* (\\227 collect the data first) Tj ET");
+        assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
     }
 
     #[test]
@@ -813,14 +988,17 @@ mod tests {
     fn columns_split_and_paragraphs_form() {
         // Two columns of three lines; each column is a paragraph.
         let mut src = b"BT /F1 10 Tf 12 TL 72 700 Td".to_vec();
-        src.extend_from_slice(b" (left one) Tj T* (left two) Tj T* (left end) Tj ET");
-        src.extend_from_slice(b" BT /F1 10 Tf 12 TL 300 700 Td (right one) Tj T* (right two) Tj T* (right end) Tj ET");
+        src.extend_from_slice(b" (left one of the column text) Tj T* (left two of the column text) Tj T* (left end of the column text) Tj ET");
+        src.extend_from_slice(b" BT /F1 10 Tf 12 TL 300 700 Td (right one of the column text) Tj T* (right two of the column text) Tj T* (right end of the column text) Tj ET");
         let l = lay(&src);
         let texts: Vec<&str> = l.lines.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(l.lines.len(), 6, "{texts:?}");
         assert_eq!(l.paragraphs.len(), 2);
         let first: Vec<&str> = l.paragraphs.iter().map(|p| l.lines[p.lines[0]].text.as_str()).collect();
-        assert!(first.contains(&"left one") && first.contains(&"right one"), "{first:?}");
+        assert!(
+            first.contains(&"left one of the column text") && first.contains(&"right one of the column text"),
+            "{first:?}"
+        );
         assert!(l.paragraphs.iter().all(|p| p.lines.len() == 3 && (p.spacing - 12.0).abs() < 1e-3));
     }
 
@@ -969,5 +1147,30 @@ mod tests {
         assert!(starts_item("- dash"));
         assert!(!starts_item("2026 was a year"));
         assert!(!starts_item("-5 degrees"));
+        assert!(starts_item("\u{2020}Work performed while at Google"));
+        assert!(starts_item("3.1. Residual Learning"));
+        assert!(!starts_item("1.5 million people"));
+    }
+
+    #[test]
+    fn a_hanging_indent_goes_on_under_the_second_word() {
+        // A form's numbered label and a bullet whose text wraps under its words.
+        let l =
+            lay(b"BT /F1 10 Tf 72 700 Td (6a Your old address and the street) Tj 14 -12 Td (see instructions.) Tj ET");
+        assert_eq!(l.paragraphs.len(), 1, "{:?}", firsts(&l));
+        // A first line indented further than that is a new paragraph.
+        let l =
+            lay(b"BT /F1 10 Tf 72 700 Td (Here a paragraph ends.) Tj 40 -12 Td (another starts much further in) Tj ET");
+        assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_whole_line_in_bold_inside_a_paragraph_stays_in_it() {
+        let l = lay2(
+            b"BT /F1 10 Tf 72 700 Td (A paragraph starts here and it goes on) Tj ET \
+            BT /F2 10 Tf 72 688 Td (with a line set wholly in bold typeface) Tj ET \
+            BT /F1 10 Tf 72 676 Td (and it ends in the body font again.) Tj ET",
+        );
+        assert_eq!(l.paragraphs.len(), 1, "{:?}", firsts(&l));
     }
 }

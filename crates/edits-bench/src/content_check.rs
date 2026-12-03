@@ -339,15 +339,22 @@ pub fn dump(path: &Path, page: u32, png_out: Option<&Path>) -> Res<bool> {
     let lay = layout(&c);
     println!();
     for (k, p) in lay.paragraphs.iter().enumerate() {
-        println!("paragraph {k}: {:?}, spacing {:.1}, {} lines", p.align, p.spacing, p.lines.len());
+        println!(
+            "paragraph {k}: {:?}, spacing {:.1}, {} lines, unsure at {:?}",
+            p.align,
+            p.spacing,
+            p.lines.len(),
+            p.unsure
+        );
         for &i in &p.lines {
             let l = &lay.lines[i];
             println!(
-                "    {:6.1} {:6.1}..{:6.1} {:4.1}pt{}{} {}",
+                "    {:6.1} {:6.1}..{:6.1} {:4.1}pt [{}]{}{} {}",
                 l.baseline,
                 l.start,
                 l.end,
                 l.size,
+                l.font,
                 if l.rtl { " rtl" } else { "" },
                 if l.invisible { " invisible" } else { "" },
                 l.text

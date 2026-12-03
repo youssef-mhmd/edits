@@ -111,6 +111,7 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
                     bbox: l.bbox,
                     align,
                     spacing: 0.0,
+                    unsure: Vec::new(),
                 });
             }
         } else {

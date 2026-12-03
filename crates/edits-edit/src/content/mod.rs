@@ -239,14 +239,21 @@ pub(crate) mod tests {
 
     /// A one-page PDF with `content` and a Helvetica (WinAnsi) font F1.
     pub(crate) fn pdf_with(content: &[u8], font: &str) -> Vec<u8> {
-        let objs = [
+        pdf_with_fonts(content, &[font])
+    }
+
+    /// A one-page PDF with `content` and fonts F1, F2, ... as given.
+    pub(crate) fn pdf_with_fonts(content: &[u8], fonts: &[&str]) -> Vec<u8> {
+        let names: String = (0..fonts.len()).map(|i| format!("/F{} {} 0 R ", i + 1, i + 5)).collect();
+        let mut objs = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
-                .to_string(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << {names}>> >> >>"
+            ),
             format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), String::from_utf8_lossy(content)),
-            font.to_string(),
         ];
+        objs.extend(fonts.iter().map(|f| f.to_string()));
         let mut out = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (i, o) in objs.iter().enumerate() {
