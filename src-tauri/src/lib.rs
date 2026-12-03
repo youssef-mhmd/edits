@@ -301,6 +301,8 @@ pub fn run() {
             state::picture_data_url,
             textedit::paragraphs_page,
             textedit::paragraph_set,
+            textedit::paragraph_split,
+            textedit::paragraph_join,
             textedit::scan_set,
             objedit::objects_page,
             objedit::object_set,

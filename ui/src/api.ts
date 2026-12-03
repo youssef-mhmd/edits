@@ -671,6 +671,16 @@ export interface ParagraphView {
   /** Recognised text on a scanned page: corrected by covering the line and writing it again. */
   scan: boolean;
   edited: boolean;
+  /** Its lines, first first. */
+  lines: LineView[];
+  /** Positions in `lines` (from 1) where the join to the line before is unsure. */
+  unsure: number[];
+}
+
+/** One line of a paragraph: its key (as for a split) and its box in page fractions. */
+export interface LineView {
+  key: string;
+  rect: [number, number, number, number];
 }
 
 /** Corrects a recognised line on a scan (covered, then written again). */
@@ -695,6 +705,12 @@ export const paragraphSet = (
   text: string | null,
   style: ParaStylePatch | null = null,
 ) => invoke<Changed>("paragraph_set", { doc, page, id, text, style });
+/** Starts a new paragraph at a line (one undo step). */
+export const paragraphSplit = (doc: number, page: number, line: string) =>
+  invoke<Changed>("paragraph_split", { doc, page, line });
+/** Joins paragraph `lower` to paragraph `upper` above it (one undo step). */
+export const paragraphJoin = (doc: number, page: number, upper: string, lower: string) =>
+  invoke<Changed>("paragraph_join", { doc, page, upper, lower });
 
 /** A picture, form object or path on a page (M7), its box in page fractions. */
 export interface ObjectView {

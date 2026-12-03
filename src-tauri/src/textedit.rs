@@ -8,6 +8,18 @@ use serde::Serialize;
 
 use crate::edit::{Changed, changed, with_session};
 
+/// Left, top, right, bottom from two opposite corners in page fractions.
+fn rect_from_corners(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+}
+
+/// One line of a paragraph: its key (as for a split) and its box.
+#[derive(Serialize)]
+pub struct LineView {
+    pub key: String,
+    pub rect: [f32; 4],
+}
+
 /// A paragraph as the front end sees it.
 #[derive(Serialize)]
 pub struct ParagraphView {
@@ -40,6 +52,10 @@ pub struct ParagraphView {
     /// Recognised text on a scanned page (corrected with `scan_set`).
     pub scan: bool,
     pub edited: bool,
+    /// Its lines, first first.
+    pub lines: Vec<LineView>,
+    /// Positions in `lines` (from 1) where the join to the line before is unsure.
+    pub unsure: Vec<usize>,
 }
 
 /// The paragraphs on `page`.
@@ -50,14 +66,16 @@ pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Re
         let mut out = Vec::with_capacity(paras.len());
         for p in paras {
             let b = p.bbox;
-            let f = engine
-                .to_fractions(
-                    doc,
-                    page,
-                    vec![[b[0], b[1]], [b[2], b[3]], [p.style.x, b[1]], [p.style.x + p.style.indent, b[1]]],
-                )
-                .map_err(|e| e.to_string())?;
-            let rect = [f[0][0].min(f[1][0]), f[0][1].min(f[1][1]), f[0][0].max(f[1][0]), f[0][1].max(f[1][1])];
+            let mut corners = vec![[b[0], b[1]], [b[2], b[3]], [p.style.x, b[1]], [p.style.x + p.style.indent, b[1]]];
+            corners.extend(p.lines.iter().flat_map(|l| [[l.bbox[0], l.bbox[1]], [l.bbox[2], l.bbox[3]]]));
+            let f = engine.to_fractions(doc, page, corners).map_err(|e| e.to_string())?;
+            let rect = rect_from_corners(f[0], f[1]);
+            let lines = p
+                .lines
+                .into_iter()
+                .zip(f[4..].chunks(2))
+                .map(|(l, c)| LineView { key: l.key, rect: rect_from_corners(c[0], c[1]) })
+                .collect();
             out.push(ParagraphView {
                 id: p.id,
                 text: p.text,
@@ -78,6 +96,8 @@ pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Re
                 rtl: p.style.rtl,
                 scan: p.scan,
                 edited: p.edited,
+                lines,
+                unsure: p.unsure,
             });
         }
         Ok(out)
@@ -128,4 +148,42 @@ pub async fn paragraph_set(
         changed(engine, doc, s, vec![page], None)
     })
     .await
+}
+
+/// Starts a new paragraph at line `line` on `page`.
+#[tauri::command]
+pub async fn paragraph_split(app: tauri::AppHandle, doc: DocId, page: u32, line: String) -> Result<Changed, String> {
+    with_session(app, doc, move |engine, s| {
+        s.split_paragraph(page, &line).map_err(|e| e.to_string())?;
+        changed(engine, doc, s, vec![page], None)
+    })
+    .await
+}
+
+/// Joins paragraph `lower` to paragraph `upper` above it on `page`.
+#[tauri::command]
+pub async fn paragraph_join(
+    app: tauri::AppHandle,
+    doc: DocId,
+    page: u32,
+    upper: String,
+    lower: String,
+) -> Result<Changed, String> {
+    with_session(app, doc, move |engine, s| {
+        s.join_paragraphs(page, &upper, &lower).map_err(|e| e.to_string())?;
+        changed(engine, doc, s, vec![page], None)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_cross_as_rotated_fractions() {
+        // Under /Rotate 90 or 270 the corners arrive swapped.
+        assert_eq!(rect_from_corners([0.9, 0.1], [0.7, 0.3]), [0.7, 0.1, 0.9, 0.3]);
+        assert_eq!(rect_from_corners([0.1, 0.2], [0.5, 0.6]), [0.1, 0.2, 0.5, 0.6]);
+    }
 }
