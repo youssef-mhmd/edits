@@ -11,7 +11,7 @@
 //! order (left to right for ordinary text); right-to-left reading order is
 //! M8's.
 
-use super::{Element, PageContent};
+use super::{Element, PageContent, PathEl};
 
 /// A glyph: its element (a text run) and its index in the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,23 +316,81 @@ pub fn layout(content: &PageContent) -> Layout {
             });
         }
     }
-    // Thin horizontal lines (table borders, separators): [x0, x1, y].
+    // Horizontal rules: [x0, x1, y]. Thin lines (table borders,
+    // separators), and the top and bottom edges of outlined boxes (cells
+    // drawn one by one, wider than tall). Shading alone is not a border:
+    // Word fills a box behind every line of a shaded cell.
     let rules: Vec<[f32; 3]> = content
         .elements
         .iter()
-        .filter_map(|e| match e {
-            Element::Path(p) if p.bbox[3] - p.bbox[1] <= 1.5 && p.bbox[2] - p.bbox[0] >= 3.0 => {
-                Some([p.bbox[0], p.bbox[2], (p.bbox[1] + p.bbox[3]) / 2.0])
+        .flat_map(|e| match e {
+            Element::Path(p) if p.bbox[2] - p.bbox[0] >= 3.0 => {
+                let b = p.bbox;
+                if b[3] - b[1] <= 1.5 {
+                    vec![[b[0], b[2], (b[1] + b[3]) / 2.0]]
+                } else if !p.stroke || b[2] - b[0] < 2.0 * (b[3] - b[1]) {
+                    // Shading, or a box about as tall as wide: a checkbox.
+                    Vec::new()
+                } else {
+                    vec![[b[0], b[2], b[1]], [b[0], b[2], b[3]]]
+                }
             }
+            _ => Vec::new(),
+        })
+        .collect();
+    // Vertical borders: [x, y0, y1]. Thin vertical lines, and the sides of
+    // drawn boxes that another box shares, as table cells do, along the
+    // stretch where the two sit side by side. A box on its own (a word
+    // shaded or framed) is not a border.
+    let upright: Vec<[f32; 4]> = content
+        .elements
+        .iter()
+        .filter_map(|e| match e {
+            Element::Path(p) if p.bbox[3] - p.bbox[1] >= 3.0 => Some(p.bbox),
             _ => None,
         })
+        .collect();
+    let boxes: Vec<[f32; 4]> = upright.iter().copied().filter(|b| b[2] - b[0] > 1.5).collect();
+    let shared = |x: f32, b: &[f32; 4], right: bool| -> Vec<[f32; 3]> {
+        boxes
+            .iter()
+            .filter(|o| {
+                let edge = if right { o[0] } else { o[2] };
+                (edge - x).abs() <= 1.5 && o[1] < b[3] && o[3] > b[1]
+            })
+            .map(|o| [x, b[1].max(o[1]), b[3].min(o[3])])
+            .collect()
+    };
+    let walls: Vec<[f32; 3]> = upright
+        .iter()
+        .flat_map(|b| {
+            if b[2] - b[0] <= 1.5 {
+                vec![[(b[0] + b[2]) / 2.0, b[1], b[3]]]
+            } else {
+                let mut w = shared(b[0], b, false);
+                w.extend(shared(b[2], b, true));
+                w
+            }
+        })
+        .collect();
+    // Small shapes and pictures: bullets drawn rather than typed.
+    let marks: Vec<[f32; 4]> = content
+        .elements
+        .iter()
+        .filter_map(|e| match e {
+            Element::Path(PathEl { bbox, fill: true, .. }) | Element::Form { bbox, .. } => Some(*bbox),
+            Element::Image(i) => Some(i.bbox),
+            _ => None,
+        })
+        .filter(|b| b[2] - b[0] > 0.5 && b[3] - b[1] > 0.5 && b[2] - b[0] < 12.0 && b[3] - b[1] < 12.0)
         .collect();
     let mut out = Layout::default();
     for ((angle, invisible), (mut glyphs, dir)) in groups {
         join_parts(&mut glyphs);
         let first = out.lines.len();
         for cluster in marks_join(baselines(glyphs)) {
-            for line in split(cluster) {
+            // Borders are in user space; they split horizontal text.
+            for line in split(cluster, if angle == 0 { &walls } else { &[] }) {
                 let mut line = make_line(line, dir, invisible);
                 line.font = main_font(content, &line);
                 out.lines.push(line);
@@ -341,7 +399,9 @@ pub fn layout(content: &PageContent) -> Layout {
         let lines: Vec<usize> = (first..out.lines.len()).collect();
         // Rules are in user space; they apply to horizontal text.
         let rules: &[[f32; 3]] = if angle == 0 { &rules } else { &[] };
-        out.paragraphs.extend(paragraphs(&out.lines, &lines, rules));
+        let marks: &[[f32; 4]] = if angle == 0 { &marks } else { &[] };
+        let walls: &[[f32; 3]] = if angle == 0 { &walls } else { &[] };
+        out.paragraphs.extend(paragraphs(&out.lines, &lines, Borders { rules, walls, marks }));
     }
     out
 }
@@ -464,14 +524,21 @@ fn baselines(mut glyphs: Vec<G>) -> Vec<Vec<G>> {
 }
 
 /// A baseline's glyphs in order, split where a gap is too wide to be one line.
-fn split(mut c: Vec<G>) -> Vec<Vec<G>> {
+fn split(mut c: Vec<G>, walls: &[[f32; 3]]) -> Vec<Vec<G>> {
     c.sort_by(|a, b| a.t.total_cmp(&b.t));
     let mut out: Vec<Vec<G>> = Vec::new();
     let mut end = f32::NEG_INFINITY;
+    // Where the last glyph with ink ends: a border after it, before the
+    // next glyph's ink, ends the line (a cell's side).
+    let mut ink_end = f32::NEG_INFINITY;
     for g in c {
         let gap = g.t - end;
+        let mid = (g.bbox[1] + g.bbox[3]) / 2.0;
+        let walled = !blank(&g.text)
+            && g.t - ink_end >= 1.0
+            && walls.iter().any(|w| w[0] > ink_end - 0.5 && w[0] < g.t + 0.5 && mid > w[1] && mid < w[2]);
         match out.last_mut() {
-            Some(line) if gap <= SPLIT_GAP * g.size.max(line[0].size) || blank(&g.text) => {
+            Some(line) if !walled && (gap <= SPLIT_GAP * g.size.max(line[0].size) || blank(&g.text)) => {
                 end = end.max(g.t + g.adv);
                 line.push(g);
             }
@@ -479,6 +546,9 @@ fn split(mut c: Vec<G>) -> Vec<Vec<G>> {
                 end = g.t + g.adv;
                 out.push(vec![g]);
             }
+        }
+        if let Some(g) = out.last().and_then(|l| l.last()).filter(|g| !blank(&g.text)) {
+            ink_end = g.t + g.adv;
         }
     }
     // Spaces at the end are not part of the line, and spaces alone are no line.
@@ -684,7 +754,88 @@ pub(crate) fn from_start(l: &Line) -> Line {
     Line { start: -l.end, end: -l.start, text: l.logical.clone(), ..l.clone() }
 }
 
-fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragraph> {
+/// True if the text starts with a short label and a colon ("Browser:",
+/// "Operating System:", "التاريخ :"): one to three words, each starting
+/// with a capital or in a script without case, then something after.
+fn starts_label(text: &str) -> bool {
+    text.split_once(':').is_some_and(|(label, rest)| !rest.trim().is_empty() && is_label(label))
+}
+
+/// True if the line is only a label and a colon, with a blank after it to
+/// fill in ("Observers:").
+fn blank_label(text: &str) -> bool {
+    text.trim_end().strip_suffix(':').is_some_and(|label| !label.contains(':') && is_label(label))
+}
+
+fn is_label(label: &str) -> bool {
+    let words: Vec<&str> = label.split_whitespace().collect();
+    (1..=3).contains(&words.len())
+        && label.chars().count() <= 25
+        && words.iter().all(|w| {
+            w.chars().all(char::is_alphabetic)
+                && w.chars().next().is_some_and(|c| c.is_uppercase() || (!c.is_lowercase() && c.is_alphabetic()))
+        })
+}
+
+/// True if a small shape sits just before the line's start at text
+/// height: a bullet drawn, not typed.
+fn bulleted(l: &Line, marks: &[[f32; 4]]) -> bool {
+    let em = l.size.max(1.0);
+    marks.iter().any(|m| {
+        let (w, h) = (m[2] - m[0], m[3] - m[1]);
+        let mid = (m[1] + m[3]) / 2.0;
+        let before = if l.rtl { m[0] - l.bbox[2] } else { l.bbox[0] - m[2] };
+        w <= 0.8 * em
+            && h <= 0.8 * em
+            && before > 0.0
+            && before < 2.0 * em
+            && mid > l.baseline
+            && mid < l.baseline + 0.8 * em
+    })
+}
+
+/// What the page draws that tells blocks apart: horizontal rules
+/// [x0, x1, y], vertical borders [x, y0, y1] and drawn bullets.
+struct Borders<'a> {
+    rules: &'a [[f32; 3]],
+    walls: &'a [[f32; 3]],
+    marks: &'a [[f32; 4]],
+}
+
+/// How wide a centred line around `centre` could be on the page: as far
+/// as the nearest text or border beside the lines between `top` and
+/// `bottom` (baselines), or the page's text, on the nearer side.
+fn room(lines: &[Line], ids: &[usize], skip: &[usize], walls: &[[f32; 3]], centre: f32, top: f32, bottom: f32) -> f32 {
+    let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
+    for &j in ids {
+        left = left.min(lines[j].start);
+        right = right.max(lines[j].end);
+    }
+    for &j in ids {
+        let m = &lines[j];
+        if skip.contains(&j) || m.baseline < bottom - 0.5 * m.size || m.baseline > top + 0.5 * m.size {
+            continue;
+        }
+        if m.end <= centre {
+            left = left.max(m.end);
+        } else if m.start >= centre {
+            right = right.min(m.start);
+        }
+    }
+    for w in walls {
+        if w[1] < top && w[2] > bottom {
+            if w[0] <= centre {
+                left = left.max(w[0]);
+            } else {
+                right = right.min(w[0]);
+            }
+        }
+    }
+    2.0 * (centre - left).min(right - centre)
+}
+
+fn paragraphs(lines: &[Line], ids: &[usize], borders: Borders) -> Vec<Paragraph> {
+    let Borders { rules, walls, marks } = borders;
     let original = lines;
     let mirrored: Vec<Line> = lines.iter().map(from_start).collect();
     let lines = &mirrored[..];
@@ -719,12 +870,30 @@ fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragrap
                 })
         })
         .collect();
+    // Fields: labelled lines with another labelled line next to them,
+    // starting where they start or centred where they are.
+    let labelled: Vec<bool> =
+        (0..lines.len()).map(|i| on_page[i] && (starts_label(&lines[i].text) || blank_label(&lines[i].text))).collect();
+    let field: Vec<bool> = (0..lines.len())
+        .map(|i| {
+            let l = &lines[i];
+            labelled[i]
+                && ids.iter().any(|&j| {
+                    let m = &lines[j];
+                    j != i
+                        && labelled[j]
+                        && ((m.start - l.start).abs() < 0.5 * l.size
+                            || ((m.start + m.end) - (l.start + l.end)).abs() / 2.0 < 0.5 * l.size)
+                        && (m.baseline - l.baseline).abs() <= 2.5 * l.size.max(m.size)
+                })
+        })
+        .collect();
     // Each paragraph's lines, and where joining a line was unsure.
     let mut paras: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
     for &i in &order {
         let l = &lines[i];
         let mut best: Option<(usize, f32, bool)> = None;
-        let item = starts_item(&l.text);
+        let item = starts_item(&l.text) || bulleted(&original[i], marks) || field[i];
         // A dash may go on with the sentence above rather than start an item.
         let dash = item && l.text.starts_with(['\u{2014}', '\u{2013}']);
         if !item || dash {
@@ -805,6 +974,25 @@ fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragrap
                     let word = l.text.split_whitespace().next().map_or(0, |w| w.chars().count());
                     let right = para.iter().map(|&k| lines[k].end).fold(l.end, f32::max);
                     if word > 0 && right - last.end > per_char * (word as f32 + 1.0) + 0.5 * em {
+                        continue;
+                    }
+                }
+                // Centred lines: the line above was ended on purpose when
+                // this line's first word would have fitted beside it with
+                // room to spare (a report's header, one line a statement).
+                // A line of punctuation alone ("?") is no statement.
+                if centred && l.text.chars().any(char::is_alphanumeric) {
+                    let width = |k: usize| lines[k].end - lines[k].start;
+                    let per_char = width(i) / l.text.chars().count().max(1) as f32;
+                    let word = l.text.split_whitespace().next().map_or(0, |w| w.chars().count());
+                    let above = *para.last().unwrap();
+                    let centre = (original[above].start + original[above].end) / 2.0;
+                    let mut skip = para.clone();
+                    skip.push(i);
+                    let (top, bottom) = (original[para[0]].baseline, l.baseline);
+                    let space = room(original, ids, &skip, walls, centre, top, bottom)
+                        .max(para.iter().map(|&k| width(k)).fold(width(i), f32::max));
+                    if word > 0 && space - width(above) > per_char * (word as f32 + 1.0) + 2.0 * em {
                         continue;
                     }
                 }
@@ -974,6 +1162,241 @@ mod tests {
     }
 
     #[test]
+    fn rows_drawn_as_boxes_stay_apart() {
+        // A seating list as a report generator draws it (geometry from a
+        // real file): every cell outlined on its own (re S) and shaded
+        // (re f), rows 14.2 pt apart, a name cell and a code cell side by
+        // side with the text 4 pt inside each border.
+        let mut src = String::new();
+        let names = ["Ahmed Mohamed Fathy Abou", "Ahmed Mohamed Soliman Ali", "Ahmed Mohamed Abdel Moaty"];
+        for (k, name) in names.iter().enumerate() {
+            let base = 621.0 - 14.2 * k as f32;
+            let (y, h) = (base - 3.7, 14.2);
+            for (x, w) in [(100.0, 155.0), (255.0, 50.0)] {
+                src += &format!("1 1 1 rg {x} {y} {w} {h} re f 0 0 0 RG {x} {y} {w} {h} re S ");
+            }
+            src += &format!("BT /F1 10 Tf 104 {base} Td ({name}) Tj 155 0 Td (2025021{k}) Tj ET ");
+        }
+        let l = lay(src.as_bytes());
+        assert_eq!(
+            l.lines.len(),
+            6,
+            "names and codes are separate lines: {:?}",
+            l.lines.iter().map(|l| &l.text).collect::<Vec<_>>()
+        );
+        assert_eq!(l.paragraphs.len(), 6, "{:?}", firsts(&l));
+        // A box around a whole paragraph does not cut it.
+        let l = lay(b"70 670 230 44 re S BT /F1 10 Tf 12 TL 76 700 Td (A paragraph inside a box that) Tj T* (goes on to a second line here) Tj T* (and ends on its third line.) Tj ET");
+        assert_eq!(l.paragraphs.len(), 1, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_cell_border_between_words_ends_the_line() {
+        // Name, code and row number in three outlined cells with the text
+        // 2 to 3 pt from each border, as in a real seating list: three
+        // lines a row, not one. Where the name ends is measured first.
+        let end = |s: &str| lay(format!("BT /F1 10 Tf 104 621 Td ({s}) Tj ET").as_bytes()).lines[0].end;
+        let mut src = String::new();
+        for (k, (name, code)) in
+            [("Ahmed Mohamed Salem", "20250214"), ("Ahmed Mohsen Ezzat", "20250237")].iter().enumerate()
+        {
+            let base = 621.0 - 14.2 * k as f32;
+            let border = end(name) + 2.0;
+            let num = border + 3.0 + (end(code) - 104.0) + 2.0;
+            for (x0, x1) in [(100.0, border), (border, num), (num, num + 12.0)] {
+                src += &format!("{x0} {} {} 14.2 re S ", base - 3.7, x1 - x0);
+            }
+            src += &format!(
+                "BT /F1 10 Tf 104 {base} Td ({name}) Tj ET BT /F1 10 Tf {} {base} Td ({code}) Tj ET BT /F1 10 Tf {} {base} Td ({}) Tj ET ",
+                border + 3.0,
+                num + 3.0,
+                k + 1
+            );
+        }
+        let l = lay(src.as_bytes());
+        let texts: Vec<&str> = l.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts.len(), 6, "{texts:?}");
+        assert_eq!(l.paragraphs.len(), 6, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_box_behind_one_word_does_not_cut_the_line() {
+        // A worksheet shades the word it is about: a box filled and
+        // outlined 2 pt around one word in the middle of a sentence
+        // (geometry from a real Arabic grammar page). The line stays one.
+        let end = |s: &str| lay(format!("BT /F1 18 Tf 100 455 Td ({s}) Tj ET").as_bytes()).lines[0].end;
+        let (a, b) = (end("Stays"), end("Stays the"));
+        let (x0, x1) = (a + 2.0, b + 2.0);
+        let src = format!(
+            "0.9 0.9 1 rg {x0} 448 {w} 21.5 re f 0 0 1 RG {x0} 448 {w} 21.5 re S \
+             BT /F1 18 Tf 100 455 Td (Stays the nation, dearest of all) Tj ET",
+            w = x1 - x0
+        );
+        let l = lay(src.as_bytes());
+        let texts: Vec<&str> = l.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["Stays the nation, dearest of all"]);
+    }
+
+    #[test]
+    fn shapes_touching_only_below_the_text_do_not_cut_it() {
+        // A figure (from a real paper): the label "weight layer", a curved
+        // arrow whose box begins between its two words, and a small circle
+        // touching that box far below the label. They share an edge only
+        // down there, so the label is one line.
+        // "weight" ends at 157.5 and "layer" starts at 159.1, as there.
+        let w = lay(b"BT /F1 7.3 Tf 100 690.7 Td (weight) Tj ET").lines[0].end - 100.0;
+        let src = format!(
+            "129 686.7 53.1 12.3 re S 159.57 649.9 m 204.3 680 l 159.57 707.1 l S 151.4 645.8 8.17 8.2 re S \
+             BT /F1 7.3 Tf {} 690.7 Td (weight) Tj ET BT /F1 7.3 Tf 159.1 690.7 Td (layer) Tj ET",
+            157.5 - w
+        );
+        let l = lay(src.as_bytes());
+        let texts: Vec<&str> = l.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["weight layer"]);
+    }
+
+    #[test]
+    fn checkboxes_are_not_cell_borders() {
+        // A question with Yes and No boxes under a heading (geometry from
+        // a real form): the boxes change nothing about the grouping.
+        let text = "BT /F1 10 Tf 36 113.8 Td (4. MINORS - Provide details regarding any registrants who are currently minors.) Tj ET \
+                    BT /F1 10 Tf 36 96.4 Td (Is there a minor named on the bonds? Yes) Tj ET \
+                    BT /F1 10 Tf 288 96.4 Td (No) Tj ET BT /F1 10 Tf 36 79.1 Td (What is the minor's:) Tj ET";
+        let group = |s: &str| {
+            let l = lay(s.as_bytes());
+            l.paragraphs
+                .iter()
+                .map(|p| p.lines.iter().map(|&i| l.lines[i].text.clone()).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let boxes = "216 93.8 14.9 14.2 re S 262.4 93 14.9 14.3 re S ";
+        assert_eq!(group(&format!("{boxes}{text}")), group(text));
+    }
+
+    #[test]
+    fn shading_behind_each_line_does_not_cut_the_paragraph() {
+        // Word fills a box behind every line of a shaded table cell, the
+        // boxes edge to edge with no outline (geometry from a real form):
+        // the header "ISSUE DATE / (Exact date or a / range of dates)" is
+        // still one paragraph.
+        let text = "BT /F1 8 Tf 43.6 573.6 Td (ISSUE DATE) Tj ET BT /F1 8 Tf 39.2 563.4 Td (\\(Exact date or a) Tj ET \
+                    BT /F1 8 Tf 40.7 553.4 Td (range of dates\\)) Tj ET";
+        assert_eq!(lay(text.as_bytes()).paragraphs.len(), 1, "without the shading");
+        let src = format!("1 1 1 rg 37 571.4 61.2 11.1 re f 37 561.5 61.2 9.9 re f 37 551.4 61.2 10.1 re f {text}");
+        let l = lay(src.as_bytes());
+        assert_eq!(l.paragraphs.len(), 1, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn bullets_drawn_as_shapes_start_items() {
+        // Slides (Beamer) draw bullets as small shapes, not characters
+        // (geometry from a real slide: 5 pt discs 5.5 pt left of the text).
+        let disc = |y: f32| format!("q 1 0 0 1 25.7 {y} cm 0 0 5.1 5.1 re f Q ");
+        let mut src = String::new();
+        for y in [165.5, 149.0, 118.9] {
+            src += &disc(y);
+        }
+        src += "BT /F1 10.9 Tf 36.3 165.3 Td (A linear data structure.) Tj ET \
+                BT /F1 10.9 Tf 36.3 148.8 Td (Follows the LIFO principle:) Tj ET \
+                BT /F1 10.9 Tf 36.3 135.2 Td (Last In, First Out.) Tj ET \
+                BT /F1 10.9 Tf 36.3 118.7 Td (Insertion and deletion happen at one end) Tj ET \
+                BT /F1 10.9 Tf 36.3 105.2 Td (only, called the top.) Tj ET";
+        let l = lay(src.as_bytes());
+        assert_eq!(
+            firsts(&l),
+            ["A linear data structure.", "Follows the LIFO principle:", "Insertion and deletion happen at one end"],
+        );
+    }
+
+    #[test]
+    fn a_run_of_labelled_lines_are_fields() {
+        // From a real survey printout: "Label: value" lines one under the
+        // other are separate fields; a value that wraps stays with its label.
+        let l = lay(b"BT /F1 10 Tf 12 TL 72 700 Td (This question will not be displayed to the recipient.) Tj T* (Browser: Chrome) Tj T* (Version: 71.0.3578.98) Tj T* (Operating System: Macintosh) Tj T* (User Agent: Mozilla/5.0 \\(Macintosh; Intel Mac OS X 10_13_6\\)) Tj T* (AppleWebKit/537.36 \\(KHTML, like Gecko\\) Chrome/71.0) Tj ET");
+        assert_eq!(
+            firsts(&l),
+            [
+                "This question will not be displayed to the recipient.",
+                "Browser: Chrome",
+                "Version: 71.0.3578.98",
+                "Operating System: Macintosh",
+                "User Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_6)"
+            ]
+        );
+        // One labelled line inside prose does not split it.
+        let l = lay(b"BT /F1 10 Tf 12 TL 72 700 Td (The results of the study were mixed and the) Tj T* (Note: the second set of samples was smaller) Tj T* (than the first, so the numbers are not equal.) Tj ET");
+        assert_eq!(l.paragraphs.len(), 1, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_stack_of_centred_lines_are_separate() {
+        // A report's header (geometry from a real seating list): five
+        // centred lines, each far shorter than the page, above a table
+        // that spans it. Each line was ended on purpose.
+        let width = |s: &str| {
+            let l = lay(format!("BT /F1 10.1 Tf 100 700 Td ({s}) Tj ET").as_bytes()).lines[0].clone();
+            l.end - l.start
+        };
+        let header = [
+            "Seating plan for the first term exams 2026-2027",
+            "Computing programme",
+            "Course (Algorithms and Data Structures) (BCS214)",
+            "Date: 10/11/2026 Time: from 12:00 to 13:00",
+            "Room: number 1 Building B Place: B4-CLAB1",
+        ];
+        let mut src = String::new();
+        for (k, s) in header.iter().enumerate() {
+            src += &format!("BT /F1 10.1 Tf {} {} Td ({s}) Tj ET ", 297.7 - width(s) / 2.0, 785.1 - 11.5 * k as f32);
+        }
+        src += "BT /F1 10.1 Tf 36 691.9 Td (Signature) Tj ET BT /F1 10.1 Tf 530 691.9 Td (No.) Tj ET";
+        let l = lay(src.as_bytes());
+        assert_eq!(&firsts(&l)[..5], header, "{:?}", firsts(&l));
+        // The same header as drawn there, its last three lines near one
+        // width (scaled to the file's x ranges): the labelled lines are
+        // fields, centred one under the other.
+        let ranges = [(200.2, 392.9), (198.7, 397.0), (203.8, 391.8)];
+        let mut src = String::new();
+        for (k, (s, (x0, x1))) in header[2..].iter().zip(ranges).enumerate() {
+            let tz = 100.0 * (x1 - x0) / width(s);
+            src += &format!("BT /F1 10.1 Tf {tz} Tz {x0} {} Td ({s}) Tj ET ", 762.1 - 11.5 * k as f32);
+        }
+        src += "BT /F1 10.1 Tf 36 691.9 Td (Signature) Tj ET BT /F1 10.1 Tf 530 691.9 Td (No.) Tj ET";
+        let l = lay(src.as_bytes());
+        assert_eq!(&firsts(&l)[..3], &header[2..], "{:?}", firsts(&l));
+        // A centred title that fills the page and wraps stays one.
+        let title = ["A centred title long enough that it has to go on", "to a second line"];
+        let mut src = String::new();
+        for (k, s) in title.iter().enumerate() {
+            src += &format!(
+                "BT /F1 22 Tf {} {} Td ({s}) Tj ET ",
+                297.7 - width(s) * 22.0 / 10.1 / 2.0,
+                700.0 - 26.0 * k as f32
+            );
+        }
+        src += "BT /F1 10.1 Tf 36 600 Td (Signature) Tj ET BT /F1 10.1 Tf 530 600 Td (No.) Tj ET";
+        assert_eq!(lay(src.as_bytes()).paragraphs.len(), 3);
+    }
+
+    #[test]
+    fn a_centred_mark_on_its_own_line_stays_with_the_title() {
+        // A slide title (geometry from a real lecture): "What is Problem /
+        // Solving" and a large "?" centred on a line of its own. A line of
+        // punctuation alone is not a statement of its own.
+        let l =
+            lay(b"BT /F1 48 Tf 367.1 180.3 Td (What is Problem) Tj ET BT /F1 48 Tf 454.9 122.7 Td (Solving) Tj ET \
+                      BT /F1 48 Tf 516 65.1 Td (?) Tj ET");
+        assert_eq!(l.paragraphs.len(), 1, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_label_with_a_blank_after_it_is_a_field() {
+        // A report's footer (geometry from a real seating list): a line of
+        // totals with labels, and below it a label with a blank to fill in.
+        let l = lay(b"BT /F1 10.1 Tf 14.9 TL 243 228.9 Td (Total: Present: 28 Absent: 2) Tj T* (Observers:) Tj ET");
+        assert_eq!(firsts(&l), ["Total: Present: 28 Absent: 2", "Observers:"]);
+    }
+
+    #[test]
     fn narrow_prose_columns_keep_their_paragraphs() {
         // Two columns 140 pt wide with a 14 pt gutter, lines that fill
         // them and start with capitals: prose, not table cells.
@@ -1090,8 +1513,9 @@ mod tests {
         let l = lay(src);
         assert_eq!(l.paragraphs.len(), 1);
         assert_eq!(l.paragraphs[0].align, Align::Justify);
-        // Centred on 300: widths 33.35, 77.26 and 22.23.
-        let src = b"BT /F1 10 Tf 283.325 700 Td (centred) Tj ET BT /F1 10 Tf 261.37 688 Td (a longer line here) Tj ET             BT /F1 10 Tf 288.885 676 Td (short) Tj ET";
+        // Centred on 300: widths 77.26, 51.69 and 22.23 (each next word
+        // would not have fitted on the line above).
+        let src = b"BT /F1 10 Tf 261.37 700 Td (a longer line here) Tj ET BT /F1 10 Tf 274.155 688 Td (centred line) Tj ET             BT /F1 10 Tf 288.885 676 Td (short) Tj ET";
         let l = lay(src);
         assert_eq!(l.paragraphs.len(), 1);
         assert_eq!(l.paragraphs[0].align, Align::Center);

@@ -128,10 +128,16 @@
       "$2,200 . . . . . . . . . . . . . . . . . ."
     ],
     [
-      "3(a) $"
+      "3(a)"
     ],
     [
-      "3(b) $"
+      "$"
+    ],
+    [
+      "3(b)"
+    ],
+    [
+      "$"
     ],
     [
       "(b) Multiply the number of other dependents by $500 . . ."
@@ -141,7 +147,10 @@
       "total here . . . . . . . . . . . . . . . . . . . . . . . . . ."
     ],
     [
-      "3 $"
+      "3"
+    ],
+    [
+      "$"
     ],
     [
       "(a) Other income (not from jobs). If you want tax withheld for other income you",
@@ -154,7 +163,10 @@
       "Adjustments"
     ],
     [
-      "4(a) $"
+      "4(a)"
+    ],
+    [
+      "$"
     ],
     [
       "(b) Deductions. Use the Deductions Worksheet on page 4 to determine the amount of",
@@ -162,13 +174,19 @@
       "your withholding will be based on the standard deduction.) Enter the result here . ."
     ],
     [
-      "4(b) $"
+      "4(b)"
+    ],
+    [
+      "$"
     ],
     [
       "(c) Extra withholding. Enter any additional tax you want withheld each pay period . ."
     ],
     [
-      "4(c) $"
+      "4(c)"
+    ],
+    [
+      "$"
     ],
     [
       "Exempt from",

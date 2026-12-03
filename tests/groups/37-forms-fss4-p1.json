@@ -37,7 +37,10 @@
       "3 Executor, administrator, trustee, “care of” name"
     ],
     [
-      "4a Mailing address (room, apt., suite no. and street, or P.O. box) 5a Street address (if different) (Don’t enter a P.O. box.)"
+      "4a Mailing address (room, apt., suite no. and street, or P.O. box)"
+    ],
+    [
+      "5a Street address (if different) (Don’t enter a P.O. box.)"
     ],
     [
       "4b City, state, and ZIP code (if foreign, see instructions)"
@@ -178,9 +181,10 @@
       "11 Date business started or acquired (month, day, year). See instructions."
     ],
     [
-      "13 Highest number of employees expected in the next 12 months (enter -0- if none). 14 If you expect your employment tax liability to be $1,000 or less in a"
+      "13 Highest number of employees expected in the next 12 months (enter -0- if none)."
     ],
     [
+      "14 If you expect your employment tax liability to be $1,000 or less in a",
       "full calendar year and want to file Form 944 annually instead of Forms",
       "941 quarterly, check here. (Your employment tax liability will generally",
       "be $1,000 or less if you expect to pay $5,000 or less, $6,536 or less if",
@@ -268,16 +272,20 @@
     ],
     [
       "Third",
-      "Party"
+      "Party",
+      "Designee"
     ],
     [
-      "Designee Address and ZIP code"
+      "Address and ZIP code"
     ],
     [
       "Designee’s fax number (include area code)"
     ],
     [
-      "Under penalties of perjury, I declare that I have examined this application, and to the best of my knowledge and belief, it is true, correct, and complete. Applicant’s telephone number (include area code)"
+      "Under penalties of perjury, I declare that I have examined this application, and to the best of my knowledge and belief, it is true, correct, and complete."
+    ],
+    [
+      "Applicant’s telephone number (include area code)"
     ],
     [
       "Name and title (type or print clearly)"

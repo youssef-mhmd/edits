@@ -37,13 +37,19 @@
       "First Name (Given Name)"
     ],
     [
-      "Middle Initial (if any) Other Last Names Used (if any)"
+      "Middle Initial (if any)"
+    ],
+    [
+      "Other Last Names Used (if any)"
     ],
     [
       "Address (Street Number and Name)"
     ],
     [
-      "Apt. Number (if any) City or Town"
+      "Apt. Number (if any)"
+    ],
+    [
+      "City or Town"
     ],
     [
       "State"
