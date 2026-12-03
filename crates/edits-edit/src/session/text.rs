@@ -297,7 +297,7 @@ impl Session {
                 mixed: false,
                 scan: true,
                 edited: true,
-                lines: Vec::new(),
+                lines: vec![ParaLine { key: e.id.clone(), bbox: b }],
                 unsure: Vec::new(),
             });
         }

@@ -107,6 +107,8 @@ const MAX_LEADING: f32 = 1.75;
 /// them on their baseline, less than `CELL_GAP` away, are table cells.
 const CELL_WIDTH: f32 = 18.0;
 const CELL_GAP: f32 = 40.0;
+/// A cell fills less than this share of the way to the next cell's start.
+const CELL_FILL: f32 = 0.6;
 
 /// The text ends a sentence or introduces what follows.
 fn ends_sentence(text: &str) -> bool {
@@ -692,19 +694,28 @@ fn paragraphs(lines: &[Line], ids: &[usize], rules: &[[f32; 3]]) -> Vec<Paragrap
         lines[b].baseline.total_cmp(&lines[a].baseline).then(lines[a].start.total_cmp(&lines[b].start))
     });
     // Table cells: short lines with another line beside them on their
-    // baseline. Cells are not joined down a column.
+    // baseline, filling little of the way to it (prose in narrow columns
+    // fills its column). Measured on the page, so either direction
+    // compares. Cells are not joined down a column.
+    let mut on_page = vec![false; lines.len()];
+    for &i in ids {
+        on_page[i] = true;
+    }
     let cell: Vec<bool> = (0..lines.len())
         .map(|i| {
-            let l = &lines[i];
-            ids.contains(&i)
+            let (l, b) = (&lines[i], original[i].bbox);
+            on_page[i]
                 && l.end - l.start < CELL_WIDTH * l.size
                 && ids.iter().any(|&j| {
-                    let m = &lines[j];
+                    let (m, c) = (&lines[j], original[j].bbox);
+                    let gap = (c[0] - b[2]).max(b[0] - c[2]);
+                    let pitch = (c[0] - b[0]).abs().max((c[2] - b[2]).abs());
                     j != i
                         && (m.size - l.size).abs() <= 0.1 * l.size.max(m.size)
                         && (m.baseline - l.baseline).abs() <= SAME_BASELINE * l.size.max(m.size)
-                        && (m.end <= l.start || m.start >= l.end)
-                        && (m.start - l.end).max(l.start - m.end) < CELL_GAP * l.size
+                        && gap >= 0.0
+                        && gap < CELL_GAP * l.size
+                        && b[2] - b[0] < CELL_FILL * pitch
                 })
         })
         .collect();
@@ -960,6 +971,16 @@ mod tests {
             BT /F1 10 Tf 72 688 Td (North) Tj 128 0 Td (1,200) Tj ET");
         assert_eq!(l.lines.len(), 4);
         assert_eq!(l.paragraphs.len(), 4, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn narrow_prose_columns_keep_their_paragraphs() {
+        // Two columns 140 pt wide with a 14 pt gutter, lines that fill
+        // them and start with capitals: prose, not table cells.
+        let l = lay(b"BT /F1 10 Tf 12 TL 72 700 Td (The town council met on the) Tj T* (Monday to hear the plans for) Tj T* (Library repairs and asked for) Tj T* (Mayor Jones to report back.) Tj ET \
+            BT /F1 10 Tf 12 TL 226 700 Td (Residents filled the hall and) Tj T* (Several of them spoke about) Tj T* (Parking near the old school) Tj T* (Before the vote was taken.) Tj ET");
+        assert_eq!(l.lines.len(), 8);
+        assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
     }
 
     #[test]

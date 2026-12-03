@@ -265,6 +265,7 @@ impl Session {
             .map(|(i, l)| Paragraph {
                 id: format!("ocr{k}.{i}"),
                 style: scan_style(&[l.bbox], &l.text, [0.0; 3], None),
+                lines: vec![super::ParaLine { key: format!("ocr{k}.{i}"), bbox: l.bbox }],
                 text: l.text,
                 bbox: l.bbox,
                 refused: None,
@@ -273,7 +274,6 @@ impl Session {
                 mixed: false,
                 scan: true,
                 edited: false,
-                lines: Vec::new(),
                 unsure: Vec::new(),
             })
             .collect()
@@ -402,6 +402,11 @@ mod tests {
         s.set_page_text(1, vec![(0, layer)]).unwrap();
         let lines = s.paragraphs(0).unwrap().into_iter().filter(|p| p.scan).collect::<Vec<_>>();
         assert_eq!(lines.len(), 2);
+        // Each recognised line is one line the interface can point at.
+        for p in &lines {
+            assert_eq!(p.lines.len(), 1, "{}", p.text);
+            assert_eq!((p.lines[0].key.as_str(), p.lines[0].bbox), (p.id.as_str(), p.bbox));
+        }
         let first = lines.iter().find(|p| p.text == "سلام").unwrap().id.clone();
         let look = ScanLook {
             paper: [0.9, 0.9, 0.85],
@@ -412,7 +417,10 @@ mod tests {
         };
         s.set_scan_text(0, &first, "سلامٌ", &look).unwrap();
         let now = s.paragraphs(0).unwrap();
-        assert!(now.iter().any(|p| p.edited && p.text == "سلامٌ"));
+        assert!(
+            now.iter().any(|p| p.edited && p.text == "سلامٌ" && p.lines.len() == 1),
+            "a correction can be opened again"
+        );
         assert_eq!(now.iter().filter(|p| p.scan && !p.edited).count(), 1, "the other line is still recognised");
         assert!(!s.order()[0].ocr.is_some_and(|k| ocr_lines(&s.ocr[k as usize]).iter().any(|l| l.text == "سلام")));
         // One undo step brings the line back, recognised.
