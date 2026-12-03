@@ -641,7 +641,9 @@ impl Session {
                 self.note_change(&old, &new);
                 self.order_at = b;
                 self.reindex();
-                Vec::new()
+                // Pages split or joined differently: nothing to draw, but
+                // their paragraphs are read again.
+                pages::regrouped_keys(&old, &new)
             }
             Command::Add(id) | Command::Remove(id) => {
                 let adding = matches!(c, Command::Add(_)) != backwards;

@@ -1402,7 +1402,9 @@ export class Viewer {
     if (this._tool === "etext") {
       if (!this.editor) return;
       this.selectAnnot(null);
-      void this.textEdits.down(at.page, at.fx, at.fy);
+      // Alt+click splits a paragraph at a line, or joins it to the one above.
+      if (e.altKey) void this.textEdits.regroup(at.page, at.fx, at.fy);
+      else void this.textEdits.down(at.page, at.fx, at.fy);
       return;
     }
     const boxes = this.boxEdits;

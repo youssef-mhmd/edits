@@ -96,6 +96,7 @@ for (const s of steps) {
         y,
         button: "left",
         buttons: type === "mouseReleased" ? 0 : 1,
+        modifiers: (s.alt ? 1 : 0) | (s.ctrl ? 2 : 0) | (s.shift ? 8 : 0),
         ...extra,
       });
     if (s.drag) {

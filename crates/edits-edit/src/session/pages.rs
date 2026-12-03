@@ -91,6 +91,15 @@ fn content_keys(a: &[PageSlot], b: &[PageSlot]) -> Vec<u32> {
         .collect()
 }
 
+/// The page keys whose paragraph splits and joins differ between two lists
+/// of the same layout.
+pub(super) fn regrouped_keys(a: &[PageSlot], b: &[PageSlot]) -> Vec<u32> {
+    if !same_layout(a, b) {
+        return Vec::new();
+    }
+    a.iter().zip(b).filter(|(x, y)| x.groups != y.groups).map(|(x, _)| x.key).collect()
+}
+
 /// True if the two lists show the same pages in the same places.
 pub(super) fn same_layout(a: &[PageSlot], b: &[PageSlot]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same_layout(y))

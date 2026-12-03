@@ -920,8 +920,11 @@ mod tests {
         let t = texts(&s);
         assert_eq!(t.len(), 2, "{t:?}");
         assert!(t[0].starts_with("line one") && t[1].starts_with("line three"), "{t:?}");
-        s.undo().unwrap();
+        // The page is named, so the interface reads its paragraphs again.
+        assert_eq!(s.undo().unwrap(), vec![0]);
         assert_eq!(texts(&s).len(), 1);
+        assert_eq!(s.redo().unwrap(), vec![0]);
+        assert_eq!(texts(&s).len(), 2);
     }
 
     #[test]

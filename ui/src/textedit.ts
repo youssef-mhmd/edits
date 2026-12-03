@@ -8,7 +8,9 @@
 // fractions, sizes in points.
 
 import {
+  paragraphJoin,
   paragraphSet,
+  paragraphSplit,
   paragraphsPage,
   scanSet,
   type Changed,
@@ -16,6 +18,7 @@ import {
   type ParagraphView,
 } from "./api";
 import { t, type Key } from "./i18n.svelte";
+import { iconSvg } from "./icons";
 
 /** Why a paragraph cannot be edited, in words. */
 const refusal = (p: ParagraphView) => t(`etext.no.${p.refused ?? "unknown"}` as Key);
@@ -39,9 +42,56 @@ const BAR = ".parabar";
 
 const pct = (v: number) => `${(v * 100).toFixed(4)}%`;
 
+/** How far around a line (page fraction) still counts as on it. */
+const NEAR = 0.004;
+
+/** The line under a point: its paragraph and its place in it. */
+interface Hit {
+  para: ParagraphView;
+  line: number;
+}
+
+/** The line under (fx, fy): the nearest by its middle of those whose box,
+ * grown by NEAR, holds the point. A linear scan of the page's lines. */
+export function lineAt(paras: ParagraphView[], fx: number, fy: number): Hit | null {
+  let best: Hit | null = null;
+  let dist = Infinity;
+  for (const para of paras) {
+    for (let line = 0; line < para.lines.length; line++) {
+      const r = para.lines[line].rect;
+      if (fx < r[0] - NEAR || fx > r[2] + NEAR || fy < r[1] - NEAR || fy > r[3] + NEAR) continue;
+      const d = Math.abs(fy - (r[1] + r[3]) / 2);
+      if (d < dist) {
+        dist = d;
+        best = { para, line };
+      }
+    }
+  }
+  return best;
+}
+
+/** The paragraph whose last line is right above `p`'s first line. */
+function above(paras: ParagraphView[], p: ParagraphView): ParagraphView | null {
+  const first = p.lines[0]?.rect;
+  if (!first) return null;
+  let best: ParagraphView | null = null;
+  let bottom = -Infinity;
+  for (const q of paras) {
+    const last = q.lines[q.lines.length - 1]?.rect;
+    if (q === p || !last || q.rtl !== p.rtl) continue;
+    const overlap = Math.min(last[2], first[2]) - Math.max(last[0], first[0]);
+    if (overlap > 0 && last[3] <= first[1] + NEAR && last[3] > bottom) {
+      bottom = last[3];
+      best = q;
+    }
+  }
+  return best;
+}
+
 export class TextEdits {
   private pages = new Map<number, Promise<ParagraphView[]>>();
-  private hovered: HTMLDivElement | null = null;
+  /** The outlines of the paragraph under the pointer, and its split marks. */
+  private hovered: { page: number; id: string; boxes: HTMLElement[] } | null = null;
   private editing: {
     page: number;
     para: ParagraphView;
@@ -70,49 +120,98 @@ export class TextEdits {
   }
 
   private async at(page: number, fx: number, fy: number): Promise<ParagraphView | null> {
-    const paras = await this.paragraphs(page);
-    // A little around each paragraph counts, so lines are easy to hit.
-    const m = 0.004;
-    const hits = paras.filter(
-      (p) => fx >= p.rect[0] - m && fx <= p.rect[2] + m && fy >= p.rect[1] - m && fy <= p.rect[3] + m,
-    );
-    // The smallest one: a heading inside a wide box is still found.
-    hits.sort(
-      (a, b) =>
-        (a.rect[2] - a.rect[0]) * (a.rect[3] - a.rect[1]) - (b.rect[2] - b.rect[0]) * (b.rect[3] - b.rect[1]),
-    );
-    return hits[0] ?? null;
+    return lineAt(await this.paragraphs(page), fx, fy)?.para ?? null;
   }
 
-  /** Shows the paragraph under the pointer. */
+  /** Shows the lines of the paragraph under the pointer. */
   async hover(page: number, fx: number, fy: number) {
     if (this.editing) return;
     const p = await this.at(page, fx, fy).catch(() => null);
     const layer = this.host.layer(page);
     if (!p || !layer) {
-      this.clearHover();
+      // The pointer on a split mark keeps its paragraph shown.
+      if (!this.hovered?.boxes.some((b) => b.matches(":hover"))) this.clearHover();
       return;
     }
-    let box = this.hovered;
-    if (!box || box.parentElement !== layer) {
-      this.clearHover();
-      box = document.createElement("div");
-      box.className = "tpara";
-      layer.append(box);
-      this.hovered = box;
+    const h = this.hovered;
+    if (h && h.page === page && h.id === p.id && h.boxes[0]?.parentElement === layer) return;
+    this.clearHover();
+    const boxes: HTMLElement[] = [];
+    p.lines.forEach((l, i) => {
+      const box = document.createElement("div");
+      box.className = "tline";
+      box.classList.toggle("refused", p.refused !== null);
+      box.classList.toggle("unsure-gap", p.unsure.includes(i));
+      box.title = p.refused ? refusal(p) : "";
+      place(box, l.rect);
+      boxes.push(box);
+    });
+    if (!p.refused && !p.edited) {
+      for (const i of p.unsure) {
+        const line = p.lines[i];
+        const prev = p.lines[i - 1];
+        if (!line || !prev) continue;
+        const mark = document.createElement("button");
+        mark.className = "tsplit";
+        mark.type = "button";
+        mark.setAttribute("aria-label", t("etext.split"));
+        mark.title = t("etext.split");
+        mark.innerHTML = iconSvg("snip", 12);
+        const s = mark.style;
+        s.left = pct(p.rtl ? line.rect[2] : line.rect[0]);
+        s.top = pct((prev.rect[3] + line.rect[1]) / 2);
+        if (p.rtl) mark.classList.add("rtl");
+        mark.addEventListener("mousedown", (e) => e.stopPropagation());
+        mark.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.split(page, line.key);
+        });
+        boxes.push(mark);
+      }
     }
-    box.classList.toggle("refused", p.refused !== null);
-    box.title = p.refused ? refusal(p) : "";
-    const s = box.style;
-    s.left = pct(p.rect[0]);
-    s.top = pct(p.rect[1]);
-    s.width = pct(p.rect[2] - p.rect[0]);
-    s.height = pct(p.rect[3] - p.rect[1]);
+    layer.append(...boxes);
+    this.hovered = { page, id: p.id, boxes };
   }
 
   clearHover() {
-    this.hovered?.remove();
+    for (const b of this.hovered?.boxes ?? []) b.remove();
     this.hovered = null;
+  }
+
+  /** Alt+click: on a line that is not its paragraph's first, starts a new
+   * paragraph there; on a first line, joins that paragraph to the one right
+   * above it. */
+  async regroup(page: number, fx: number, fy: number) {
+    this.finish();
+    let paras: ParagraphView[];
+    try {
+      paras = await this.paragraphs(page);
+    } catch (e) {
+      this.host.error(e);
+      return;
+    }
+    const hit = lineAt(paras, fx, fy);
+    if (!hit) return;
+    if (hit.line > 0) {
+      this.split(page, hit.para.lines[hit.line].key);
+      return;
+    }
+    const upper = above(paras, hit.para);
+    if (upper) this.apply(page, paragraphJoin(this.host.doc(), page, upper.id, hit.para.id));
+  }
+
+  private split(page: number, line: string) {
+    this.apply(page, paragraphSplit(this.host.doc(), page, line));
+  }
+
+  private apply(page: number, change: Promise<Changed>) {
+    this.clearHover();
+    change
+      .then((c) => {
+        this.forget([page]);
+        this.host.changed(c);
+      })
+      .catch((e) => this.host.error(e));
   }
 
   /** Opens the paragraph under the pointer for writing. */
@@ -316,4 +415,13 @@ export class TextEdits {
 
 function inBar(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(BAR) !== null;
+}
+
+/** Places `el` over `r` (page fractions: left, top, right, bottom). */
+function place(el: HTMLElement, r: number[]) {
+  const s = el.style;
+  s.left = pct(r[0]);
+  s.top = pct(r[1]);
+  s.width = pct(r[2] - r[0]);
+  s.height = pct(r[3] - r[1]);
 }
