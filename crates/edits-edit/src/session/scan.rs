@@ -273,6 +273,8 @@ impl Session {
                 mixed: false,
                 scan: true,
                 edited: false,
+                lines: Vec::new(),
+                unsure: Vec::new(),
             })
             .collect()
     }

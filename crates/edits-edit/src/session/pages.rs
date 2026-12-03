@@ -69,6 +69,10 @@ pub struct PageSlot {
     /// Links added, changed or deleted (index into `Session::link_lists`).
     #[serde(default)]
     pub links: Option<u32>,
+    /// Paragraph splits and joins the reader made (index into
+    /// `Session::group_lists`). They change no content.
+    #[serde(default)]
+    pub groups: Option<u32>,
 }
 
 impl PageSlot {
@@ -80,7 +84,11 @@ impl PageSlot {
 
 /// The page keys whose content differs between two lists of the same layout.
 fn content_keys(a: &[PageSlot], b: &[PageSlot]) -> Vec<u32> {
-    a.iter().zip(b).filter(|(x, y)| x != y).map(|(x, _)| x.key).collect()
+    a.iter()
+        .zip(b)
+        .filter(|(x, y)| PageSlot { groups: None, ..(*x).clone() } != PageSlot { groups: None, ..(*y).clone() })
+        .map(|(x, _)| x.key)
+        .collect()
 }
 
 /// True if the two lists show the same pages in the same places.
@@ -108,6 +116,7 @@ pub(super) fn identity(n: u32) -> Vec<PageSlot> {
             text: None,
             objects: None,
             links: None,
+            groups: None,
         })
         .collect()
 }
@@ -506,6 +515,7 @@ impl Session {
                 text: None,
                 objects: None,
                 links: None,
+                groups: None,
             })
             .collect();
         order.splice(at..at, slots);

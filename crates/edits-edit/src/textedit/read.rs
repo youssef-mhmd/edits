@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use super::fonts::installed::{arabic_family, family_for};
 use crate::content::layout::{Align, GlyphRef, Layout};
 use crate::content::{Element, PageContent, StreamId};
-use crate::session::{OrigLine, ParaStyle, Paragraph};
+use crate::session::{OrigLine, ParaLine, ParaStyle, Paragraph};
 
 pub(crate) fn key(c: &PageContent, g: &GlyphRef) -> Option<[u32; 3]> {
     let Element::Text(run) = c.elements.get(g.el)? else { return None };
@@ -225,6 +225,8 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
             mixed,
             scan: first.invisible,
             edited: false,
+            lines: Vec::new(),
+            unsure: p.unsure.clone(),
         };
         let orig = lines
             .iter()
@@ -240,6 +242,13 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
         // On a scan the invisible text's size is its box's: the line's look
         // is estimated from the box instead (measured when it is corrected).
         let mut para = para;
+        para.lines = lines
+            .iter()
+            .filter_map(|l| {
+                let k = l.glyphs.first().and_then(|g| key(c, g))?;
+                Some(ParaLine { key: format!("{}.{}.{}", k[0], k[1], k[2]), bbox: l.bbox })
+            })
+            .collect();
         if para.scan {
             let boxes: Vec<[f32; 4]> = orig.iter().map(|l| l.bbox).collect();
             para.style = crate::session::scan_style(&boxes, &para.text, [0.0; 3], None);

@@ -47,7 +47,7 @@ pub use redact::Redacted;
 pub use scan::ScanLook;
 pub(crate) use scan::scan_style;
 pub(crate) use text::OrigLine;
-pub use text::{ParaStyle, Paragraph, StylePatch, TextEdit};
+pub use text::{ParaLine, ParaStyle, Paragraph, StylePatch, TextEdit};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
@@ -181,6 +181,8 @@ pub struct Recovery {
     #[serde(default)]
     text_lists: Vec<Arc<Vec<TextEdit>>>,
     #[serde(default)]
+    group_lists: Vec<Arc<Vec<crate::textedit::group::GroupOverride>>>,
+    #[serde(default)]
     object_lists: Vec<Arc<Vec<ObjEdit>>>,
     #[serde(default)]
     link_lists: Vec<Arc<Vec<LinkEdit>>>,
@@ -245,6 +247,8 @@ pub struct Session {
     item_lists: Vec<Arc<Vec<Item>>>,
     /// Edited paragraphs' lists (each change makes a new one).
     text_lists: Vec<Arc<Vec<TextEdit>>>,
+    /// Paragraph splits and joins the reader made (each change makes a new list).
+    group_lists: Vec<Arc<Vec<crate::textedit::group::GroupOverride>>>,
     /// Lists of objects moved, resized, replaced or deleted.
     object_lists: Vec<Arc<Vec<ObjEdit>>>,
     /// Lists of links added, changed or deleted.
@@ -314,6 +318,7 @@ impl Session {
             ocr: Vec::new(),
             item_lists: Vec::new(),
             text_lists: Vec::new(),
+            group_lists: Vec::new(),
             object_lists: Vec::new(),
             link_lists: Vec::new(),
             outlines: Vec::new(),
@@ -386,6 +391,7 @@ impl Session {
             ocr: self.ocr.clone(),
             item_lists: self.item_lists.clone(),
             text_lists: self.text_lists.clone(),
+            group_lists: self.group_lists.clone(),
             object_lists: self.object_lists.clone(),
             link_lists: self.link_lists.clone(),
             outlines: self.outlines.clone(),
@@ -445,6 +451,7 @@ impl Session {
             self.ocr = r.ocr;
             self.item_lists = r.item_lists;
             self.text_lists = r.text_lists;
+            self.group_lists = r.group_lists;
             self.object_lists = r.object_lists;
             self.link_lists = r.link_lists;
             self.outlines = r.outlines;

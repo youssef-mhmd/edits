@@ -18,11 +18,12 @@ use serde::{Deserialize, Serialize};
 
 use super::pages::{Out, PageSrc};
 use super::{EditError, Session, deflate, font_objects};
-use crate::content::layout::{GlyphRef, layout};
-use crate::content::{Element, StreamId, page_content, rewrite::rewrite_page_with};
+use crate::content::layout::{GlyphRef, Layout, layout};
+use crate::content::{Element, PageContent, StreamId, page_content, rewrite::rewrite_page_with};
 use crate::pdf::{Dict, Obj, Ref};
 use crate::textedit::breaks::{OwnLine, local_lines, own_layout};
 use crate::textedit::fonts::own::OwnFonts;
+use crate::textedit::group::{self, GroupOverride};
 use crate::textedit::read::read_paragraphs;
 use crate::textedit::write::{FONT_RES, own_ops};
 
@@ -157,6 +158,20 @@ fn squash(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A line or paragraph key, `"s.o.g"`.
+fn parse_key(s: &str) -> Result<[u32; 3], EditError> {
+    let v: Vec<u32> = s.split('.').filter_map(|x| x.parse().ok()).collect();
+    match v[..] {
+        [a, b, c] if s.split('.').count() == 3 => Ok([a, b, c]),
+        _ => Err(EditError::Pages("that line is not on the page".into())),
+    }
+}
+
+/// Line `i`'s key as a name, `"s.o.g"` (empty when it has none).
+fn key_name(c: &PageContent, lay: &Layout, i: usize) -> String {
+    group::line_key(c, lay, i).map(|k| format!("{}.{}.{}", k[0], k[1], k[2])).unwrap_or_default()
+}
+
 /// A paragraph as the interface shows it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Paragraph {
@@ -181,6 +196,21 @@ pub struct Paragraph {
     /// and writing it again (`Session::set_scan_text`).
     pub scan: bool,
     pub edited: bool,
+    /// Its lines, first first.
+    #[serde(default)]
+    pub lines: Vec<ParaLine>,
+    /// Positions in `lines` (from 1) where joining to the line before was
+    /// unsure: the interface offers to split there.
+    #[serde(default)]
+    pub unsure: Vec<usize>,
+}
+
+/// One line of a paragraph: its first glyph's key (`"s.o.g"`, as
+/// `Paragraph::id`) and its box in user space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParaLine {
+    pub key: String,
+    pub bbox: [f32; 4],
 }
 
 /// A block of set text: layout, left, top, width, colour (as `edits_text::Blocks`).
@@ -230,7 +260,7 @@ impl Session {
     pub fn paragraphs(&self, index: u32) -> Result<Vec<Paragraph>, EditError> {
         let (n, list) = self.base_page_of(index)?;
         let c = page_content(&self.base, n)?;
-        let lay = layout(&c);
+        let lay = self.grouped(index, &c);
         let edits = list.and_then(|k| self.text_lists.get(k as usize)).cloned().unwrap_or_default();
         let mut fonts = OwnFonts::new(&c);
         let mut out: Vec<Paragraph> = read_paragraphs(&c, &lay)
@@ -267,6 +297,8 @@ impl Session {
                 mixed: false,
                 scan: true,
                 edited: true,
+                lines: Vec::new(),
+                unsure: Vec::new(),
             });
         }
         Ok(out)
@@ -280,8 +312,86 @@ impl Session {
     ) -> Result<Option<(Paragraph, Vec<OrigLine>)>, EditError> {
         let (n, _) = self.base_page_of(index)?;
         let c = page_content(&self.base, n)?;
-        let lay = layout(&c);
+        let lay = self.grouped(index, &c);
         Ok(read_paragraphs(&c, &lay).into_iter().find(|(p, _)| p.id == id))
+    }
+
+    /// The page's layout with the reader's splits and joins applied.
+    fn grouped(&self, index: u32, c: &PageContent) -> Layout {
+        let mut lay = layout(c);
+        let slot = self.order().get(index as usize);
+        if let Some(ov) = slot.and_then(|s| s.groups).and_then(|k| self.group_lists.get(k as usize)) {
+            group::apply(c, &mut lay, ov);
+        }
+        lay
+    }
+
+    /// The page's layout, its paragraph ids that have a text edit, and the
+    /// key of `line` (`"s.o.g"`).
+    fn grouping_of(&self, index: u32) -> Result<(PageContent, Layout, Vec<String>), EditError> {
+        self.checked(&[index])?;
+        let (n, list) = self.base_page_of(index)?;
+        let c = page_content(&self.base, n)?;
+        let lay = self.grouped(index, &c);
+        let edited = list
+            .and_then(|k| self.text_lists.get(k as usize))
+            .map(|l| l.iter().map(|e| e.id.clone()).collect())
+            .unwrap_or_default();
+        Ok((c, lay, edited))
+    }
+
+    /// Adds `o` to the page's splits and joins (one undo step).
+    fn push_group(&mut self, index: u32, o: GroupOverride) -> Result<(), EditError> {
+        let slot = &self.order()[index as usize];
+        let mut list: Vec<GroupOverride> =
+            slot.groups.and_then(|k| self.group_lists.get(k as usize)).map(|l| l.as_ref().clone()).unwrap_or_default();
+        list.push(o);
+        self.group_lists.push(Arc::new(list));
+        let mut order = self.order().to_vec();
+        order[index as usize].groups = Some(self.group_lists.len() as u32 - 1);
+        self.set_order(order)
+    }
+
+    /// Starts a new paragraph at `line` (a line key, `"s.o.g"`) on the page
+    /// at `index` (one undo step).
+    pub fn split_paragraph(&mut self, index: u32, line: &str) -> Result<(), EditError> {
+        let (c, lay, edited) = self.grouping_of(index)?;
+        let k = parse_key(line)?;
+        let l = group::line_of(&c, &lay, k).ok_or_else(|| EditError::Pages("that line is not on the page".into()))?;
+        let p = lay
+            .paragraphs
+            .iter()
+            .find(|p| p.lines.iter().skip(1).any(|&x| x == l))
+            .ok_or_else(|| EditError::Pages("that line already starts a paragraph".into()))?;
+        if edited.contains(&key_name(&c, &lay, p.lines[0])) {
+            return Err(EditError::Pages("Save or undo the edit to this paragraph first".into()));
+        }
+        self.push_group(index, GroupOverride::Split { line: k })
+    }
+
+    /// Joins paragraph `lower` to paragraph `upper` above it, on the page at
+    /// `index` (one undo step).
+    pub fn join_paragraphs(&mut self, index: u32, upper: &str, lower: &str) -> Result<(), EditError> {
+        let (c, lay, edited) = self.grouping_of(index)?;
+        let find = |id: &str| -> Result<&crate::content::layout::Paragraph, EditError> {
+            let k = parse_key(id)?;
+            lay.paragraphs
+                .iter()
+                .find(|p| group::line_key(&c, &lay, p.lines[0]) == Some(k))
+                .ok_or_else(|| EditError::Pages("that paragraph is not on the page".into()))
+        };
+        let (a, b) = (find(upper)?, find(lower)?);
+        if edited.iter().any(|e| e == upper || e == lower) {
+            return Err(EditError::Pages("Save or undo the edit to this paragraph first".into()));
+        }
+        let (u, l) = (*a.lines.last().unwrap_or(&0), b.lines[0]);
+        if std::ptr::eq(a, b) || !group::can_join(&lay, u, l) {
+            return Err(EditError::Pages("These lines cannot be one paragraph".into()));
+        }
+        let (Some(upper), Some(lower)) = (group::line_key(&c, &lay, u), group::line_key(&c, &lay, l)) else {
+            return Err(EditError::Pages("These lines cannot be one paragraph".into()));
+        };
+        self.push_group(index, GroupOverride::Join { upper, lower })
     }
 
     /// Gives paragraph `id` on the page at `index` new text.
@@ -306,7 +416,7 @@ impl Session {
             Some(at) => at,
             None => {
                 let c = page_content(&self.base, n)?;
-                let lay = layout(&c);
+                let lay = self.grouped(index, &c);
                 let (p, lines) = read_paragraphs(&c, &lay)
                     .into_iter()
                     .find(|(p, _)| p.id == id)
@@ -788,4 +898,93 @@ mod tests {
         assert!(["Segoe UI", "Tahoma", "Arial"].contains(&kufi.0.as_str()), "{kufi:?}");
     }
 
+    /// A session on a page drawn by `src` in Helvetica.
+    fn session_of(name: &str, src: &[u8]) -> crate::Session {
+        crate::Session::open(&temp(name, &pdf_with(src, HELV))).unwrap()
+    }
+
+    fn texts(s: &crate::Session) -> Vec<String> {
+        s.paragraphs(0).unwrap().into_iter().map(|p| p.text).collect()
+    }
+
+    const THREE: &[u8] = b"BT /F1 10 Tf 12 TL 72 700 Td (line one of the paragraph) Tj T* (line two of the paragraph) Tj T* (line three of the paragraph) Tj ET";
+
+    const FOUR: &[u8] = b"BT /F1 10 Tf 12 TL 72 700 Td (line one of the paragraph) Tj T* (line two of the paragraph) Tj T* (line three of the paragraph) Tj T* (line four of the paragraph) Tj ET";
+
+    #[test]
+    fn a_split_makes_two_paragraphs_and_undo_restores_one() {
+        let mut s = session_of("split.pdf", FOUR);
+        let p = s.paragraphs(0).unwrap();
+        assert_eq!(p.len(), 1);
+        s.split_paragraph(0, &p[0].lines[2].key).unwrap();
+        let t = texts(&s);
+        assert_eq!(t.len(), 2, "{t:?}");
+        assert!(t[0].starts_with("line one") && t[1].starts_with("line three"), "{t:?}");
+        s.undo().unwrap();
+        assert_eq!(texts(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_join_makes_one_and_survives_recovery() {
+        let src = b"BT /F1 14 Tf 72 700 Td (Heading above) Tj ET BT /F1 10 Tf 12 TL 72 682 Td (A body line under the heading) Tj T* (and its second line here) Tj ET";
+        let path = temp("join.pdf", &pdf_with(src, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap();
+        assert_eq!(p.len(), 2);
+        s.join_paragraphs(0, &p[0].id, &p[1].id).unwrap();
+        assert_eq!(texts(&s).len(), 1);
+        let r = s.recovery().unwrap();
+        let mut again = crate::Session::open(&path).unwrap();
+        again.restore(r).unwrap();
+        assert_eq!(texts(&again).len(), 1);
+    }
+
+    #[test]
+    fn split_refused_on_an_edited_paragraph() {
+        let mut s = session_of("split-edited.pdf", FOUR);
+        let p = s.paragraphs(0).unwrap();
+        s.set_paragraph_text(0, &p[0].id, "new words").unwrap();
+        let e = s.split_paragraph(0, &p[0].lines[2].key).unwrap_err();
+        assert_eq!(e.to_string(), "Save or undo the edit to this paragraph first");
+        assert_eq!(texts(&s).len(), 1);
+    }
+
+    #[test]
+    fn join_refused_across_columns() {
+        let src =
+            b"BT /F1 10 Tf 12 TL 72 700 Td (left one of the column text) Tj T* (left two of the column text) Tj ET \
+            BT /F1 10 Tf 12 TL 300 700 Td (right one of the column text) Tj T* (right two of the column text) Tj ET";
+        let mut s = session_of("join-columns.pdf", src);
+        let p = s.paragraphs(0).unwrap();
+        assert_eq!(p.len(), 2);
+        let (l, r) = if p[0].text.starts_with("left") { (&p[0], &p[1]) } else { (&p[1], &p[0]) };
+        let e = s.join_paragraphs(0, &l.id, &r.id).unwrap_err();
+        assert_eq!(e.to_string(), "These lines cannot be one paragraph");
+    }
+
+    #[test]
+    fn overrides_for_missing_lines_are_ignored() {
+        let f = PdfFile::open(FileSource::open(&temp("missing.pdf", &pdf_with(FOUR, HELV))).unwrap()).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        let mut lay = layout(&c);
+        let before = lay.paragraphs.iter().map(|p| p.lines.clone()).collect::<Vec<_>>();
+        crate::textedit::group::apply(
+            &c,
+            &mut lay,
+            &[crate::textedit::group::GroupOverride::Split { line: [9, 9, 9] }],
+        );
+        assert_eq!(lay.paragraphs.iter().map(|p| p.lines.clone()).collect::<Vec<_>>(), before);
+    }
+
+    #[test]
+    fn paragraphs_list_their_lines() {
+        let s = session_of("lines.pdf", THREE);
+        let p = &s.paragraphs(0).unwrap()[0];
+        assert_eq!(p.lines.len(), 3);
+        assert_eq!(p.lines[0].key, p.id);
+        for l in &p.lines {
+            assert!(l.bbox[0] >= p.bbox[0] - 0.01 && l.bbox[2] <= p.bbox[2] + 0.01, "{:?} in {:?}", l.bbox, p.bbox);
+            assert!(l.bbox[1] >= p.bbox[1] - 0.01 && l.bbox[3] <= p.bbox[3] + 0.01, "{:?} in {:?}", l.bbox, p.bbox);
+        }
+    }
 }
