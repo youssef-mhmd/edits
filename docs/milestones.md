@@ -344,6 +344,7 @@ AI agents (Claude Code, Claude Desktop, any MCP client) use edits' features in t
 - [x] Writing documents *(`tests/agent/writer.json`)*
 - [x] The reader stays in control: title-bar marker with recent calls and Disconnect, the setting *(`tests/ui/agent.json`, `design.json`)*
 - [x] Robustness: every tool with random arguments, no hang and no panic *(`scripts/agent-fuzz.mjs`)*
+- [x] Silent open: agents read files with no tab and no change to the window; closed when the agent disconnects *(`tests/agent/silent.json`)*
 
 Done when: an agent can do through MCP everything the ribbon does, the reader sees it and can undo it, and `edits-bench core` and `app` are unchanged.
 

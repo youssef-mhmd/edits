@@ -114,7 +114,7 @@ pub async fn handle_line(line: &str, runner: &dyn Runner, conn: &Conn) -> Option
 }
 
 /// Told to agents once, at the start.
-const INSTRUCTIONS: &str = "edits is the reader's PDF app, open on their screen. Your changes show in its window and go into its undo history. Name documents by tab id (from open or list_tabs). Pages are numbered from 1. Positions and sizes are PDF points from the top-left of the page as shown. Use page_text, paragraphs and the other lists to find what to change, and page_image to see a page.";
+const INSTRUCTIONS: &str = "edits is the reader's PDF app, open on their screen. Your changes show in its window and go into its undo history. Name documents by tab id (from open or list_tabs). Pages are numbered from 1. Positions and sizes are PDF points from the top-left of the page as shown. Use page_text, paragraphs and the other lists to find what to change, and page_image to see a page. To only read files, open them with silent: true, so the reader's window and tabs stay as they are.";
 
 async fn call(params: &Value, runner: &dyn Runner, conn: &Conn) -> Value {
     let name = params["name"].as_str().unwrap_or("");

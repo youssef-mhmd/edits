@@ -11,6 +11,7 @@
 //   {wait: ms}
 //   {launch: true}   restart the app (the bridge must reconnect)
 //   {kill: true}     end the app
+//   {reconnect: true} end the bridge (the agent disconnects) and start a new one
 //   {copy: [src, dst]} copy a file (dst relative to the output folder)
 //   {file: path, contains?: "text"} a file (relative to the output folder) exists and holds the text
 import { spawn } from "node:child_process";
@@ -97,31 +98,45 @@ async function evaluate(expression) {
 
 // ---- the agent's side: the bridge over stdio ----
 // The agent works in the output folder: relative paths in calls are from there.
-const bridge = spawn(exe, ["--mcp"], { env, cwd: out, stdio: ["pipe", "pipe", "pipe"] });
+let bridge;
 let buf = "";
 let rpcId = 0;
 const rpcPending = new Map();
 const progress = new Map();
-bridge.stdout.setEncoding("utf8");
-bridge.stdout.on("data", (d) => {
-  buf += d;
-  let i;
-  while ((i = buf.indexOf("\n")) >= 0) {
-    const line = buf.slice(0, i);
-    buf = buf.slice(i + 1);
-    if (!line.trim()) continue;
-    const msg = JSON.parse(line);
-    if (msg.method === "notifications/progress") {
-      const t = msg.params.progressToken;
-      progress.set(t, (progress.get(t) ?? 0) + 1);
-    } else if (rpcPending.has(msg.id)) {
-      rpcPending.get(msg.id)(msg);
-      rpcPending.delete(msg.id);
+function startBridge() {
+  bridge = spawn(exe, ["--mcp"], { env, cwd: out, stdio: ["pipe", "pipe", "pipe"] });
+  buf = "";
+  bridge.stdout.setEncoding("utf8");
+  bridge.stdout.on("data", (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === "notifications/progress") {
+        const t = msg.params.progressToken;
+        progress.set(t, (progress.get(t) ?? 0) + 1);
+      } else if (rpcPending.has(msg.id)) {
+        rpcPending.get(msg.id)(msg);
+        rpcPending.delete(msg.id);
+      }
     }
-  }
-});
-bridge.stderr.setEncoding("utf8");
-bridge.stderr.on("data", (d) => say("[bridge]", d.trim()));
+  });
+  bridge.stderr.setEncoding("utf8");
+  bridge.stderr.on("data", (d) => say("[bridge]", d.trim()));
+}
+async function hello() {
+  const init = await rpc("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "agent-drive", version: "1" },
+  });
+  if (!init.result) throw new Error(`initialize: ${JSON.stringify(init)}`);
+  bridge.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+}
+startBridge();
 function rpc(method, params, timeoutMs = 120000) {
   const id = ++rpcId;
   return new Promise((res, rej) => {
@@ -189,19 +204,21 @@ function pngSize(b64) {
 let failed = null;
 try {
   await launch();
-  const init = await rpc("initialize", {
-    protocolVersion: "2025-06-18",
-    capabilities: {},
-    clientInfo: { name: "agent-drive", version: "1" },
-  });
-  if (!init.result) throw new Error(`initialize: ${JSON.stringify(init)}`);
-  bridge.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  await hello();
   for (const [n, s] of steps.entries()) {
     const label = `#${n + 1}`;
     if (s.wait) await sleep(s.wait);
     if (s.kill) kill();
     if (s.copy) copyFileSync(resolve(repo, fill(s.copy[0])), resolve(out, fill(s.copy[1])));
     if (s.launch) await launch();
+    if (s.reconnect) {
+      const gone = new Promise((r) => bridge.once("exit", r));
+      bridge.stdin.end();
+      await gone;
+      startBridge();
+      await hello();
+      say(label, "reconnected");
+    }
     if (s.file) {
       const f = resolve(out, fill(s.file));
       const text = readFileSync(f, "utf8");

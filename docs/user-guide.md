@@ -95,6 +95,8 @@ For Claude Desktop, add this to its `claude_desktop_config.json` (Settings, Deve
 
 If edits is not running, the agent starts it. While an agent is connected, **Agent connected** shows in the title bar. Click it to see what the agent did last, or to disconnect it. To stop agents altogether, turn off **Let AI agents control edits** in Settings. Only programs on your own computer, signed in as you, can connect.
 
+An agent that only needs to read files, for example to summarise a folder of PDFs, can open them **silently**: no tab opens and your window stays as it is. It can read text, see pages and search them, but not change them. Silent files close when the agent disconnects.
+
 While you are typing in a paragraph or text box, the agent's text edits are turned away, and it tries again once you finish. Replacing a file, such as saving over one that exists, needs the agent to ask for it.
 
 ## Save and undo

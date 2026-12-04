@@ -79,10 +79,16 @@ static CATALOG: &[Tool] = &[
         "open",
         Front,
         false,
-        "Opens a PDF or .edoc in a new tab and shows it. Returns its tab id and page count.",
+        "Opens a PDF or .edoc in a new tab and shows it; returns its tab id and page count. With silent, a PDF opens for reading only, with no tab, until you disconnect.",
         [
             ("path", "string", true, "File path; relative paths are from the agent's folder."),
             ("password", "string", false, "Password for a protected file."),
+            (
+                "silent",
+                "boolean",
+                false,
+                "Open without a tab, for reading tools only (page_text, page_image, search, info and the other lists). Use it to read files the reader did not ask to see."
+            ),
         ]
     ),
     tool!(

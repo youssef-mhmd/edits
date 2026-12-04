@@ -274,7 +274,13 @@ pub struct AgentState {
     renders: std::sync::Mutex<Vec<(edits_core::DocId, u32, u32, u32)>>,
     /// Disconnects and stops the server.
     ctl: tokio::sync::watch::Sender<Ctl>,
+    /// Files agents opened with `silent`: loaded for reading, never shown as tabs.
+    silent: std::sync::Mutex<Vec<(u32, edits_core::DocId, String)>>,
+    next_silent: std::sync::atomic::AtomicU32,
 }
+
+/// Silent documents are numbered from here, so they never meet a tab id.
+pub const SILENT_BASE: u32 = 1_000_000;
 
 /// Keeps an agent's render known until dropped.
 pub struct Rendering<'a> {
@@ -302,7 +308,38 @@ impl AgentState {
         self.renders.lock().unwrap_or_else(|e| e.into_inner()).contains(&(doc, page, w, h))
     }
 
+    /// Keeps a silently opened document; returns the id agents use for it.
+    pub fn add_silent(&self, doc: edits_core::DocId, path: String) -> u32 {
+        let id = SILENT_BASE + self.next_silent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.silent.lock().unwrap_or_else(|e| e.into_inner()).push((id, doc, path));
+        id
+    }
+
+    pub fn is_silent(&self, id: u32) -> bool {
+        self.silent.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s.0 == id)
+    }
+
+    /// Forgets a silent document; returns its engine document to close.
+    pub fn remove_silent(&self, id: u32) -> Option<edits_core::DocId> {
+        let mut s = self.silent.lock().unwrap_or_else(|e| e.into_inner());
+        let i = s.iter().position(|x| x.0 == id)?;
+        Some(s.remove(i).1)
+    }
+
+    /// Forgets every silent document (the last agent went); returns them to close.
+    pub fn drain_silent(&self) -> Vec<edits_core::DocId> {
+        self.silent.lock().unwrap_or_else(|e| e.into_inner()).drain(..).map(|x| x.1).collect()
+    }
+
+    /// (id, document, path) of each silent document.
+    pub fn silent_list(&self) -> Vec<(u32, edits_core::DocId, String)> {
+        self.silent.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn doc_of(&self, tab: u32) -> Result<edits_core::DocId, String> {
+        if let Some(s) = self.silent.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|s| s.0 == tab) {
+            return Ok(s.1);
+        }
         let tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
         match tabs.iter().find(|t| t.tab == tab) {
             None => Err(format!("no tab {tab}")),
@@ -336,7 +373,23 @@ impl Runner for AppRunner {
         Box::pin(async move {
             let st = self.app.state::<AgentState>();
             let t0 = std::time::Instant::now();
+            let tab = args["tab"].as_u64().and_then(|t| u32::try_from(t).ok());
+            let silent_tab = tab.filter(|t| st.is_silent(*t));
             let r = match tool.route {
+                _ if tool.name == "open" && args["silent"].as_bool() == Some(true) => {
+                    open_silent(&self.app, &args, ctx.cwd.as_deref()).await
+                }
+                _ if tool.name == "close" && silent_tab.is_some() => {
+                    let id = silent_tab.unwrap_or_default();
+                    if let Some(doc) = st.remove_silent(id) {
+                        close_silent(&self.app, doc);
+                    }
+                    Ok(Content::Json(serde_json::json!({"closed": id})))
+                }
+                super::tools::Route::Front if silent_tab.is_some() => Err(format!(
+                    "tab {} was opened with `silent`, for reading only: open it without `silent` to change it",
+                    silent_tab.unwrap_or_default()
+                )),
                 super::tools::Route::Front => {
                     if let (Some(cwd), Some(o)) = (&ctx.cwd, args.as_object_mut()) {
                         o.insert("_cwd".into(), Value::from(cwd.display().to_string()));
@@ -344,7 +397,14 @@ impl Runner for AppRunner {
                     let app = self.app.clone();
                     let emit = move |v: Value| drop(app.emit("agent-call", v));
                     let progress = tool.long.then(|| ctx.progress.clone());
-                    st.front.call(&emit, tool.name, args, tool.long, progress).await.map(Content::Json)
+                    let r = st.front.call(&emit, tool.name, args, tool.long, progress).await;
+                    match r {
+                        Ok(Value::Array(mut tabs)) if tool.name == "list_tabs" => {
+                            tabs.extend(st.silent_list().into_iter().map(|(id, _, path)| silent_info(id, &path)));
+                            Ok(Content::Json(Value::Array(tabs)))
+                        }
+                        r => r.map(Content::Json),
+                    }
                 }
                 super::tools::Route::Rust => super::direct::run(&self.app, tool, args, ctx).await,
             };
@@ -352,6 +412,50 @@ impl Runner for AppRunner {
             r
         })
     }
+}
+
+/// Opens a PDF for agents to read without a tab: the reader's window does not change.
+async fn open_silent(app: &tauri::AppHandle, args: &Value, cwd: Option<&std::path::Path>) -> Result<Content, String> {
+    use tauri::Manager;
+    let raw = args["path"].as_str().filter(|p| !p.trim().is_empty()).ok_or("missing argument `path`")?;
+    let mut path = std::path::PathBuf::from(raw);
+    if let (true, Some(c)) = (path.is_relative(), cwd) {
+        path = c.join(path);
+    }
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("edoc")) {
+        return Err("`silent` opens PDFs only: open an .edoc without it".into());
+    }
+    let password = args["password"].as_str().map(str::to_owned);
+    let engine = app.state::<crate::AppState>().engine.clone();
+    let (p2, pw) = (path.clone(), password.clone());
+    let info = tauri::async_runtime::spawn_blocking(move || engine.open(p2, pw))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    // A session too, so comments, fields and paragraphs can be read.
+    app.state::<crate::edit::EditState>().opened(
+        info.doc,
+        path.clone(),
+        info.page_count,
+        password.as_deref().unwrap_or(""),
+    );
+    let id = app.state::<AgentState>().add_silent(info.doc, path.display().to_string());
+    let mut out = silent_info(id, &path.display().to_string());
+    out["pages"] = Value::from(info.page_count);
+    Ok(Content::Json(out))
+}
+
+/// How `list_tabs` and `open` describe a silent document.
+fn silent_info(id: u32, path: &str) -> Value {
+    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
+    serde_json::json!({"tab": id, "path": path, "name": name, "silent": true, "dirty": false, "active": false})
+}
+
+/// Closes a silent document's engine document and session.
+pub fn close_silent(app: &tauri::AppHandle, doc: edits_core::DocId) {
+    use tauri::Manager;
+    app.state::<crate::edit::EditState>().closed(doc);
+    app.state::<crate::AppState>().engine.close(doc);
 }
 
 /// Opens the pipe, once. The front end calls it after the first page is
@@ -368,7 +472,14 @@ pub fn agent_start(app: tauri::AppHandle, state: tauri::State<'_, AgentState>) {
     let runner: Arc<dyn Runner> = Arc::new(AppRunner { app: app.clone() });
     let clients: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(move |n| {
         use tauri::{Emitter, Manager};
-        app.state::<AgentState>().clients.store(n, Ordering::SeqCst);
+        let st = app.state::<AgentState>();
+        st.clients.store(n, Ordering::SeqCst);
+        // Silent documents last as long as an agent is connected.
+        if n == 0 {
+            for doc in st.drain_silent() {
+                close_silent(&app, doc);
+            }
+        }
         let _ = app.emit("agent-clients", n);
     });
     tauri::async_runtime::spawn(async move {
@@ -603,6 +714,24 @@ mod tests {
         let e = front.call(&|_| {}, "status", json!({}), false, None).await.unwrap_err();
         assert!(e.contains("timed out after"), "{e}");
         assert!(front.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn silent_documents_have_their_own_ids_and_never_show_as_tabs() {
+        let st = AgentState::default();
+        *st.tabs.lock().unwrap() = vec![TabRef { tab: 1, doc: Some(7), path: "shown.pdf".into(), writer: false }];
+        let a = st.add_silent(20, "a.pdf".into());
+        let b = st.add_silent(21, "b.pdf".into());
+        assert!(a >= SILENT_BASE && b > a);
+        assert!(st.is_silent(a) && !st.is_silent(1));
+        assert_eq!(st.doc_of(a), Ok(20));
+        assert_eq!(st.doc_of(1), Ok(7));
+        assert_eq!(st.silent_list().len(), 2);
+        assert_eq!(st.remove_silent(a), Some(20));
+        assert_eq!(st.remove_silent(a), None);
+        assert!(st.doc_of(a).is_err());
+        assert_eq!(st.drain_silent(), vec![21]);
+        assert!(st.silent_list().is_empty());
     }
 
     #[test]
