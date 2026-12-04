@@ -60,7 +60,7 @@
 <Dialog
   title={t("ocr.title")}
   ok={t("ocr.ok")}
-  canOk={pages.length > 0}
+  canOk={pages.length > 0 && (language === "arabic" || english)}
   {busy}
   {error}
   onok={go}
@@ -112,15 +112,18 @@
     {#if language !== "arabic" && !english}
       <p class="note missing">{t("ocr.englishMissing")}</p>
     {/if}
-    <label><input type="checkbox" bind:checked={diacritics} /> {t("ocr.diacritics")}</label>
-    <label>
-      {t("ocr.digits")}
-      <select bind:value={digits}>
-        <option value="keep">{t("ocr.digitsKeep")}</option>
-        <option value="western">{t("ocr.digitsWestern")}</option>
-        <option value="arabic">{t("ocr.digitsArabic")}</option>
-      </select>
-    </label>
+    {#if language !== "english"}
+      <!-- Arabic lines only: English text is kept as read. -->
+      <label><input type="checkbox" bind:checked={diacritics} /> {t("ocr.diacritics")}</label>
+      <label>
+        {t("ocr.digits")}
+        <select bind:value={digits}>
+          <option value="keep">{t("ocr.digitsKeep")}</option>
+          <option value="western">{t("ocr.digitsWestern")}</option>
+          <option value="arabic">{t("ocr.digitsArabic")}</option>
+        </select>
+      </label>
+    {/if}
   </fieldset>
   <p class="note">{t("ocr.note")}</p>
 </Dialog>

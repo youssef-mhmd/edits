@@ -157,7 +157,7 @@ impl Engine {
             models::init_runtime(&self.paths.runtime)?;
             let m = &self.paths.models;
             let detector = latin::Detector::load(&m.join(LATIN_DETECTOR), self.threads)?;
-            let recognizer = latin::Recognizer::load(&m.join(LATIN_RECOGNIZER), &m.join(LATIN_DICT))?;
+            let recognizer = latin::Recognizer::load(&m.join(LATIN_RECOGNIZER), &m.join(LATIN_DICT), self.threads)?;
             self.latin = Some(latin::Latin { detector, recognizer, workers: self.threads });
         }
         Ok(self.latin.as_mut().expect("loaded above"))
@@ -196,5 +196,14 @@ impl Engine {
         self.ocr = None;
         self.latin = None;
         self.lexicon_tried = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn latin_missing_message() {
+        // The front end's `ocrMessage` matches this text.
+        assert!(super::Error::LatinMissing.to_string().contains("English OCR models are not installed"));
     }
 }

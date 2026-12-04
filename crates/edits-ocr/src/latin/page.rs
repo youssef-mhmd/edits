@@ -2,10 +2,10 @@
 //! Arabic reader does poorly.
 
 use crate::Result;
-use crate::charset;
-use crate::detect::{RotRect, quad_to_rect};
+use crate::detect::{Quad, RotRect, quad_to_rect};
 use crate::image::{Affine, Gray};
 use crate::pipeline::{Block, Corners, Geometry, Line, PAD_X, PAD_Y, Page, Timings};
+use crate::{charset, layout};
 
 use super::crop::{Crop, Homography, compose, crop};
 use super::det::Detector;
@@ -130,17 +130,47 @@ pub fn needs_retry(line: &Line) -> bool {
 }
 
 /// Whether the English reading (text, confidence) replaces the Arabic line.
-pub fn english_wins(line: &Line, text: &str, confidence: f64) -> bool {
+/// `raw` is the Arabic reader's text before the options (`Geometry::raw`):
+/// the script and the character count are taken from it, so that
+/// `Digits::Western` does not hide Arabic-Indic digits from the guard.
+pub fn english_wins(line: &Line, raw: &str, text: &str, confidence: f64) -> bool {
     if text.trim().is_empty() || confidence <= line.confidence + AUTO_MARGIN {
         return false;
     }
-    if !has_arabic_script(&line.text) {
+    if !has_arabic_script(raw) {
         return true;
     }
     let count = |t: &str| t.chars().filter(|c| !c.is_whitespace()).count() as f64;
-    text.chars().any(|c| c.is_ascii_alphabetic())
-        && confidence >= AUTO_FLOOR
-        && count(text) >= AUTO_COVER * count(&line.text)
+    text.chars().any(|c| c.is_ascii_alphabetic()) && confidence >= AUTO_FLOOR && count(text) >= AUTO_COVER * count(raw)
+}
+
+/// A page whose lines are all left to right after Auto: the reading order
+/// found again on the line boxes mirrored (x' = width - x), so columns and
+/// the cells of a row go left to right. A page with any right-to-left line
+/// keeps the Arabic reader's order. `quads` are the lines' boxes in page
+/// order (`Geometry::quads`), `width` the width of the page they are on.
+fn order_left_to_right(page: Page, quads: &[Quad], width: f64) -> Page {
+    let n = page.lines().count();
+    if n == 0 || quads.len() != n || page.lines().any(|l| l.rtl) {
+        return page;
+    }
+    let boxes: Vec<layout::Box4> = quads
+        .iter()
+        .map(|q| {
+            let min = |v: [f32; 4]| v.into_iter().fold(f32::INFINITY, f32::min) as f64;
+            let max = |v: [f32; 4]| v.into_iter().fold(f32::NEG_INFINITY, f32::max) as f64;
+            let (xs, ys) = (q.map(|p| p[0]), q.map(|p| p[1]));
+            [width - max(xs), min(ys), width - min(xs), max(ys)]
+        })
+        .collect();
+    let Page { width: w, height, angle, blocks, timings } = page;
+    let mut slots: Vec<Option<Line>> = blocks.into_iter().flat_map(|b| b.lines).map(Some).collect();
+    let blocks = layout::reading_order(&boxes)
+        .into_iter()
+        .map(|blk| Block { lines: blk.into_iter().filter_map(|j| slots[j].take()).collect() })
+        .filter(|b| !b.lines.is_empty())
+        .collect();
+    Page { width: w, height, angle, blocks, timings }
 }
 
 impl Latin {
@@ -161,7 +191,9 @@ impl Latin {
             .zip(read)
             .filter(|(_, (text, _, _))| !text.trim().is_empty())
             .map(|(c, (text, confidence, ranges))| {
+                // Words are placed by the untrimmed text's characters.
                 let words = words(&text, confidence, &ranges, c);
+                let text = text.trim().to_string();
                 Block { lines: vec![Line { text, confidence, corners: crop_corners(c), words, rtl: false }] }
             })
             .collect();
@@ -173,7 +205,9 @@ impl Latin {
     /// line's box with the Arabic crop's margins, cut upright as RapidOCR
     /// cuts its own boxes), and
     /// keep the English text where `english_wins`. A line read in English
-    /// keeps its place and its box; its words come from the English reading.
+    /// keeps its box; its words come from the English reading. When every
+    /// line ends up in English the page is ordered left to right
+    /// (`order_left_to_right`); otherwise each line keeps its place.
     pub fn reread(&mut self, mut page: Page, geometry: &Geometry) -> Result<Page> {
         let clock = std::time::Instant::now();
         let to_original = homography(&geometry.to_original);
@@ -197,7 +231,9 @@ impl Latin {
         let mut lines: Vec<&mut Line> = page.blocks.iter_mut().flat_map(|b| &mut b.lines).collect();
         for ((&k, c), (text, confidence, ranges)) in which.iter().zip(&crops).zip(read) {
             let line = &mut *lines[k];
-            if english_wins(line, &text, confidence) {
+            let raw = geometry.raw.get(k).map_or(line.text.as_str(), String::as_str);
+            if english_wins(line, raw, &text, confidence) {
+                // Words are placed by the untrimmed text's characters.
                 line.words = words(&text, confidence, &ranges, c);
                 line.text = text.trim().to_string();
                 line.confidence = confidence;
@@ -205,7 +241,7 @@ impl Latin {
             }
         }
         page.timings.recognize += clock.elapsed().as_secs_f64();
-        Ok(page)
+        Ok(order_left_to_right(page, &geometry.quads, geometry.image.width as f64))
     }
 }
 
@@ -226,30 +262,104 @@ mod tests {
         // A degraded scan's line: the English reader skips the Arabic letters
         // and reads only the digit, with a high confidence.
         let ar = "\u{0645}\u{0631}\u{0627}\u{062C}\u{0639}\u{0629} \u{0639}\u{0627}\u{0645}\u{0629} \u{0644} \u{06F7}";
-        assert!(!english_wins(&line(ar, 0.899), "V", 0.995));
+        assert!(!english_wins(&line(ar, 0.899), ar, "V", 0.995));
         // Arabic-Indic digits are Arabic script too.
-        assert!(!english_wins(&line("\u{06F8}\u{06F8}", 0.83), "M", 0.995));
+        assert!(!english_wins(&line("\u{06F8}\u{06F8}", 0.83), "\u{06F8}\u{06F8}", "M", 0.995));
     }
 
     #[test]
     fn arabic_indic_digits_stay_as_printed() {
         // The English reader cannot read them; "91" would undo the Digits
         // option and break search for the printed digits.
-        assert!(!english_wins(&line("\u{06F9}\u{06F1}", 0.85), "91", 0.99));
+        assert!(!english_wins(&line("\u{06F9}\u{06F1}", 0.85), "\u{06F9}\u{06F1}", "91", 0.99));
+    }
+
+    /// A page as the Arabic reader orders it: `reading_order` on the boxes,
+    /// one line per box named by its index, all left to right unless `rtl`.
+    fn arabic_ordered(boxes: &[layout::Box4], rtl: &[usize]) -> (Page, Vec<Quad>) {
+        let mut quads = Vec::new();
+        let blocks = layout::reading_order(boxes)
+            .into_iter()
+            .map(|blk| Block {
+                lines: blk
+                    .into_iter()
+                    .map(|j| {
+                        let [x0, y0, x1, y1] = boxes[j].map(|v| v as f32);
+                        quads.push([[x1, y0], [x0, y0], [x0, y1], [x1, y1]]);
+                        Line { rtl: rtl.contains(&j), ..line(&j.to_string(), 0.99) }
+                    })
+                    .collect(),
+            })
+            .collect();
+        (Page { width: 1000, height: 1000, angle: 0.0, blocks, timings: Timings::default() }, quads)
+    }
+
+    fn names(page: &Page) -> Vec<usize> {
+        page.lines().map(|l| l.text.parse().expect("index")).collect()
+    }
+
+    #[test]
+    fn english_page_reads_left_to_right() {
+        // Two columns of six lines (left: even indexes).
+        let mut boxes = Vec::new();
+        for r in 0..6 {
+            let y = r as f64 * 30.0;
+            boxes.push([0.0, y, 400.0, y + 20.0]);
+            boxes.push([500.0, y, 900.0, y + 20.0]);
+        }
+        let (page, quads) = arabic_ordered(&boxes, &[]);
+        assert_eq!(&names(&page)[..6], &[1, 3, 5, 7, 9, 11], "the Arabic order starts with the right column");
+        let page = order_left_to_right(page, &quads, 1000.0);
+        assert_eq!(names(&page), [0, 2, 4, 6, 8, 10, 1, 3, 5, 7, 9, 11]);
+
+        // Short cells sharing rows (too narrow to make columns): "Name Date".
+        let mut boxes = Vec::new();
+        for r in 0..3 {
+            let y = r as f64 * 30.0;
+            boxes.push([0.0, y, 30.0, y + 20.0]);
+            boxes.push([300.0, y, 330.0, y + 20.0]);
+        }
+        let (page, quads) = arabic_ordered(&boxes, &[]);
+        assert_eq!(&names(&page)[..2], &[1, 0], "the Arabic order reads a row right to left");
+        let page = order_left_to_right(page, &quads, 1000.0);
+        assert_eq!(names(&page), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn page_with_an_arabic_line_keeps_its_order() {
+        let boxes = [[0.0, 0.0, 400.0, 20.0], [500.0, 0.0, 900.0, 20.0], [0.0, 30.0, 400.0, 50.0]];
+        let (page, quads) = arabic_ordered(&boxes, &[1]);
+        let before = names(&page);
+        assert_eq!(names(&order_left_to_right(page, &quads, 1000.0)), before);
+    }
+
+    #[test]
+    fn western_digits_option_keeps_the_guard() {
+        // With Digits::Western the line's text has Western digits by the
+        // time Auto looks at it; the script is decided on the raw reading.
+        let o = crate::Options { digits: crate::Digits::Western, ..Default::default() };
+        for (raw, english) in [("\u{06F8}\u{06F8}", "M"), ("\u{06F9}\u{06F1}", "91")] {
+            let shown = crate::pipeline::postprocess(raw, &o);
+            assert!(shown.chars().all(|c| c.is_ascii_digit()), "{shown}");
+            let keep = line(raw, 0.85);
+            let western = line(&shown, 0.85);
+            assert!(!english_wins(&keep, raw, english, 0.995), "{raw} -> {english}");
+            assert!(!english_wins(&western, raw, english, 0.995), "{shown} -> {english}");
+        }
     }
 
     #[test]
     fn weak_english_reading_does_not_replace_arabic() {
         let ar = "\u{0628}\u{0627}\u{0628} \u{0628}\u{0627}\u{0628}";
-        assert!(!english_wins(&line(ar, 0.6), "bab bab", 0.75));
+        assert!(!english_wins(&line(ar, 0.6), ar, "bab bab", 0.75));
     }
 
     #[test]
     fn english_read_as_arabic_is_replaced() {
         let ar = "\u{0628}\u{0627}\u{0628}\u{0627} \u{0628}\u{0627}\u{0628}\u{0627}\u{0628}";
-        assert!(english_wins(&line(ar, 0.81), "Queue items", 0.98));
+        assert!(english_wins(&line(ar, 0.81), ar, "Queue items", 0.98));
         // No Arabic script at all: the margin alone decides.
-        assert!(english_wins(&line("- 4 -", 0.80), "-4-", 0.9));
-        assert!(!english_wins(&line("- 4 -", 0.90), "-4-", 0.92));
+        assert!(english_wins(&line("- 4 -", 0.80), "- 4 -", "-4-", 0.9));
+        assert!(!english_wins(&line("- 4 -", 0.90), "- 4 -", "-4-", 0.92));
     }
 }

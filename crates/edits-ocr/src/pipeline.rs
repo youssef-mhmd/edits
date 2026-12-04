@@ -298,6 +298,11 @@ pub struct Geometry {
     pub image: Gray,
     pub to_original: Affine,
     pub quads: Vec<Quad>,
+    /// Each line's text as the recogniser read it, before the options
+    /// (diacritics, tatweel, digits, word correction), in the same order.
+    /// Auto decides a line's script on it: `Digits::Western` turns
+    /// Arabic-Indic digits into digits the English reader can match.
+    pub raw: Vec<String>,
 }
 
 impl Ocr {
@@ -394,7 +399,7 @@ impl Ocr {
             })
             .collect();
         let mut slots: Vec<Option<(usize, Line)>> = kept.into_iter().map(Some).collect();
-        let mut quads = Vec::new();
+        let (mut quads, mut raw) = (Vec::new(), Vec::new());
         let blocks = layout::reading_order(&aligned)
             .into_iter()
             .map(|blk| Block {
@@ -403,6 +408,7 @@ impl Ocr {
                     .filter_map(|j| slots[j].take())
                     .map(|(i, l)| {
                         quads.push(geometry[i].1);
+                        raw.push(decoded[i].text.clone());
                         l
                     })
                     .collect(),
@@ -410,7 +416,7 @@ impl Ocr {
             .collect();
         timings.layout = lap();
         let page = Page { width: gray.width, height: gray.height, angle: prep.angle, blocks, timings };
-        Ok((page, Geometry { image: prep.image, to_original, quads }))
+        Ok((page, Geometry { image: prep.image, to_original, quads, raw }))
     }
 }
 

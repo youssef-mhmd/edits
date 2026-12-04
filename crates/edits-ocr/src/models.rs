@@ -50,7 +50,7 @@ pub(crate) fn session(path: &Path, threads: usize) -> Result<Session> {
 
 /// A session for the English models: ONNX Runtime's memory arena on (a
 /// quarter faster on the recogniser, whose inputs are large) and given back
-/// after every run (`run_shrunk`), so it does not keep growing as the Arabic
+/// after every run (`shrink_after_run`), so it does not keep growing as the Arabic
 /// models' did.
 pub(crate) fn arena_session(path: &Path, threads: usize) -> Result<Session> {
     let err = |e: &dyn std::fmt::Display| Error::Model(format!("{}: {e}", path.display()));

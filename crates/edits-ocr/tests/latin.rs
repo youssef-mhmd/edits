@@ -219,7 +219,7 @@ fn recognizer() -> Option<latin::Recognizer> {
         return None;
     }
     models::init_runtime(&paths.runtime).expect("runtime");
-    Some(latin::Recognizer::load(&model, &dict).expect("load"))
+    Some(latin::Recognizer::load(&model, &dict, 4).expect("load"))
 }
 
 /// Levenshtein distance in characters.
@@ -574,4 +574,47 @@ fn blank_page_reads_nothing_in_english_or_auto() {
         assert!(read.layer_words().is_empty(), "{language:?}");
         assert_eq!((read.width, read.height), (1700, 2200));
     }
+}
+
+/// Line text is trimmed, and the line's words, joined by spaces, are its text.
+fn check_trimmed(page: &edits_ocr::Page, what: &str) {
+    for (k, l) in page.lines().filter(|l| !l.rtl).enumerate() {
+        assert_eq!(l.text, l.text.trim(), "{what} line {k}");
+        let joined = l.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert_eq!(joined.split_whitespace().collect::<Vec<_>>(), l.text.split_whitespace().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn auto_reads_english_columns_left_to_right() {
+    let paths = edits_ocr::Paths::beside_exe();
+    let latin = root().join("corpus/files/ocr-en/synthetic-latin.png");
+    if !paths.available() || !paths.latin_available() || !latin.is_file() {
+        eprintln!("skipped: no models or no {} (run scripts/fetch-ocr.ps1)", latin.display());
+        return;
+    }
+    let mut engine = edits_ocr::Engine::new(paths);
+    // The page's paragraph, with a gutter cut down its middle: two columns.
+    let source = load_gray(&latin);
+    let w = source.width;
+    let mut page = Gray::new(w, source.height, 255);
+    for y in PASTE_FROM {
+        for x in (0..w).filter(|&x| x < w * 45 / 100 || x >= w * 55 / 100) {
+            page.data[y * w + x] = source.data[y * w + x];
+        }
+    }
+    let auto = engine.read(&page, &Options { language: Language::Auto, ..Options::default() }).expect("auto");
+    let english = engine.read(&page, &Options { language: Language::English, ..Options::default() }).expect("english");
+    check_trimmed(&auto, "Auto");
+    check_trimmed(&english, "English");
+    let lines: Vec<&Line> = auto.lines().collect();
+    assert!(lines.len() >= 10, "{} lines", lines.len());
+    assert!(lines.iter().all(|l| !l.rtl), "every line is read in English: {lines:?}");
+    let left = |l: &Line| l.corners.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min) < (w / 2) as f32;
+    let first_right = lines.iter().position(|l| !left(l)).expect("a right column");
+    assert!(first_right > 0, "the left column comes first");
+    assert!(lines[first_right..].iter().all(|l| !left(l)), "the left column comes before the right one");
+    let text = auto.text();
+    assert!(text.starts_with("ck brown fox"), "{text}");
+    eprintln!("{} lines, left column {first_right}", lines.len());
 }

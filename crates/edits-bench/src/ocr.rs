@@ -339,7 +339,10 @@ fn iou(a: [f64; 4], b: [f64; 4]) -> f64 {
 /// reference line is paired with the unused line read whose box overlaps it
 /// most (IoU at least 0.5), so the order lines come in does not matter. A
 /// reference line with no partner counts all its characters; a line read
-/// with no partner counts all of its own (insertions).
+/// with no partner counts all of its own (insertions). Spaces at the ends
+/// of a reference line are left out: RapidOCR keeps them, edits trims its
+/// lines (the recogniser's own output is compared untrimmed in
+/// crates/edits-ocr/tests/latin.rs).
 fn line_errors(page: &edits_ocr::Page, want: &[Value]) -> (usize, usize) {
     let got: Vec<(&str, [f64; 4])> =
         page.lines().map(|l| (l.text.as_str(), bounds(l.corners.iter().map(|p| (p[0] as f64, p[1] as f64))))).collect();
@@ -357,7 +360,7 @@ fn line_errors(page: &edits_ocr::Page, want: &[Value]) -> (usize, usize) {
         match best {
             Some((i, _)) => {
                 used[i] = true;
-                errors += edit_distance(got[i].0, text);
+                errors += edit_distance(got[i].0, text.trim());
             }
             None => errors += text.chars().count(),
         }

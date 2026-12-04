@@ -554,7 +554,7 @@ static CATALOG: &[Tool] = &[
         "ocr",
         Front,
         true,
-        "Recognises text on scanned pages (Arabic, English) and adds it as a searchable layer. Says which language it read.",
+        "Recognises text on scanned pages (Arabic, English) and adds it as a searchable layer. Says which language it used.",
         [
             TAB,
             ("pages", "array<integer>", false, "Page numbers, from 1 (default all)."),

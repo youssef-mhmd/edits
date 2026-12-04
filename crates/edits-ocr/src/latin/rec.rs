@@ -60,9 +60,11 @@ pub struct Recognizer {
 impl Recognizer {
     /// The runtime must be loaded first (`models::init_runtime`). The
     /// dictionary must match the character list stored in the model.
-    pub fn load(model: &Path, dict: &Path) -> Result<Recognizer> {
+    /// `threads` should be what `read_lines` will be given, or the session
+    /// is built again on the first read.
+    pub fn load(model: &Path, dict: &Path, threads: usize) -> Result<Recognizer> {
         let classes = classes(dict)?;
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
+        let threads = threads.max(1);
         let session = models::arena_session(model, threads)?;
         let stored = session.metadata().ok().and_then(|m| m.custom("character"));
         if let Some(stored) = stored
