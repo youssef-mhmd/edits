@@ -91,8 +91,15 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
         "page_image" => {
             let p = page("page")?;
             let s = sizes[p as usize];
-            let png =
-                blocking(move || picture(&engine, doc, p, s, args["width"].as_f64(), args["dpi"].as_f64())).await?;
+            let (w, h) = picture_size(s, args["width"].as_f64(), args["dpi"].as_f64());
+            let app = a.clone();
+            let png = blocking(move || {
+                // Scrolling in the window must not cancel what the agent waits for.
+                let st = app.state::<super::host::AgentState>();
+                let _known = st.rendering(doc, p, w, h);
+                picture(&engine, doc, p, w, h)
+            })
+            .await?;
             return Ok(Content::Image { png });
         }
         "annotations" => {
@@ -165,15 +172,8 @@ fn search(
     Ok(out)
 }
 
-/// A page as PNG: `width` pixels (default 1200), or at `dpi`; at most 2400 px a side.
-fn picture(
-    engine: &edits_core::Engine,
-    doc: edits_core::DocId,
-    page: u32,
-    s: PageSize,
-    width: Option<f64>,
-    dpi: Option<f64>,
-) -> Result<Vec<u8>, String> {
+/// A page picture's size: `width` pixels (default 1200), or at `dpi`; at most 2400 px a side.
+fn picture_size(s: PageSize, width: Option<f64>, dpi: Option<f64>) -> (u32, u32) {
     let (pw, ph) = (s.w.max(1.0) as f64, s.h.max(1.0) as f64);
     let mut w = match (dpi, width) {
         (Some(d), _) => pw * d / 72.0,
@@ -186,7 +186,11 @@ fn picture(
         w *= MAX_IMAGE as f64 / h;
         h = MAX_IMAGE as f64;
     }
-    let (w, h) = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+    (w.round().max(1.0) as u32, h.round().max(1.0) as u32)
+}
+
+/// A page as PNG, `w` x `h` pixels.
+fn picture(engine: &edits_core::Engine, doc: edits_core::DocId, page: u32, w: u32, h: u32) -> Result<Vec<u8>, String> {
     let rgba = engine.render_page(doc, page, w, h, PRIORITY).map_err(|e| e.to_string())?;
     let img = image::RgbaImage::from_raw(w, h, rgba).ok_or("the page picture has the wrong size")?;
     let mut png = std::io::Cursor::new(Vec::new());

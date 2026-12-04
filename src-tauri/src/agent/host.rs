@@ -218,9 +218,37 @@ pub struct AgentState {
     pub tabs: std::sync::Mutex<Vec<TabRef>>,
     pub log: std::sync::Mutex<std::collections::VecDeque<CallLog>>,
     pub clients: AtomicUsize,
+    /// Page pictures agents are waiting for: (doc, page, width, height).
+    /// The viewer's viewport changes must not cancel them.
+    renders: std::sync::Mutex<Vec<(edits_core::DocId, u32, u32, u32)>>,
+}
+
+/// Keeps an agent's render known until dropped.
+pub struct Rendering<'a> {
+    st: &'a AgentState,
+    key: (edits_core::DocId, u32, u32, u32),
+}
+
+impl Drop for Rendering<'_> {
+    fn drop(&mut self) {
+        let mut r = self.st.renders.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = r.iter().position(|k| *k == self.key) {
+            r.swap_remove(i);
+        }
+    }
 }
 
 impl AgentState {
+    pub fn rendering(&self, doc: edits_core::DocId, page: u32, w: u32, h: u32) -> Rendering<'_> {
+        let key = (doc, page, w, h);
+        self.renders.lock().unwrap_or_else(|e| e.into_inner()).push(key);
+        Rendering { st: self, key }
+    }
+
+    pub fn is_agent_render(&self, doc: edits_core::DocId, page: u32, w: u32, h: u32) -> bool {
+        self.renders.lock().unwrap_or_else(|e| e.into_inner()).contains(&(doc, page, w, h))
+    }
+
     pub fn doc_of(&self, tab: u32) -> Result<edits_core::DocId, String> {
         let tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
         match tabs.iter().find(|t| t.tab == tab) {
@@ -445,6 +473,19 @@ mod tests {
         let e = front.call(&|_| {}, "status", json!({}), false, None).await.unwrap_err();
         assert!(e.contains("timed out after"), "{e}");
         assert!(front.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn agent_renders_are_known_while_running() {
+        let st = AgentState::default();
+        assert!(!st.is_agent_render(1, 0, 800, 1000));
+        {
+            let _g = st.rendering(1, 0, 800, 1000);
+            assert!(st.is_agent_render(1, 0, 800, 1000));
+            assert!(!st.is_agent_render(1, 1, 800, 1000));
+            assert!(!st.is_agent_render(2, 0, 800, 1000));
+        }
+        assert!(!st.is_agent_render(1, 0, 800, 1000));
     }
 
     #[test]

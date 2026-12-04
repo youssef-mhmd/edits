@@ -149,12 +149,22 @@ fn close_doc(
 
 /// Cancels queued renders for `doc` except those for the listed
 /// `[page, page_w]` pairs (the pages in view at their current sizes) and
-/// any render whose width is in `keep_widths` (background previews).
+/// any render whose width is in `keep_widths` (background previews), and
+/// pictures an agent is waiting for.
 #[tauri::command]
-fn set_viewport(state: tauri::State<'_, AppState>, doc: DocId, keep: Vec<[u32; 2]>, keep_widths: Vec<u32>) -> usize {
-    state
-        .engine
-        .cancel_where(|s| s.doc == doc && !keep.contains(&[s.page, s.page_w]) && !keep_widths.contains(&s.page_w))
+fn set_viewport(
+    state: tauri::State<'_, AppState>,
+    agent: tauri::State<'_, agent::host::AgentState>,
+    doc: DocId,
+    keep: Vec<[u32; 2]>,
+    keep_widths: Vec<u32>,
+) -> usize {
+    state.engine.cancel_where(|s| {
+        s.doc == doc
+            && !keep.contains(&[s.page, s.page_w])
+            && !keep_widths.contains(&s.page_w)
+            && !agent.is_agent_render(s.doc, s.page, s.page_w, s.page_h)
+    })
 }
 
 /// A document being written (`.edoc`), as opposed to a PDF.
