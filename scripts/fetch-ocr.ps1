@@ -5,6 +5,11 @@
 # - The arabic-ocr models (CC BY-SA 4.0) at its v1.0.0 commit.
 # - lexicon.tsv.gz (optional word list) from a local arabic-ocr checkout, if one
 #   is found ($env:ARABIC_OCR_DIR, or ../arabic-ocr). It is not on GitHub.
+# - The English models (Apache-2.0, Baidu/PaddleOCR): PP-OCRv5 mobile detector and
+#   English recogniser as ONNX, from RapidOCR's ModelScope repo at a pinned commit
+#   (the PaddlePaddle Hugging Face repos only have Paddle format), the character
+#   list from PaddleOCR v3.8.0 (the same list is inside the recogniser's metadata),
+#   and PaddleOCR's licence text.
 $ErrorActionPreference = "Stop"
 $OrtVersion = "1.31.1"
 $OrtWheel = "https://files.pythonhosted.org/packages/59/bf/a1d282b4c753ba3e9b31f4c11abd2bc2390513dc5e3792ca3b78e42401c3/onnxruntime-1.31.1-cp313-cp313-win_amd64.whl"
@@ -14,6 +19,16 @@ $Models = @{
   "detector-v2.onnx"         = "3040aeabced14750f59c8bcc9c38e166d6905ce1762db71969eab3d8d7484e8a"
   "recognizer-v6b-int8.onnx" = "3deb6c6f7b44e30e400a076c06184387fdd140aca562ab7fe64287f6b2668ec8"
 }
+$RapidCommit = "b8ff564a23de421e7144385bfe120fe2bb869932"
+$RapidBase = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/$RapidCommit/onnx/PP-OCRv5"
+$PaddleTag = "5cf92330404ea5860077b488557bdce2268e980e"
+$PaddleRaw = "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/$PaddleTag"
+$English = @(
+  @{ Name = "latin-det-v5.onnx";     Sha = "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"; Url = "$RapidBase/det/ch_PP-OCRv5_det_mobile.onnx" },
+  @{ Name = "latin-rec-v5-en.onnx";  Sha = "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8"; Url = "$RapidBase/rec/en_PP-OCRv5_rec_mobile.onnx" },
+  @{ Name = "latin-dict-en.txt";     Sha = "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6"; Url = "$PaddleRaw/ppocr/utils/dict/ppocrv5_en_dict.txt" },
+  @{ Name = "paddleocr-LICENSE.txt"; Sha = "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"; Url = "$PaddleRaw/LICENSE" }
+)
 $LexiconSha256 = "2f323ddde785c4aa292a824062b30b409c541e7b569493cca1223fd288070b40"
 
 $root = Split-Path $PSScriptRoot -Parent
@@ -57,6 +72,14 @@ foreach ($name in $Models.Keys) {
   Write-Host "Downloading $name"
   Invoke-WebRequest -Uri "https://raw.githubusercontent.com/youssef-mhmd/arabic-ocr/$ModelCommit/models/$name" -OutFile $path -UseBasicParsing
   if (-not (Test-Hash $path $Models[$name])) { throw "$name checksum mismatch" }
+}
+
+foreach ($f in $English) {
+  $path = Join-Path $dest $f.Name
+  if (Test-Hash $path $f.Sha) { continue }
+  Write-Host "Downloading $($f.Name)"
+  Invoke-WebRequest -Uri $f.Url -OutFile $path -UseBasicParsing
+  if (-not (Test-Hash $path $f.Sha)) { throw "$($f.Name) checksum mismatch" }
 }
 
 $lexicon = Join-Path $dest "lexicon.tsv.gz"
