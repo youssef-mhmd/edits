@@ -4,6 +4,7 @@
 //! (`http://tile.localhost/...` on Windows). Each request is one render job
 //! on the engine's queue; the response body is raw RGBA.
 
+pub mod agent;
 mod bench;
 mod document;
 mod edit;
