@@ -99,6 +99,9 @@ fn latin_boxes_match_rapidocr() {
         let mut exact = 0;
         let mut lowest = 1.0f64;
         let mut order = Vec::new();
+        // One to one: a detection matches at most one reference box.
+        let mut used = vec![false; found.len()];
+        let mut used_exact = vec![false; found.len()];
         for line in lines {
             let corners: Vec<[f64; 2]> = line["corners"]
                 .as_array()
@@ -112,23 +115,29 @@ fn latin_boxes_match_rapidocr() {
                 let [tr, tl, bl, br] = d.quad;
                 [tl, tr, br, bl].iter().zip(&corners).all(|(a, b)| a[0] as f64 == b[0] && a[1] as f64 == b[1])
             };
-            if found.iter().any(same) {
+            if let Some(i) = (0..found.len()).find(|&i| !used_exact[i] && same(&found[i])) {
+                used_exact[i] = true;
                 exact += 1;
             }
             let (at, best) = found_bounds
                 .iter()
                 .map(|&b| iou(r, b))
                 .enumerate()
-                .fold((0, 0.0), |m, (i, v)| if v > m.1 { (i, v) } else { m });
+                .filter(|&(i, _)| !used[i])
+                .fold((usize::MAX, 0.0), |m, (i, v)| if v > m.1 { (i, v) } else { m });
             order.push(at);
             lowest = lowest.min(best);
             if best >= 0.85 {
+                used[at] = true;
                 matched += 1;
             } else {
                 failures.push(format!("{name}: box {r:?} best IoU {best:.3} ({:?})", line["text"]));
             }
         }
         let (nr, nd) = (lines.len(), found.len());
+        if exact != nr {
+            failures.push(format!("{name}: {exact} of {nr} boxes have RapidOCR's exact corners"));
+        }
         let shown = if lines.is_empty() { "-".to_string() } else { format!("{lowest:.3}") };
         eprintln!("{name:<24} {nr:>4} {nd:>4} {matched:>7} {exact:>5} {shown:>8}");
         // RapidOCR drops boxes its recogniser reads as empty, so where a page
@@ -172,13 +181,29 @@ fn tiny_and_huge_pages_do_not_fail() {
             }
         }
     }
-    // Text on a long strip: the page shrinks to 960 wide and 16 high, which
-    // rounds to no rows at all; that must still answer, with nothing.
-    let mut strip = Gray::new(12000, 200, 255);
-    for y in 80..120 {
-        for x in (100..11900).step_by(7) {
-            strip.data[y * 12000 + x] = 0;
+}
+
+#[test]
+fn long_strip_with_text_does_not_fail() {
+    let Some(mut det) = detector() else { return };
+    // The page shrinks to 960 x 16, which rounds to 0 rows; the short side is
+    // kept at 32 so the model still sees it. Whether it finds boxes is up to
+    // the model.
+    let (w, h) = (12000, 200);
+    let mut strip = Gray::new(w, h, 255);
+    for y in 70..130 {
+        for x in 100..w - 100 {
+            // Letter-like bars: 9 px of ink, 5 px of paper, a word gap every 80 px.
+            if x % 14 < 9 && x % 80 < 66 {
+                strip.data[y * w + x] = 20;
+            }
         }
     }
-    det.detect(&strip).expect("strip");
+    let found = det.detect(&strip).expect("strip");
+    for d in &found {
+        for p in d.quad {
+            assert!(p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= w as f32 && p[1] <= h as f32, "{p:?}");
+        }
+    }
+    eprintln!("strip: {} boxes", found.len());
 }

@@ -61,8 +61,8 @@ impl Detector {
     }
 }
 
-/// The size the page is resized to (DetPreProcess.resize, limit type max),
-/// or None when it rounds to nothing.
+/// The size the page is resized to (DetPreProcess.resize, limit type max,
+/// each side at least 32), or None for an empty page.
 pub fn model_size(w: usize, h: usize) -> Option<(usize, usize)> {
     if w == 0 || h == 0 {
         return None;
@@ -72,9 +72,10 @@ pub fn model_size(w: usize, h: usize) -> Option<(usize, usize)> {
     } else {
         1.0
     };
-    let to32 = |v: usize| (py_round((v as f64 * ratio).trunc() / 32.0) * 32).max(0) as usize;
-    let (rw, rh) = (to32(w), to32(h));
-    (rw > 0 && rh > 0).then_some((rw, rh))
+    // At least 32, as PaddleOCR does (RapidOCR gives up on a side that
+    // rounds to 0, which loses long thin pages and tiny crops).
+    let to32 = |v: usize| (py_round((v as f64 * ratio).trunc() / 32.0) * 32).max(32) as usize;
+    Some((to32(w), to32(h)))
 }
 
 /// The grey image as 3 identical channels, `(x / 255 - mean) / std`, NCHW.
@@ -466,8 +467,9 @@ mod tests {
     #[test]
     fn sizes_round_to_32() {
         assert_eq!(model_size(1700, 2200), Some((736, 960)));
-        assert_eq!(model_size(1, 1), None);
-        assert_eq!(model_size(12000, 200), None);
+        assert_eq!(model_size(1, 1), Some((32, 32)));
+        assert_eq!(model_size(12000, 200), Some((960, 32)));
+        assert_eq!(model_size(200, 12000), Some((32, 960)));
         assert_eq!(model_size(500, 300), Some((512, 288)));
         assert_eq!(model_size(0, 10), None);
     }
