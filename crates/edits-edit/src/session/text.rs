@@ -903,6 +903,17 @@ mod tests {
         let path = temp("text-label.pdf", &pdf_with(src, HELV));
         let other = |gs: &[(String, f32, f32)]| gs.iter().filter(|g| g.1 >= 300.0).cloned().collect::<Vec<_>>();
         let before = other(&glyphs_of(&path));
+        // The label's glyphs left of the other text: each one's text and
+        // where its advance ends (origin plus advance).
+        let label = |path: &std::path::Path| -> Vec<(String, f32)> {
+            let f = PdfFile::open(FileSource::open(path).unwrap()).unwrap();
+            let c = page_content(&f, 0).unwrap();
+            c.runs()
+                .flat_map(|r| r.glyphs.iter())
+                .filter(|g| g.x < 300.0 && !g.text.trim().is_empty())
+                .map(|g| (g.text.clone(), g.x + g.adv))
+                .collect()
+        };
         let long = "Name and surname of the applicant";
         for (name, text) in [("own", long.to_string()), ("installed", format!("{long} \u{2192}"))] {
             let mut s = crate::Session::open(&path).unwrap();
@@ -910,14 +921,19 @@ mod tests {
             s.set_paragraph_text(0, &p.id, &text).unwrap();
             let out = path.with_file_name(format!("text-label-{name}.pdf"));
             s.save(&out).unwrap();
-            let after = glyphs_of(&out);
-            let block: Vec<_> = after.iter().filter(|g| g.1 < 300.0 && !g.0.trim().is_empty()).collect();
+            let block = label(&out);
             assert!(!block.is_empty(), "{name}: the label is drawn");
             assert!(block.iter().all(|g| g.1 < 250.0), "{name}: the label stays inside its box: {block:?}");
-            assert_eq!(other(&after), before, "{name}: the other text is unchanged");
+            assert_eq!(other(&glyphs_of(&out)), before, "{name}: the other text is unchanged");
         }
         // A label that nearly fills its box, set again in a wider face: the
         // box would widen to keep it on one line, but not past the wall.
+        // Verdana is that wider face; without it this case checks nothing,
+        // so it is left out.
+        if edits_text::system::pick(crate::session::items::system_fonts(), "Verdana", false, false).is_none() {
+            eprintln!("Verdana is not installed: the wider-face case is skipped");
+            return;
+        }
         let src = b"70 690 180 20 re S 250 690 180 20 re S \
             BT /F1 10 Tf 72 695 Td (Name and surname of the applicant:) Tj ET \
             BT /F1 10 Tf 300 695 Td (Other text) Tj ET";
@@ -929,11 +945,10 @@ mod tests {
         s.set_paragraph(0, &p.id, None, Some(&patch)).unwrap();
         let out = path.with_file_name("text-label-wide-saved.pdf");
         s.save(&out).unwrap();
-        let after = glyphs_of(&out);
-        let block: Vec<_> = after.iter().filter(|g| g.1 < 300.0 && !g.0.trim().is_empty()).collect();
+        let block = label(&out);
         assert!(!block.is_empty(), "wider face: the label is drawn");
         assert!(block.iter().all(|g| g.1 < 250.0), "wider face: the label stays inside its box: {block:?}");
-        assert_eq!(other(&after), before, "wider face: the other text is unchanged");
+        assert_eq!(other(&glyphs_of(&out)), before, "wider face: the other text is unchanged");
     }
 
     #[test]

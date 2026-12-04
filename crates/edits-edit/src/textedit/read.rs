@@ -98,22 +98,33 @@ pub(crate) struct Reach {
 
 /// How far a line may run on each side (page x): to the edges of the
 /// page's text, stopped by other text on its height (half an em short) or a
-/// border (a fifth of an em short).
+/// border (a fifth of an em short). Only upright lines grow: a turned
+/// line's start and end are along its own baseline, not page x. Lines in
+/// another direction set no edge of the page's text, but their boxes still
+/// stop an upright line.
 pub(crate) fn reach(lay: &Layout, line: &crate::content::layout::Line) -> Reach {
+    // As `layout` groups them: the baseline's angle, in whole degrees, is 0.
+    let upright = |d: [f32; 2]| d[1].atan2(d[0]).to_degrees().round() as i32 == 0;
+    if !upright(line.dir) {
+        return Reach { left: line.start, right: line.end, stopped: [true; 2] };
+    }
     let visible = || lay.lines.iter().filter(|m| !m.invisible);
-    let mut left = visible().map(|m| m.start).fold(line.start, f32::min);
-    let mut right = visible().map(|m| m.end).fold(line.end, f32::max);
+    let level = || visible().filter(|m| upright(m.dir));
+    let mut left = level().map(|m| m.start).fold(line.start, f32::min);
+    let mut right = level().map(|m| m.end).fold(line.end, f32::max);
     let mut stopped = [false; 2];
     let (bottom, top) = (line.bbox[1], line.bbox[3]);
     for m in visible() {
         if std::ptr::eq(m, line) || m.bbox[1] >= top || m.bbox[3] <= bottom {
             continue;
         }
-        if m.end <= line.start {
-            left = left.max(m.end + 0.5 * line.size);
+        // Where the other line sits across the page: its box when turned.
+        let (start, end) = if upright(m.dir) { (m.start, m.end) } else { (m.bbox[0], m.bbox[2]) };
+        if end <= line.start {
+            left = left.max(end + 0.5 * line.size);
             stopped[0] = true;
-        } else if m.start >= line.end {
-            right = right.min(m.start - 0.5 * line.size);
+        } else if start >= line.end {
+            right = right.min(start - 0.5 * line.size);
             stopped[1] = true;
         }
     }
@@ -343,5 +354,25 @@ mod tests {
         assert!((r.right - 248.0).abs() < 0.5, "the wall at 250, less 0.2 em: {}", r.right);
         assert_eq!(r.stopped, [false, true]);
         assert_eq!(r.left, line.start);
+    }
+
+    #[test]
+    fn reach_keeps_to_lines_of_its_own_direction() {
+        // A short title, and a margin stamp turned a quarter (as arXiv
+        // prints): the stamp's start and end are page y values, about 560
+        // to 650, and must not widen the title.
+        let src = b"BT /F1 10 Tf 72 700 Td (Title) Tj ET \
+            BT /F1 10 Tf 0 1 -1 0 30 560 Tm (arXiv:1234.5678 stamp in the margin) Tj ET";
+        let f = PdfFile::open(pdf_with(src, HELV)).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        let lay = layout(&c);
+        let title = lay.lines.iter().find(|l| l.text.starts_with("Title")).unwrap();
+        let stamp = lay.lines.iter().find(|l| l.text.starts_with("arXiv")).unwrap();
+        assert!(stamp.end > 600.0, "the stamp runs along page y: {}", stamp.end);
+        let r = reach(&lay, title);
+        assert_eq!((r.left, r.right), (title.start, title.end), "{r:?}");
+        // A turned line does not grow at all.
+        let r = reach(&lay, stamp);
+        assert_eq!((r.left, r.right), (stamp.start, stamp.end), "{r:?}");
     }
 }
