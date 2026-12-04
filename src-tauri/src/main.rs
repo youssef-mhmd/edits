@@ -6,5 +6,9 @@ fn main() {
     if edits_core::worker::serve_if_requested() {
         return;
     }
+    // `edits --mcp`: the stdio bridge for AI agents (connects to, or starts, the app).
+    if edits_app::agent::bridge::bridge_if_requested() {
+        return;
+    }
     edits_app::run();
 }

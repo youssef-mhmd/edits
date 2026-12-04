@@ -11,16 +11,22 @@ use tokio::sync::oneshot;
 
 use super::rpc::{BoxFuture, CallCtx, Conn, Content, Progress, Runner, error_line, handle_line};
 
-/// `\\.\pipe\edits-agent-<user>`, or `EDITS_AGENT_PIPE`.
+/// `\\.\pipe\edits-agent-<user>`, or `EDITS_AGENT_PIPE` (a bare name gets
+/// the `\\.\pipe\` prefix, so shells cannot mangle it).
 pub fn pipe_name() -> String {
-    if let Ok(n) = std::env::var("EDITS_AGENT_PIPE")
-        && !n.is_empty()
-    {
-        return n;
+    pipe_name_from(std::env::var("EDITS_AGENT_PIPE").ok(), std::env::var("USERNAME").ok())
+}
+
+fn pipe_name_from(over: Option<String>, user: Option<String>) -> String {
+    const PREFIX: &str = r"\\.\pipe\";
+    let clean = |s: &str| -> String {
+        s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
+    };
+    match over.filter(|n| !n.is_empty()) {
+        Some(n) if n.starts_with(PREFIX) => n,
+        Some(n) => format!("{PREFIX}{}", clean(&n)),
+        None => format!("{PREFIX}edits-agent-{}", clean(&user.unwrap_or_default())),
     }
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    let user: String = user.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    format!(r"\\.\pipe\edits-agent-{user}")
 }
 
 /// Calls sent to the front end and waiting for `agent_reply`.
@@ -433,6 +439,13 @@ mod tests {
         let e = front.call(&|_| {}, "status", json!({}), false, None).await.unwrap_err();
         assert!(e.contains("timed out after"), "{e}");
         assert!(front.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn pipe_name_override() {
+        assert_eq!(pipe_name_from(Some("t1".into()), None), r"\\.\pipe\t1");
+        assert_eq!(pipe_name_from(Some(r"\\.\pipe\x y".into()), None), r"\\.\pipe\x y");
+        assert_eq!(pipe_name_from(Some(String::new()), Some("Jo Ann".into())), r"\\.\pipe\edits-agent-Jo_Ann");
     }
 
     #[test]

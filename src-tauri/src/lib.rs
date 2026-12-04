@@ -45,6 +45,8 @@ impl Args {
         while let Some(a) = it.next() {
             if a == "--bench-out" {
                 args.bench_out = it.next().map(PathBuf::from);
+            } else if a.to_string_lossy().starts_with("--") {
+                // Flags this build does not know (and `--mcp`, handled in main) are not files.
             } else if args.file.is_none() {
                 // Absolute, so the same file opened twice is recognised as one tab.
                 let p = PathBuf::from(a);

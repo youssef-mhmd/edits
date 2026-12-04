@@ -5,6 +5,7 @@
 //! tool list (`tools.rs`), runs heavy reads itself (`direct.rs`) and sends
 //! every other call to the front end (`ui/src/agent.ts`) as an event.
 
+pub mod bridge;
 pub mod direct;
 pub mod host;
 pub mod rpc;
