@@ -1,0 +1,856 @@
+{
+ "params": {
+  "det": {
+   "limit_side_len": 960,
+   "limit_type": "max",
+   "mean": [
+    0.485,
+    0.456,
+    0.406
+   ],
+   "std": [
+    0.229,
+    0.224,
+    0.225
+   ],
+   "thresh": 0.3,
+   "box_thresh": 0.6,
+   "unclip_ratio": 1.5,
+   "use_dilation": false,
+   "score_mode": "fast",
+   "max_candidates": 1000
+  },
+  "rec": {
+   "rec_img_shape": [
+    3,
+    48,
+    320
+   ],
+   "rec_batch_num": 6
+  },
+  "global": {
+   "text_score": 0.0,
+   "use_cls": false,
+   "use_preprocess_img": false,
+   "use_vertical_padding": false
+  }
+ },
+ "width": 1700,
+ "height": 2405,
+ "lines": [
+  {
+   "corners": [
+    [
+     157.0,
+     238.0
+    ],
+    [
+     1214.0,
+     241.0
+    ],
+    [
+     1214.0,
+     301.0
+    ],
+    [
+     157.0,
+     298.0
+    ]
+   ],
+   "text": "Intelligent Agent Design Assignment",
+   "score": 0.9996
+  },
+  {
+   "corners": [
+    [
+     154.0,
+     366.0
+    ],
+    [
+     569.0,
+     368.0
+    ],
+    [
+     569.0,
+     411.0
+    ],
+    [
+     154.0,
+     408.0
+    ]
+   ],
+   "text": "Smart Study Planner Agent",
+   "score": 0.9997
+  },
+  {
+   "corners": [
+    [
+     157.0,
+     438.0
+    ],
+    [
+     1381.0,
+     438.0
+    ],
+    [
+     1381.0,
+     473.0
+    ],
+    [
+     157.0,
+     473.0
+    ]
+   ],
+   "text": "Student name:Youssef Mohamed Ramadan · Course: Artificial Intelligence · Date: October 2026",
+   "score": 0.9922
+  },
+  {
+   "corners": [
+    [
+     157.0,
+     516.0
+    ],
+    [
+     1366.0,
+     519.0
+    ],
+    [
+     1366.0,
+     571.0
+    ],
+    [
+     157.0,
+     569.0
+    ]
+   ],
+   "text": "1. Project Idea: Smart Study Planner Agent",
+   "score": 0.9997
+  },
+  {
+   "corners": [
+    [
+     159.0,
+     646.0
+    ],
+    [
+     1409.0,
+     646.0
+    ],
+    [
+     1409.0,
+     681.0
+    ],
+    [
+     159.0,
+     681.0
+    ]
+   ],
+   "text": "The Smart Study Planner Agent is a software agent that helps a university student",
+   "score": 0.9827
+  },
+  {
+   "corners": [
+    [
+     157.0,
+     701.0
+    ],
+    [
+     1467.0,
+     701.0
+    ],
+    [
+     1467.0,
+     737.0
+    ],
+    [
+     157.0,
+     737.0
+    ]
+   ],
+   "text": "organize their study time. The student enters courses, assignment deadlines, and exam",
+   "score": 0.9986
+  },
+  {
+   "corners": [
+    [
+     159.0,
+     757.0
+    ],
+    [
+     1482.0,
+     757.0
+    ],
+    [
+     1482.0,
+     792.0
+    ],
+    [
+     159.0,
+     792.0
+    ]
+   ],
+   "text": "dates. The agent builds a weekly study schedule, reminds the student when it is time to",
+   "score": 0.9766
+  },
+  {
+   "corners": [
+    [
+     157.0,
+     809.0
+    ],
+    [
+     1467.0,
+     809.0
+    ],
+    [
+     1467.0,
+     844.0
+    ],
+    [
+     157.0,
+     844.0
+    ]
+   ],
+   "text": "study, notices when sessions are missed, and adjusts the plan so that deadlines are still",
+   "score": 0.9899
+  },
+  {
+   "corners": [
+    [
+     152.0,
+     867.0
+    ],
+    [
+     235.0,
+     867.0
+    ],
+    [
+     235.0,
+     909.0
+    ],
+    [
+     152.0,
+     909.0
+    ]
+   ],
+   "text": "met.",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     154.0,
+     937.0
+    ],
+    [
+     1513.0,
+     937.0
+    ],
+    [
+     1513.0,
+     972.0
+    ],
+    [
+     154.0,
+     972.0
+    ]
+   ],
+   "text": "The project is a good fit for an agent because the environment changes constantly (new deadlines appear,",
+   "score": 0.9899
+  },
+  {
+   "corners": [
+    [
+     154.0,
+     985.0
+    ],
+    [
+     1520.0,
+     985.0
+    ],
+    [
+     1520.0,
+     1020.0
+    ],
+    [
+     154.0,
+     1020.0
+    ]
+   ],
+   "text": "sessions are missed, tasks take longer than expected) and the agent must keep making decisions over time",
+   "score": 0.9871
+  },
+  {
+   "corners": [
+    [
+     152.0,
+     1032.0
+    ],
+    [
+     726.0,
+     1035.0
+    ],
+    [
+     726.0,
+     1070.0
+    ],
+    [
+     152.0,
+     1067.0
+    ]
+   ],
+   "text": "instead of answering a single question once.",
+   "score": 0.9812
+  },
+  {
+   "corners": [
+    [
+     150.0,
+     1099.0
+    ],
+    [
+     590.0,
+     1110.0
+    ],
+    [
+     588.0,
+     1170.0
+    ],
+    [
+     149.0,
+     1159.0
+    ]
+   ],
+   "text": "2. PEAS Design",
+   "score": 0.9967
+  },
+  {
+   "corners": [
+    [
+     170.0,
+     1245.0
+    ],
+    [
+     350.0,
+     1250.0
+    ],
+    [
+     348.0,
+     1293.0
+    ],
+    [
+     169.0,
+     1287.0
+    ]
+   ],
+   "text": "Component",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     450.0,
+     1250.0
+    ],
+    [
+     620.0,
+     1250.0
+    ],
+    [
+     620.0,
+     1285.0
+    ],
+    [
+     450.0,
+     1285.0
+    ]
+   ],
+   "text": "Description",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     448.0,
+     1330.0
+    ],
+    [
+     1515.0,
+     1333.0
+    ],
+    [
+     1515.0,
+     1368.0
+    ],
+    [
+     448.0,
+     1365.0
+    ]
+   ],
+   "text": "Percentage of deadlines met on time; balanced weekly workload (no overloaded days);",
+   "score": 0.9931
+  },
+  {
+   "corners": [
+    [
+     173.0,
+     1345.0
+    ],
+    [
+     365.0,
+     1353.0
+    ],
+    [
+     363.0,
+     1391.0
+    ],
+    [
+     171.0,
+     1382.0
+    ]
+   ],
+   "text": "Performance",
+   "score": 0.9999
+  },
+  {
+   "corners": [
+    [
+     445.0,
+     1375.0
+    ],
+    [
+     1442.0,
+     1370.0
+    ],
+    [
+     1442.0,
+     1413.0
+    ],
+    [
+     445.0,
+     1418.0
+    ]
+   ],
+   "text": "percentage of planned study sessions completed; few schedule conflicts; student",
+   "score": 0.9868
+  },
+  {
+   "corners": [
+    [
+     172.0,
+     1393.0
+    ],
+    [
+     301.0,
+     1393.0
+    ],
+    [
+     301.0,
+     1428.0
+    ],
+    [
+     172.0,
+     1428.0
+    ]
+   ],
+   "text": "measure",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     448.0,
+     1420.0
+    ],
+    [
+     769.0,
+     1420.0
+    ],
+    [
+     769.0,
+     1456.0
+    ],
+    [
+     448.0,
+     1456.0
+    ]
+   ],
+   "text": "satisfaction with the plan",
+   "score": 0.9985
+  },
+  {
+   "corners": [
+    [
+     453.0,
+     1501.0
+    ],
+    [
+     1498.0,
+     1501.0
+    ],
+    [
+     1498.0,
+     1533.0
+    ],
+    [
+     453.0,
+     1533.0
+    ]
+   ],
+   "text": "The student's calendar and class timetable; assignment deadlines and exam dates; the",
+   "score": 0.9867
+  },
+  {
+   "corners": [
+    [
+     173.0,
+     1543.0
+    ],
+    [
+     370.0,
+     1549.0
+    ],
+    [
+     369.0,
+     1586.0
+    ],
+    [
+     172.0,
+     1580.0
+    ]
+   ],
+   "text": "Environment",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     448.0,
+     1543.0
+    ],
+    [
+     1493.0,
+     1548.0
+    ],
+    [
+     1492.0,
+     1583.0
+    ],
+    [
+     448.0,
+     1578.0
+    ]
+   ],
+   "text": "student's available free time; the student's energy and workload that changes during",
+   "score": 0.9964
+  },
+  {
+   "corners": [
+    [
+     450.0,
+     1593.0
+    ],
+    [
+     615.0,
+     1593.0
+    ],
+    [
+     615.0,
+     1628.0
+    ],
+    [
+     450.0,
+     1628.0
+    ]
+   ],
+   "text": "the semester",
+   "score": 0.9999
+  },
+  {
+   "corners": [
+    [
+     450.0,
+     1673.0
+    ],
+    [
+     1414.0,
+     1673.0
+    ],
+    [
+     1414.0,
+     1709.0
+    ],
+    [
+     450.0,
+     1709.0
+    ]
+   ],
+   "text": "Create and edit study blocks in the schedule; reschedule missed sessions; send",
+   "score": 0.9785
+  },
+  {
+   "corners": [
+    [
+     173.0,
+     1691.0
+    ],
+    [
+     322.0,
+     1696.0
+    ],
+    [
+     320.0,
+     1734.0
+    ],
+    [
+     172.0,
+     1728.0
+    ]
+   ],
+   "text": "Actuators",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     450.0,
+     1721.0
+    ],
+    [
+     1401.0,
+     1721.0
+    ],
+    [
+     1401.0,
+     1754.0
+    ],
+    [
+     450.0,
+     1754.0
+    ]
+   ],
+   "text": "reminders and notifications; suggest breaks; display the updated weekly plan",
+   "score": 0.9837
+  },
+  {
+   "corners": [
+    [
+     453.0,
+     1801.0
+    ],
+    [
+     1452.0,
+     1801.0
+    ],
+    [
+     1452.0,
+     1834.0
+    ],
+    [
+     453.0,
+     1834.0
+    ]
+   ],
+   "text": "Calendar and timetable input; deadline and exam list entered by the student; task",
+   "score": 0.9924
+  },
+  {
+   "corners": [
+    [
+     173.0,
+     1841.0
+    ],
+    [
+     292.0,
+     1847.0
+    ],
+    [
+     290.0,
+     1885.0
+    ],
+    [
+     171.0,
+     1878.0
+    ]
+   ],
+   "text": "Sensors",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     450.0,
+     1844.0
+    ],
+    [
+     1488.0,
+     1844.0
+    ],
+    [
+     1488.0,
+     1879.0
+    ],
+    [
+     450.0,
+     1879.0
+    ]
+   ],
+   "text": "completion check-ins (\"done\" / \"not done\"); time-spent logs; student feedback on the",
+   "score": 0.9839
+  },
+  {
+   "corners": [
+    [
+     448.0,
+     1889.0
+    ],
+    [
+     519.0,
+     1889.0
+    ],
+    [
+     519.0,
+     1929.0
+    ],
+    [
+     448.0,
+     1929.0
+    ]
+   ],
+   "text": "plan",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     157.0,
+     1994.0
+    ],
+    [
+     567.0,
+     1994.0
+    ],
+    [
+     567.0,
+     2029.0
+    ],
+    [
+     157.0,
+     2029.0
+    ]
+   ],
+   "text": "Environment properties",
+   "score": 0.9968
+  },
+  {
+   "corners": [
+    [
+     172.0,
+     2064.0
+    ],
+    [
+     1262.0,
+     2064.0
+    ],
+    [
+     1262.0,
+     2099.0
+    ],
+    [
+     172.0,
+     2099.0
+    ]
+   ],
+   "text": "Partially observable: the agent cannot see how tired or distracted the student is.",
+   "score": 0.9939
+  },
+  {
+   "corners": [
+    [
+     167.0,
+     2109.0
+    ],
+    [
+     1442.0,
+     2112.0
+    ],
+    [
+     1442.0,
+     2155.0
+    ],
+    [
+     167.0,
+     2152.0
+    ]
+   ],
+   "text": "Stochastic: tasks may take longer or shorter than estimated, and the student's day may change.",
+   "score": 0.9802
+  },
+  {
+   "corners": [
+    [
+     175.0,
+     2169.0
+    ],
+    [
+     1111.0,
+     2172.0
+    ],
+    [
+     1111.0,
+     2207.0
+    ],
+    [
+     175.0,
+     2205.0
+    ]
+   ],
+   "text": "Dynamic: deadlines and free time change while the agent is working.",
+   "score": 0.9873
+  },
+  {
+   "corners": [
+    [
+     172.0,
+     2235.0
+    ],
+    [
+     997.0,
+     2235.0
+    ],
+    [
+     997.0,
+     2267.0
+    ],
+    [
+     172.0,
+     2267.0
+    ]
+   ],
+   "text": "Sequential: today's plan affects what can be done tomorrow.",
+   "score": 0.9892
+  },
+  {
+   "corners": [
+    [
+     162.0,
+     2277.0
+    ],
+    [
+     1447.0,
+     2280.0
+    ],
+    [
+     1447.0,
+     2322.0
+    ],
+    [
+     162.0,
+     2320.0
+    ]
+   ],
+   "text": "Single agent: only the agent acts on the plan (the student is treated as part of the environment).",
+   "score": 0.9849
+  }
+ ]
+}

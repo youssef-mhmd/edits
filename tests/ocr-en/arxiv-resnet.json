@@ -1,0 +1,2264 @@
+{
+ "params": {
+  "det": {
+   "limit_side_len": 960,
+   "limit_type": "max",
+   "mean": [
+    0.485,
+    0.456,
+    0.406
+   ],
+   "std": [
+    0.229,
+    0.224,
+    0.225
+   ],
+   "thresh": 0.3,
+   "box_thresh": 0.6,
+   "unclip_ratio": 1.5,
+   "use_dilation": false,
+   "score_mode": "fast",
+   "max_candidates": 1000
+  },
+  "rec": {
+   "rec_img_shape": [
+    3,
+    48,
+    320
+   ],
+   "rec_batch_num": 6
+  },
+  "global": {
+   "text_score": 0.0,
+   "use_cls": false,
+   "use_preprocess_img": false,
+   "use_vertical_padding": false
+  }
+ },
+ "width": 1700,
+ "height": 2200,
+ "lines": [
+  {
+   "corners": [
+    [
+     136.0,
+     204.0
+    ],
+    [
+     797.0,
+     204.0
+    ],
+    [
+     797.0,
+     236.0
+    ],
+    [
+     136.0,
+     236.0
+    ]
+   ],
+   "text": "way networks have not demonstrated accuracy gains with",
+   "score": 0.9902
+  },
+  {
+   "corners": [
+    [
+     850.0,
+     202.0
+    ],
+    [
+     1515.0,
+     204.0
+    ],
+    [
+     1515.0,
+     236.0
+    ],
+    [
+     850.0,
+     234.0
+    ]
+   ],
+   "text": "ReLU [29] and the biases are omitted for simplifying no-",
+   "score": 0.9912
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     238.0
+    ],
+    [
+     686.0,
+     238.0
+    ],
+    [
+     686.0,
+     268.0
+    ],
+    [
+     136.0,
+     268.0
+    ]
+   ],
+   "text": "extremely increased depth (e.g., over 100 layers).",
+   "score": 0.9691
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     238.0
+    ],
+    [
+     1515.0,
+     238.0
+    ],
+    [
+     1515.0,
+     268.0
+    ],
+    [
+     852.0,
+     268.0
+    ]
+   ],
+   "text": "tations. The operation F + x is performed by a shortcut",
+   "score": 0.9818
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     270.0
+    ],
+    [
+     1513.0,
+     270.0
+    ],
+    [
+     1513.0,
+     300.0
+    ],
+    [
+     852.0,
+     300.0
+    ]
+   ],
+   "text": "connection and element-wise addition. We adopt the sec-",
+   "score": 0.9876
+  },
+  {
+   "corners": [
+    [
+     132.0,
+     295.0
+    ],
+    [
+     518.0,
+     300.0
+    ],
+    [
+     517.0,
+     339.0
+    ],
+    [
+     131.0,
+     334.0
+    ]
+   ],
+   "text": "3. Deep Residual Learning",
+   "score": 0.9744
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     305.0
+    ],
+    [
+     1494.0,
+     305.0
+    ],
+    [
+     1494.0,
+     335.0
+    ],
+    [
+     855.0,
+     335.0
+    ]
+   ],
+   "text": "ond nonlinearity after the addition (i.e., σ(y), see Fig. 2).",
+   "score": 0.9895
+  },
+  {
+   "corners": [
+    [
+     889.0,
+     339.0
+    ],
+    [
+     1513.0,
+     339.0
+    ],
+    [
+     1513.0,
+     369.0
+    ],
+    [
+     889.0,
+     369.0
+    ]
+   ],
+   "text": "The shortcut connections in Eqn.(1) introduce neither ex-",
+   "score": 0.9886
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     353.0
+    ],
+    [
+     437.0,
+     358.0
+    ],
+    [
+     436.0,
+     390.0
+    ],
+    [
+     134.0,
+     385.0
+    ]
+   ],
+   "text": "3.1. Residual Learning",
+   "score": 0.9956
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     371.0
+    ],
+    [
+     1513.0,
+     371.0
+    ],
+    [
+     1513.0,
+     401.0
+    ],
+    [
+     852.0,
+     401.0
+    ]
+   ],
+   "text": "tra parameter nor computation complexity. This is not only",
+   "score": 0.9854
+  },
+  {
+   "corners": [
+    [
+     166.0,
+     408.0
+    ],
+    [
+     797.0,
+     408.0
+    ],
+    [
+     797.0,
+     438.0
+    ],
+    [
+     166.0,
+     438.0
+    ]
+   ],
+   "text": "Let us consider H(x) as an underlying mapping to be",
+   "score": 0.9984
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     406.0
+    ],
+    [
+     1515.0,
+     406.0
+    ],
+    [
+     1515.0,
+     435.0
+    ],
+    [
+     855.0,
+     435.0
+    ]
+   ],
+   "text": "attractive in practice but also important in our comparisons",
+   "score": 0.9921
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     438.0
+    ],
+    [
+     797.0,
+     440.0
+    ],
+    [
+     797.0,
+     472.0
+    ],
+    [
+     134.0,
+     470.0
+    ]
+   ],
+   "text": "fit by a few stacked layers (not necessarily the entire net),",
+   "score": 0.9714
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     438.0
+    ],
+    [
+     1513.0,
+     438.0
+    ],
+    [
+     1513.0,
+     468.0
+    ],
+    [
+     855.0,
+     468.0
+    ]
+   ],
+   "text": "between plain and residual networks. We can fairly com-",
+   "score": 0.9916
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     474.0
+    ],
+    [
+     799.0,
+     474.0
+    ],
+    [
+     799.0,
+     504.0
+    ],
+    [
+     134.0,
+     504.0
+    ]
+   ],
+   "text": "with x denoting the inputs to the first of these layers. If one",
+   "score": 0.9868
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     472.0
+    ],
+    [
+     1515.0,
+     470.0
+    ],
+    [
+     1515.0,
+     500.0
+    ],
+    [
+     852.0,
+     502.0
+    ]
+   ],
+   "text": "pare plain/residual networks that simultaneously have the",
+   "score": 0.9891
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     509.0
+    ],
+    [
+     797.0,
+     509.0
+    ],
+    [
+     797.0,
+     539.0
+    ],
+    [
+     136.0,
+     539.0
+    ]
+   ],
+   "text": "hypothesizes that multiple nonlinear layers can asymptoti-",
+   "score": 0.9831
+  },
+  {
+   "corners": [
+    [
+     857.0,
+     504.0
+    ],
+    [
+     1513.0,
+     504.0
+    ],
+    [
+     1513.0,
+     534.0
+    ],
+    [
+     857.0,
+     534.0
+    ]
+   ],
+   "text": "same number of parameters, depth, width, and computa-",
+   "score": 0.9845
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     541.0
+    ],
+    [
+     797.0,
+     541.0
+    ],
+    [
+     797.0,
+     571.0
+    ],
+    [
+     136.0,
+     571.0
+    ]
+   ],
+   "text": "cally approximate complicated functions2, then it is equiv-",
+   "score": 0.9915
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     536.0
+    ],
+    [
+     1513.0,
+     534.0
+    ],
+    [
+     1513.0,
+     566.0
+    ],
+    [
+     852.0,
+     568.0
+    ]
+   ],
+   "text": "tional cost (except for the negligible element-wise addition).",
+   "score": 0.9869
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     573.0
+    ],
+    [
+     792.0,
+     573.0
+    ],
+    [
+     792.0,
+     605.0
+    ],
+    [
+     136.0,
+     605.0
+    ]
+   ],
+   "text": "alent to hypothesize that they can asymptotically approxi-",
+   "score": 0.9908
+  },
+  {
+   "corners": [
+    [
+     887.0,
+     571.0
+    ],
+    [
+     1513.0,
+     571.0
+    ],
+    [
+     1513.0,
+     600.0
+    ],
+    [
+     887.0,
+     600.0
+    ]
+   ],
+   "text": "The dimensions of x and F must be equal in Eqn.(1).",
+   "score": 0.9874
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     607.0
+    ],
+    [
+     799.0,
+     607.0
+    ],
+    [
+     799.0,
+     637.0
+    ],
+    [
+     136.0,
+     637.0
+    ]
+   ],
+   "text": "mate the residual functions, i.e., H(x) − x (assuming that",
+   "score": 0.9871
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     605.0
+    ],
+    [
+     1515.0,
+     605.0
+    ],
+    [
+     1515.0,
+     635.0
+    ],
+    [
+     855.0,
+     635.0
+    ]
+   ],
+   "text": "If this is not the case (e.g., when changing the input/output",
+   "score": 0.9933
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     639.0
+    ],
+    [
+     799.0,
+     637.0
+    ],
+    [
+     799.0,
+     669.0
+    ],
+    [
+     134.0,
+     671.0
+    ]
+   ],
+   "text": "the input and output are of the same dimensions). So",
+   "score": 0.9818
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     635.0
+    ],
+    [
+     1513.0,
+     635.0
+    ],
+    [
+     1513.0,
+     667.0
+    ],
+    [
+     852.0,
+     667.0
+    ]
+   ],
+   "text": "channels), we can perform a linear projection Ws by the",
+   "score": 0.9978
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     674.0
+    ],
+    [
+     799.0,
+     674.0
+    ],
+    [
+     799.0,
+     706.0
+    ],
+    [
+     136.0,
+     706.0
+    ]
+   ],
+   "text": "rather than expect stacked layers to approximate H(x), we",
+   "score": 0.991
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     671.0
+    ],
+    [
+     1372.0,
+     671.0
+    ],
+    [
+     1372.0,
+     701.0
+    ],
+    [
+     855.0,
+     701.0
+    ]
+   ],
+   "text": "shortcut connections to match the dimensions:",
+   "score": 0.9997
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     706.0
+    ],
+    [
+     797.0,
+     704.0
+    ],
+    [
+     797.0,
+     736.0
+    ],
+    [
+     134.0,
+     738.0
+    ]
+   ],
+   "text": "explicitly let these layers approximate a residual function",
+   "score": 0.9857
+  },
+  {
+   "corners": [
+    [
+     139.0,
+     738.0
+    ],
+    [
+     795.0,
+     738.0
+    ],
+    [
+     795.0,
+     768.0
+    ],
+    [
+     139.0,
+     768.0
+    ]
+   ],
+   "text": "F(x) := H(x) − x. The original function thus becomes",
+   "score": 0.9856
+  },
+  {
+   "corners": [
+    [
+     1037.0,
+     733.0
+    ],
+    [
+     1328.0,
+     731.0
+    ],
+    [
+     1328.0,
+     763.0
+    ],
+    [
+     1037.0,
+     766.0
+    ]
+   ],
+   "text": "y = F(x, {Wi}) + Wsx.",
+   "score": 0.9802
+  },
+  {
+   "corners": [
+    [
+     1474.0,
+     729.0
+    ],
+    [
+     1520.0,
+     729.0
+    ],
+    [
+     1520.0,
+     768.0
+    ],
+    [
+     1474.0,
+     768.0
+    ]
+   ],
+   "text": "(2)",
+   "score": 0.995
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     770.0
+    ],
+    [
+     797.0,
+     772.0
+    ],
+    [
+     797.0,
+     804.0
+    ],
+    [
+     136.0,
+     802.0
+    ]
+   ],
+   "text": "F(x) +x. Although both forms should be able to asymptot-",
+   "score": 0.9863
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     795.0
+    ],
+    [
+     1515.0,
+     795.0
+    ],
+    [
+     1515.0,
+     825.0
+    ],
+    [
+     855.0,
+     825.0
+    ]
+   ],
+   "text": "We can also use a square matrix Wg in Eqn.(1). But we will",
+   "score": 0.9743
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     807.0
+    ],
+    [
+     799.0,
+     807.0
+    ],
+    [
+     799.0,
+     839.0
+    ],
+    [
+     134.0,
+     839.0
+    ]
+   ],
+   "text": "ically approximate the desired functions (as hypothesized),",
+   "score": 0.9894
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     827.0
+    ],
+    [
+     1513.0,
+     827.0
+    ],
+    [
+     1513.0,
+     857.0
+    ],
+    [
+     852.0,
+     857.0
+    ]
+   ],
+   "text": "show by experiments that the identity mapping is sufficient",
+   "score": 0.9848
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     839.0
+    ],
+    [
+     566.0,
+     836.0
+    ],
+    [
+     566.0,
+     868.0
+    ],
+    [
+     134.0,
+     871.0
+    ]
+   ],
+   "text": "the ease of learning might be different.",
+   "score": 0.9666
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     862.0
+    ],
+    [
+     1513.0,
+     862.0
+    ],
+    [
+     1513.0,
+     891.0
+    ],
+    [
+     855.0,
+     891.0
+    ]
+   ],
+   "text": "for addressing the degradation problem and is economical,",
+   "score": 0.9907
+  },
+  {
+   "corners": [
+    [
+     169.0,
+     873.0
+    ],
+    [
+     799.0,
+     873.0
+    ],
+    [
+     799.0,
+     903.0
+    ],
+    [
+     169.0,
+     903.0
+    ]
+   ],
+   "text": "This reformulation is motivated by the counterintuitive",
+   "score": 0.9802
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     896.0
+    ],
+    [
+     1451.0,
+     896.0
+    ],
+    [
+     1451.0,
+     926.0
+    ],
+    [
+     855.0,
+     926.0
+    ]
+   ],
+   "text": "and thus Ws is only used when matching dimensions.",
+   "score": 0.9792
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     908.0
+    ],
+    [
+     795.0,
+     908.0
+    ],
+    [
+     795.0,
+     937.0
+    ],
+    [
+     136.0,
+     937.0
+    ]
+   ],
+   "text": "phenomena about the degradation problem (Fig. 1, left). As",
+   "score": 0.9963
+  },
+  {
+   "corners": [
+    [
+     887.0,
+     926.0
+    ],
+    [
+     1513.0,
+     928.0
+    ],
+    [
+     1513.0,
+     960.0
+    ],
+    [
+     887.0,
+     958.0
+    ]
+   ],
+   "text": "The form of the residual function F is flexible. Exper-",
+   "score": 0.9819
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     940.0
+    ],
+    [
+     797.0,
+     940.0
+    ],
+    [
+     797.0,
+     969.0
+    ],
+    [
+     136.0,
+     969.0
+    ]
+   ],
+   "text": "we discussed in the introduction, if the added layers can",
+   "score": 0.9747
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     962.0
+    ],
+    [
+     1513.0,
+     962.0
+    ],
+    [
+     1513.0,
+     992.0
+    ],
+    [
+     852.0,
+     992.0
+    ]
+   ],
+   "text": "iments in this paper involve a function F that has two or",
+   "score": 0.9766
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     974.0
+    ],
+    [
+     797.0,
+     974.0
+    ],
+    [
+     797.0,
+     1004.0
+    ],
+    [
+     136.0,
+     1004.0
+    ]
+   ],
+   "text": "be constructed as identity mappings, a deeper model should",
+   "score": 0.9852
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     995.0
+    ],
+    [
+     1515.0,
+     995.0
+    ],
+    [
+     1515.0,
+     1024.0
+    ],
+    [
+     855.0,
+     1024.0
+    ]
+   ],
+   "text": "three layers (Fig. 5), while more layers are possible. But if",
+   "score": 0.9905
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1006.0
+    ],
+    [
+     797.0,
+     1006.0
+    ],
+    [
+     797.0,
+     1038.0
+    ],
+    [
+     134.0,
+     1038.0
+    ]
+   ],
+   "text": "have training error no greater than its shallower counter-",
+   "score": 0.9682
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1038.0
+    ],
+    [
+     797.0,
+     1038.0
+    ],
+    [
+     797.0,
+     1070.0
+    ],
+    [
+     134.0,
+     1070.0
+    ]
+   ],
+   "text": "part. The degradation problem suggests that the solvers",
+   "score": 0.9926
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1029.0
+    ],
+    [
+     1515.0,
+     1029.0
+    ],
+    [
+     1515.0,
+     1059.0
+    ],
+    [
+     855.0,
+     1059.0
+    ]
+   ],
+   "text": "F has only a single layer, Eqn.(1) is similar to a linear layer:",
+   "score": 0.9877
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1072.0
+    ],
+    [
+     797.0,
+     1072.0
+    ],
+    [
+     797.0,
+     1105.0
+    ],
+    [
+     136.0,
+     1105.0
+    ]
+   ],
+   "text": "might have difficulties in approximating identity mappings",
+   "score": 0.9964
+  },
+  {
+   "corners": [
+    [
+     850.0,
+     1063.0
+    ],
+    [
+     1513.0,
+     1061.0
+    ],
+    [
+     1513.0,
+     1093.0
+    ],
+    [
+     850.0,
+     1095.0
+    ]
+   ],
+   "text": "y = W1x + x, for which we have not observed advantages.",
+   "score": 0.9838
+  },
+  {
+   "corners": [
+    [
+     887.0,
+     1095.0
+    ],
+    [
+     1515.0,
+     1095.0
+    ],
+    [
+     1515.0,
+     1125.0
+    ],
+    [
+     887.0,
+     1125.0
+    ]
+   ],
+   "text": "We also note that although the above notations are about",
+   "score": 0.9888
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1107.0
+    ],
+    [
+     795.0,
+     1107.0
+    ],
+    [
+     795.0,
+     1137.0
+    ],
+    [
+     136.0,
+     1137.0
+    ]
+   ],
+   "text": "by multiple nonlinear layers. With the residual learning re-",
+   "score": 0.991
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1139.0
+    ],
+    [
+     797.0,
+     1139.0
+    ],
+    [
+     797.0,
+     1171.0
+    ],
+    [
+     136.0,
+     1171.0
+    ]
+   ],
+   "text": "formulation, if identity mappings are optimal, the solvers",
+   "score": 0.9959
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1130.0
+    ],
+    [
+     1515.0,
+     1130.0
+    ],
+    [
+     1515.0,
+     1160.0
+    ],
+    [
+     855.0,
+     1160.0
+    ]
+   ],
+   "text": "fully-connected layers for simplicity, they are applicable to",
+   "score": 0.9919
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1162.0
+    ],
+    [
+     1513.0,
+     1162.0
+    ],
+    [
+     1513.0,
+     1192.0
+    ],
+    [
+     855.0,
+     1192.0
+    ]
+   ],
+   "text": "convolutional layers. The function F(x, {Wi}) can repre-",
+   "score": 0.9912
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1173.0
+    ],
+    [
+     795.0,
+     1173.0
+    ],
+    [
+     795.0,
+     1203.0
+    ],
+    [
+     134.0,
+     1203.0
+    ]
+   ],
+   "text": "may simply drive the weights of the multiple nonlinear lay-",
+   "score": 0.9821
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1203.0
+    ],
+    [
+     656.0,
+     1205.0
+    ],
+    [
+     656.0,
+     1238.0
+    ],
+    [
+     134.0,
+     1235.0
+    ]
+   ],
+   "text": "ers toward zero to approach identity mappings.",
+   "score": 0.9882
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1194.0
+    ],
+    [
+     1511.0,
+     1194.0
+    ],
+    [
+     1511.0,
+     1224.0
+    ],
+    [
+     855.0,
+     1224.0
+    ]
+   ],
+   "text": "sent multiple convolutional layers. The element-wise addi-",
+   "score": 0.9686
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1228.0
+    ],
+    [
+     1513.0,
+     1228.0
+    ],
+    [
+     1513.0,
+     1258.0
+    ],
+    [
+     855.0,
+     1258.0
+    ]
+   ],
+   "text": "tion is performed on two feature maps, channel by channel.",
+   "score": 0.9985
+  },
+  {
+   "corners": [
+    [
+     166.0,
+     1240.0
+    ],
+    [
+     795.0,
+     1240.0
+    ],
+    [
+     795.0,
+     1270.0
+    ],
+    [
+     166.0,
+     1270.0
+    ]
+   ],
+   "text": "In real cases, it is unlikely that identity mappings are op-",
+   "score": 0.9907
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1272.0
+    ],
+    [
+     797.0,
+     1272.0
+    ],
+    [
+     797.0,
+     1302.0
+    ],
+    [
+     134.0,
+     1302.0
+    ]
+   ],
+   "text": "timal, but our reformulation may help to precondition the",
+   "score": 0.9956
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1286.0
+    ],
+    [
+     1210.0,
+     1286.0
+    ],
+    [
+     1210.0,
+     1315.0
+    ],
+    [
+     855.0,
+     1315.0
+    ]
+   ],
+   "text": "3.3. Network Architectures",
+   "score": 0.9997
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1306.0
+    ],
+    [
+     795.0,
+     1306.0
+    ],
+    [
+     795.0,
+     1336.0
+    ],
+    [
+     136.0,
+     1336.0
+    ]
+   ],
+   "text": "problem. If the optimal function is closer to an identity",
+   "score": 0.9896
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1338.0
+    ],
+    [
+     797.0,
+     1336.0
+    ],
+    [
+     797.0,
+     1368.0
+    ],
+    [
+     134.0,
+     1370.0
+    ]
+   ],
+   "text": "mapping than to a zero mapping, it should be easier for the",
+   "score": 0.9926
+  },
+  {
+   "corners": [
+    [
+     887.0,
+     1336.0
+    ],
+    [
+     1513.0,
+     1336.0
+    ],
+    [
+     1513.0,
+     1366.0
+    ],
+    [
+     887.0,
+     1366.0
+    ]
+   ],
+   "text": "We have tested various plain/residual nets, and have ob-",
+   "score": 0.9771
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1373.0
+    ],
+    [
+     797.0,
+     1373.0
+    ],
+    [
+     797.0,
+     1402.0
+    ],
+    [
+     134.0,
+     1402.0
+    ]
+   ],
+   "text": "solver to find the perturbations with reference to an identity",
+   "score": 0.9968
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1368.0
+    ],
+    [
+     1513.0,
+     1368.0
+    ],
+    [
+     1513.0,
+     1398.0
+    ],
+    [
+     855.0,
+     1398.0
+    ]
+   ],
+   "text": "served consistent phenomena. To provide instances for dis-",
+   "score": 0.9935
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1405.0
+    ],
+    [
+     797.0,
+     1402.0
+    ],
+    [
+     797.0,
+     1435.0
+    ],
+    [
+     134.0,
+     1437.0
+    ]
+   ],
+   "text": "mapping, than to learn the function as a new one. We show",
+   "score": 0.9849
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     1400.0
+    ],
+    [
+     1504.0,
+     1403.0
+    ],
+    [
+     1504.0,
+     1435.0
+    ],
+    [
+     852.0,
+     1432.0
+    ]
+   ],
+   "text": "cussion, we describe two models for ImageNet as follows.",
+   "score": 0.9898
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1439.0
+    ],
+    [
+     797.0,
+     1439.0
+    ],
+    [
+     797.0,
+     1469.0
+    ],
+    [
+     136.0,
+     1469.0
+    ]
+   ],
+   "text": "by experiments (Fig. 7) that the learned residual functions in",
+   "score": 0.9958
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1453.0
+    ],
+    [
+     1515.0,
+     1453.0
+    ],
+    [
+     1515.0,
+     1483.0
+    ],
+    [
+     855.0,
+     1483.0
+    ]
+   ],
+   "text": "Plain Network. Our plain baselines (Fig. 3, middle) are",
+   "score": 0.9874
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1471.0
+    ],
+    [
+     795.0,
+     1471.0
+    ],
+    [
+     795.0,
+     1503.0
+    ],
+    [
+     136.0,
+     1503.0
+    ]
+   ],
+   "text": "general have small responses, suggesting that identity map-",
+   "score": 0.9879
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1485.0
+    ],
+    [
+     1513.0,
+     1485.0
+    ],
+    [
+     1513.0,
+     1517.0
+    ],
+    [
+     855.0,
+     1517.0
+    ]
+   ],
+   "text": "mainly inspired by the philosophy of VGG nets [41] (Fig. 3,",
+   "score": 0.9877
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1506.0
+    ],
+    [
+     603.0,
+     1506.0
+    ],
+    [
+     603.0,
+     1538.0
+    ],
+    [
+     136.0,
+     1538.0
+    ]
+   ],
+   "text": "pings provide reasonable preconditioning.",
+   "score": 0.9982
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1519.0
+    ],
+    [
+     1515.0,
+     1519.0
+    ],
+    [
+     1515.0,
+     1549.0
+    ],
+    [
+     855.0,
+     1549.0
+    ]
+   ],
+   "text": "left). The convolutional layers mostly have 3×3 filters and",
+   "score": 0.9901
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1561.0
+    ],
+    [
+     596.0,
+     1561.0
+    ],
+    [
+     596.0,
+     1590.0
+    ],
+    [
+     136.0,
+     1590.0
+    ]
+   ],
+   "text": "3.2. Identity Mapping by Shortcuts",
+   "score": 0.9744
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1554.0
+    ],
+    [
+     1515.0,
+     1554.0
+    ],
+    [
+     1515.0,
+     1584.0
+    ],
+    [
+     855.0,
+     1584.0
+    ]
+   ],
+   "text": "follow two simple design rules: (i) for the same output",
+   "score": 0.994
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1586.0
+    ],
+    [
+     1513.0,
+     1586.0
+    ],
+    [
+     1513.0,
+     1616.0
+    ],
+    [
+     855.0,
+     1616.0
+    ]
+   ],
+   "text": "feature map size, the layers have the same number of fil-",
+   "score": 0.9857
+  },
+  {
+   "corners": [
+    [
+     169.0,
+     1611.0
+    ],
+    [
+     797.0,
+     1611.0
+    ],
+    [
+     797.0,
+     1641.0
+    ],
+    [
+     169.0,
+     1641.0
+    ]
+   ],
+   "text": "We adopt residual learning to every few stacked layers.",
+   "score": 0.9958
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1618.0
+    ],
+    [
+     1513.0,
+     1618.0
+    ],
+    [
+     1513.0,
+     1650.0
+    ],
+    [
+     855.0,
+     1650.0
+    ]
+   ],
+   "text": "ters; and (ii) if the feature map size is halved, the num-",
+   "score": 0.9676
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1641.0
+    ],
+    [
+     797.0,
+     1643.0
+    ],
+    [
+     797.0,
+     1675.0
+    ],
+    [
+     134.0,
+     1673.0
+    ]
+   ],
+   "text": "A building block is shown in Fig. 2. Formally, in this paper",
+   "score": 0.985
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1652.0
+    ],
+    [
+     1515.0,
+     1652.0
+    ],
+    [
+     1515.0,
+     1682.0
+    ],
+    [
+     855.0,
+     1682.0
+    ]
+   ],
+   "text": "ber of filters is doubled so as to preserve the time com-",
+   "score": 0.9802
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1678.0
+    ],
+    [
+     587.0,
+     1678.0
+    ],
+    [
+     587.0,
+     1707.0
+    ],
+    [
+     136.0,
+     1707.0
+    ]
+   ],
+   "text": "we consider a building block defined as:",
+   "score": 0.9779
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1687.0
+    ],
+    [
+     1513.0,
+     1687.0
+    ],
+    [
+     1513.0,
+     1716.0
+    ],
+    [
+     855.0,
+     1716.0
+    ]
+   ],
+   "text": "plexity per layer. We perform downsampling directly by",
+   "score": 0.9702
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     1719.0
+    ],
+    [
+     1515.0,
+     1716.0
+    ],
+    [
+     1515.0,
+     1746.0
+    ],
+    [
+     852.0,
+     1749.0
+    ]
+   ],
+   "text": "convolutional layers that have a stride of 2. The network",
+   "score": 0.9779
+  },
+  {
+   "corners": [
+    [
+     337.0,
+     1737.0
+    ],
+    [
+     587.0,
+     1737.0
+    ],
+    [
+     587.0,
+     1769.0
+    ],
+    [
+     337.0,
+     1769.0
+    ]
+   ],
+   "text": "y = F(x, {Wi}) + x",
+   "score": 0.965
+  },
+  {
+   "corners": [
+    [
+     755.0,
+     1737.0
+    ],
+    [
+     801.0,
+     1737.0
+    ],
+    [
+     801.0,
+     1774.0
+    ],
+    [
+     755.0,
+     1774.0
+    ]
+   ],
+   "text": "(1)",
+   "score": 0.8574
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     1749.0
+    ],
+    [
+     1513.0,
+     1749.0
+    ],
+    [
+     1513.0,
+     1781.0
+    ],
+    [
+     852.0,
+     1781.0
+    ]
+   ],
+   "text": "ends with a global average pooling layer and a 1000-way",
+   "score": 0.9815
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     1785.0
+    ],
+    [
+     1515.0,
+     1785.0
+    ],
+    [
+     1515.0,
+     1815.0
+    ],
+    [
+     852.0,
+     1815.0
+    ]
+   ],
+   "text": "fully-connected layer with softmax. The total number of",
+   "score": 0.9851
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1797.0
+    ],
+    [
+     797.0,
+     1799.0
+    ],
+    [
+     797.0,
+     1831.0
+    ],
+    [
+     134.0,
+     1829.0
+    ]
+   ],
+   "text": "Here x and y are the input and output vectors of the lay-",
+   "score": 0.9746
+  },
+  {
+   "corners": [
+    [
+     857.0,
+     1817.0
+    ],
+    [
+     1303.0,
+     1817.0
+    ],
+    [
+     1303.0,
+     1847.0
+    ],
+    [
+     857.0,
+     1847.0
+    ]
+   ],
+   "text": "weighted layers is 34 in Fig. 3 (middle).",
+   "score": 0.9911
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1833.0
+    ],
+    [
+     799.0,
+     1833.0
+    ],
+    [
+     799.0,
+     1863.0
+    ],
+    [
+     136.0,
+     1863.0
+    ]
+   ],
+   "text": "ers considered. The function F(x, {Wi}) represents the",
+   "score": 0.9921
+  },
+  {
+   "corners": [
+    [
+     887.0,
+     1852.0
+    ],
+    [
+     1518.0,
+     1852.0
+    ],
+    [
+     1518.0,
+     1881.0
+    ],
+    [
+     887.0,
+     1881.0
+    ]
+   ],
+   "text": "It is worth noticing that our model has fewer filters and",
+   "score": 0.9795
+  },
+  {
+   "corners": [
+    [
+     134.0,
+     1865.0
+    ],
+    [
+     797.0,
+     1865.0
+    ],
+    [
+     797.0,
+     1898.0
+    ],
+    [
+     134.0,
+     1898.0
+    ]
+   ],
+   "text": "residual mapping to be learned. For the example in Fig. 2",
+   "score": 0.9929
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     1886.0
+    ],
+    [
+     1511.0,
+     1886.0
+    ],
+    [
+     1511.0,
+     1916.0
+    ],
+    [
+     852.0,
+     1916.0
+    ]
+   ],
+   "text": "lower complexity than VGG nets [41] (Fig. 3, left). Our 34-",
+   "score": 0.982
+  },
+  {
+   "corners": [
+    [
+     136.0,
+     1900.0
+    ],
+    [
+     797.0,
+     1900.0
+    ],
+    [
+     797.0,
+     1930.0
+    ],
+    [
+     136.0,
+     1930.0
+    ]
+   ],
+   "text": "that has two layers, F = W2σ(W1x) in which σ denotes",
+   "score": 0.9874
+  },
+  {
+   "corners": [
+    [
+     855.0,
+     1918.0
+    ],
+    [
+     1515.0,
+     1918.0
+    ],
+    [
+     1515.0,
+     1950.0
+    ],
+    [
+     855.0,
+     1950.0
+    ]
+   ],
+   "text": "layer baseline has 3.6 billion FLOPs (multiply-adds), which",
+   "score": 0.9867
+  },
+  {
+   "corners": [
+    [
+     166.0,
+     1952.0
+    ],
+    [
+     716.0,
+     1952.0
+    ],
+    [
+     716.0,
+     1982.0
+    ],
+    [
+     166.0,
+     1982.0
+    ]
+   ],
+   "text": "2This hypothesis, however, is still an open question. See [28].",
+   "score": 0.9822
+  },
+  {
+   "corners": [
+    [
+     852.0,
+     1952.0
+    ],
+    [
+     1370.0,
+     1952.0
+    ],
+    [
+     1370.0,
+     1982.0
+    ],
+    [
+     852.0,
+     1982.0
+    ]
+   ],
+   "text": "is only 18% of VGG-19 (19.6 billion FLOPs).",
+   "score": 0.9722
+  },
+  {
+   "corners": [
+    [
+     815.0,
+     2035.0
+    ],
+    [
+     834.0,
+     2035.0
+    ],
+    [
+     834.0,
+     2060.0
+    ],
+    [
+     815.0,
+     2060.0
+    ]
+   ],
+   "text": "3",
+   "score": 0.9999
+  }
+ ]
+}

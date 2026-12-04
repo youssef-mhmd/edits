@@ -1,0 +1,768 @@
+{
+ "params": {
+  "det": {
+   "limit_side_len": 960,
+   "limit_type": "max",
+   "mean": [
+    0.485,
+    0.456,
+    0.406
+   ],
+   "std": [
+    0.229,
+    0.224,
+    0.225
+   ],
+   "thresh": 0.3,
+   "box_thresh": 0.6,
+   "unclip_ratio": 1.5,
+   "use_dilation": false,
+   "score_mode": "fast",
+   "max_candidates": 1000
+  },
+  "rec": {
+   "rec_img_shape": [
+    3,
+    48,
+    320
+   ],
+   "rec_batch_num": 6
+  },
+  "global": {
+   "text_score": 0.0,
+   "use_cls": false,
+   "use_preprocess_img": false,
+   "use_vertical_padding": false
+  }
+ },
+ "width": 1700,
+ "height": 2200,
+ "lines": [
+  {
+   "corners": [
+    [
+     196.0,
+     206.0
+    ],
+    [
+     1460.0,
+     206.0
+    ],
+    [
+     1460.0,
+     236.0
+    ],
+    [
+     196.0,
+     236.0
+    ]
+   ],
+   "text": "In summary, the Lagrange interpolation method is a technique used to approximate a function using a",
+   "score": 0.9949
+  },
+  {
+   "corners": [
+    [
+     194.0,
+     243.0
+    ],
+    [
+     1464.0,
+     241.0
+    ],
+    [
+     1464.0,
+     280.0
+    ],
+    [
+     194.0,
+     282.0
+    ]
+   ],
+   "text": "polynomial that passes through a given set of data points. It is a straightforward and effective method,",
+   "score": 0.985
+  },
+  {
+   "corners": [
+    [
+     196.0,
+     286.0
+    ],
+    [
+     852.0,
+     282.0
+    ],
+    [
+     852.0,
+     314.0
+    ],
+    [
+     196.0,
+     319.0
+    ]
+   ],
+   "text": "especially when the number of data points is limited.",
+   "score": 0.9824
+  },
+  {
+   "corners": [
+    [
+     674.0,
+     479.0
+    ],
+    [
+     1023.0,
+     479.0
+    ],
+    [
+     1023.0,
+     511.0
+    ],
+    [
+     674.0,
+     511.0
+    ]
+   ],
+   "text": "Newton interpolation",
+   "score": 0.9999
+  },
+  {
+   "corners": [
+    [
+     199.0,
+     548.0
+    ],
+    [
+     1460.0,
+     548.0
+    ],
+    [
+     1460.0,
+     578.0
+    ],
+    [
+     199.0,
+     578.0
+    ]
+   ],
+   "text": "The Newton interpolation method, often referred to as Newton's divided-difference interpolation, is a",
+   "score": 0.996
+  },
+  {
+   "corners": [
+    [
+     196.0,
+     587.0
+    ],
+    [
+     1471.0,
+     587.0
+    ],
+    [
+     1471.0,
+     619.0
+    ],
+    [
+     196.0,
+     619.0
+    ]
+   ],
+   "text": "mathematical technique used for approximating a function or constructing an interpolation polynomial",
+   "score": 0.988
+  },
+  {
+   "corners": [
+    [
+     196.0,
+     626.0
+    ],
+    [
+     1469.0,
+     628.0
+    ],
+    [
+     1469.0,
+     660.0
+    ],
+    [
+     196.0,
+     658.0
+    ]
+   ],
+   "text": "based on a set of data points. This method is named after the renowned mathematician Isaac Newton.",
+   "score": 0.9851
+  },
+  {
+   "corners": [
+    [
+     196.0,
+     690.0
+    ],
+    [
+     836.0,
+     690.0
+    ],
+    [
+     836.0,
+     720.0
+    ],
+    [
+     196.0,
+     720.0
+    ]
+   ],
+   "text": "Key features of the Newton interpolation method:",
+   "score": 0.9926
+  },
+  {
+   "corners": [
+    [
+     247.0,
+     749.0
+    ],
+    [
+     1372.0,
+     749.0
+    ],
+    [
+     1372.0,
+     781.0
+    ],
+    [
+     247.0,
+     781.0
+    ]
+   ],
+   "text": "1. Polynomial Approximation: Similar to the Lagrange interpolation method, the Newton",
+   "score": 0.9895
+  },
+  {
+   "corners": [
+    [
+     296.0,
+     793.0
+    ],
+    [
+     1457.0,
+     793.0
+    ],
+    [
+     1457.0,
+     825.0
+    ],
+    [
+     296.0,
+     825.0
+    ]
+   ],
+   "text": "interpolation method approximates the unknown function as a polynomial. The degree of the",
+   "score": 0.9737
+  },
+  {
+   "corners": [
+    [
+     296.0,
+     834.0
+    ],
+    [
+     1127.0,
+     832.0
+    ],
+    [
+     1127.0,
+     864.0
+    ],
+    [
+     296.0,
+     866.0
+    ]
+   ],
+   "text": "polynomial is determined by the number of data points minus one.",
+   "score": 0.9951
+  },
+  {
+   "corners": [
+    [
+     249.0,
+     898.0
+    ],
+    [
+     300.0,
+     898.0
+    ],
+    [
+     300.0,
+     924.0
+    ],
+    [
+     249.0,
+     924.0
+    ]
+   ],
+   "text": "2.",
+   "score": 0.9951
+  },
+  {
+   "corners": [
+    [
+     289.0,
+     894.0
+    ],
+    [
+     1478.0,
+     894.0
+    ],
+    [
+     1478.0,
+     926.0
+    ],
+    [
+     289.0,
+     926.0
+    ]
+   ],
+   "text": "Data Points: To apply the Newton method, you need a set of known data points (x, y), where 'x'",
+   "score": 0.9827
+  },
+  {
+   "corners": [
+    [
+     296.0,
+     935.0
+    ],
+    [
+     1446.0,
+     933.0
+    ],
+    [
+     1446.0,
+     965.0
+    ],
+    [
+     296.0,
+     967.0
+    ]
+   ],
+   "text": "represents the independent variable (input) and 'y' represents the corresponding dependent",
+   "score": 0.9925
+  },
+  {
+   "corners": [
+    [
+     298.0,
+     974.0
+    ],
+    [
+     513.0,
+     974.0
+    ],
+    [
+     513.0,
+     1006.0
+    ],
+    [
+     298.0,
+     1006.0
+    ]
+   ],
+   "text": "variable (output).",
+   "score": 0.9999
+  },
+  {
+   "corners": [
+    [
+     247.0,
+     1038.0
+    ],
+    [
+     300.0,
+     1038.0
+    ],
+    [
+     300.0,
+     1063.0
+    ],
+    [
+     247.0,
+     1063.0
+    ]
+   ],
+   "text": "3.",
+   "score": 0.9994
+  },
+  {
+   "corners": [
+    [
+     286.0,
+     1034.0
+    ],
+    [
+     1432.0,
+     1034.0
+    ],
+    [
+     1432.0,
+     1063.0
+    ],
+    [
+     286.0,
+     1063.0
+    ]
+   ],
+   "text": "Divided-Difference Coefficients: Newton's method uses a set of coefficients called \"divided",
+   "score": 0.9905
+  },
+  {
+   "corners": [
+    [
+     298.0,
+     1075.0
+    ],
+    [
+     1388.0,
+     1075.0
+    ],
+    [
+     1388.0,
+     1107.0
+    ],
+    [
+     298.0,
+     1107.0
+    ]
+   ],
+   "text": "difference coefficients\" to construct the interpolation polynomial. These coefficients are",
+   "score": 0.9928
+  },
+  {
+   "corners": [
+    [
+     298.0,
+     1116.0
+    ],
+    [
+     1252.0,
+     1116.0
+    ],
+    [
+     1252.0,
+     1146.0
+    ],
+    [
+     298.0,
+     1146.0
+    ]
+   ],
+   "text": "calculated based on the differences between the 'y' values at the data points.",
+   "score": 0.9951
+  },
+  {
+   "corners": [
+    [
+     247.0,
+     1178.0
+    ],
+    [
+     1444.0,
+     1178.0
+    ],
+    [
+     1444.0,
+     1208.0
+    ],
+    [
+     247.0,
+     1208.0
+    ]
+   ],
+   "text": "4. Interpolation Polynomial: The interpolation polynomial is constructed in a recursive manner",
+   "score": 0.9857
+  },
+  {
+   "corners": [
+    [
+     298.0,
+     1217.0
+    ],
+    [
+     1455.0,
+     1217.0
+    ],
+    [
+     1455.0,
+     1249.0
+    ],
+    [
+     298.0,
+     1249.0
+    ]
+   ],
+   "text": "using these divided-difference coefficients. The polynomial passes through all the data points.",
+   "score": 0.995
+  },
+  {
+   "corners": [
+    [
+     196.0,
+     1276.0
+    ],
+    [
+     970.0,
+     1279.0
+    ],
+    [
+     970.0,
+     1311.0
+    ],
+    [
+     196.0,
+     1309.0
+    ]
+   ],
+   "text": "The Newton interpolation polynomial can be represented as:",
+   "score": 0.9932
+  },
+  {
+   "corners": [
+    [
+     199.0,
+     1343.0
+    ],
+    [
+     1499.0,
+     1343.0
+    ],
+    [
+     1499.0,
+     1375.0
+    ],
+    [
+     199.0,
+     1375.0
+    ]
+   ],
+   "text": "P(x) = f(x0) + (x - x0)∆f[x0, x1] + (x - x0)(x - x1)∆f[x0, x1, x2] + . + (x - x0)(x - x1)...(x - xn-1)∆f[x0, x1, .., xn]",
+   "score": 0.9706
+  },
+  {
+   "corners": [
+    [
+     195.0,
+     1397.0
+    ],
+    [
+     296.0,
+     1403.0
+    ],
+    [
+     294.0,
+     1437.0
+    ],
+    [
+     193.0,
+     1432.0
+    ]
+   ],
+   "text": "Where:",
+   "score": 0.9999
+  },
+  {
+   "corners": [
+    [
+     245.0,
+     1464.0
+    ],
+    [
+     739.0,
+     1464.0
+    ],
+    [
+     739.0,
+     1496.0
+    ],
+    [
+     245.0,
+     1496.0
+    ]
+   ],
+   "text": "P(x) is the interpolation polynomial.",
+   "score": 0.9976
+  },
+  {
+   "corners": [
+    [
+     247.0,
+     1529.0
+    ],
+    [
+     972.0,
+     1529.0
+    ],
+    [
+     972.0,
+     1558.0
+    ],
+    [
+     247.0,
+     1558.0
+    ]
+   ],
+   "text": "f(x0) is the value of the function at the first data point.",
+   "score": 0.986
+  },
+  {
+   "corners": [
+    [
+     252.0,
+     1590.0
+    ],
+    [
+     1446.0,
+     1590.0
+    ],
+    [
+     1446.0,
+     1620.0
+    ],
+    [
+     252.0,
+     1620.0
+    ]
+   ],
+   "text": " Δf[x0, x1], Δf[x0, x1, x2], etc., are the divided-difference coefficients calculated from the data",
+   "score": 0.9764
+  },
+  {
+   "corners": [
+    [
+     293.0,
+     1630.0
+    ],
+    [
+     387.0,
+     1624.0
+    ],
+    [
+     389.0,
+     1659.0
+    ],
+    [
+     295.0,
+     1664.0
+    ]
+   ],
+   "text": "points.",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     195.0,
+     1689.0
+    ],
+    [
+     358.0,
+     1694.0
+    ],
+    [
+     357.0,
+     1726.0
+    ],
+    [
+     194.0,
+     1721.0
+    ]
+   ],
+   "text": "Advantages:",
+   "score": 0.9682
+  },
+  {
+   "corners": [
+    [
+     249.0,
+     1760.0
+    ],
+    [
+     298.0,
+     1760.0
+    ],
+    [
+     298.0,
+     1778.0
+    ],
+    [
+     249.0,
+     1778.0
+    ]
+   ],
+   "text": "•",
+   "score": 0.983
+  },
+  {
+   "corners": [
+    [
+     286.0,
+     1755.0
+    ],
+    [
+     1213.0,
+     1755.0
+    ],
+    [
+     1213.0,
+     1785.0
+    ],
+    [
+     286.0,
+     1785.0
+    ]
+   ],
+   "text": "Efficient for interpolating data with equal or unequally spaced data points.",
+   "score": 0.9918
+  },
+  {
+   "corners": [
+    [
+     245.0,
+     1817.0
+    ],
+    [
+     1374.0,
+     1817.0
+    ],
+    [
+     1374.0,
+     1847.0
+    ],
+    [
+     245.0,
+     1847.0
+    ]
+   ],
+   "text": "It provides a straightforward method to add additional data points to the interpolation.",
+   "score": 0.9969
+  },
+  {
+   "corners": [
+    [
+     196.0,
+     1877.0
+    ],
+    [
+     349.0,
+     1877.0
+    ],
+    [
+     349.0,
+     1909.0
+    ],
+    [
+     196.0,
+     1909.0
+    ]
+   ],
+   "text": "Drawbacks:",
+   "score": 1.0
+  }
+ ]
+}
