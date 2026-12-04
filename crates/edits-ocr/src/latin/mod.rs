@@ -9,5 +9,5 @@ pub mod rec;
 
 pub use crop::{Crop, crop};
 pub use det::Detector;
-pub use page::{AUTO_MARGIN, AUTO_RETRY, Latin};
+pub use page::{AUTO_COVER, AUTO_FLOOR, AUTO_MARGIN, AUTO_RETRY, Latin};
 pub use rec::{Recognizer, words};

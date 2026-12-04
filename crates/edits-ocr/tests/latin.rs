@@ -430,15 +430,21 @@ fn english_mode_without_models_errors() {
         eprintln!("skipped: no Arabic models (run scripts/fetch-ocr.ps1)");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("edits-ocr-arabic-only-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    for f in [edits_ocr::DETECTOR, edits_ocr::RECOGNIZER] {
-        std::fs::copy(full.models.join(f), dir.join(f)).expect("copy");
+    /// Removes the folder when the test ends, failed or not.
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
     }
-    let paths = edits_ocr::Paths { runtime: full.runtime.clone(), models: dir.clone() };
+    let dir = TempDir(std::env::temp_dir().join(format!("edits-ocr-arabic-only-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).expect("temp dir");
+    for f in [edits_ocr::DETECTOR, edits_ocr::RECOGNIZER] {
+        std::fs::copy(full.models.join(f), dir.0.join(f)).expect("copy");
+    }
+    let paths = edits_ocr::Paths { runtime: full.runtime.clone(), models: dir.0.clone() };
     assert!(paths.available());
     assert!(!paths.latin_available());
-    assert!(full.latin_available() || !full.models.join(edits_ocr::LATIN_DETECTOR).is_file());
     let mut engine = edits_ocr::Engine::new(paths);
     let mut page = Gray::new(400, 100, 255);
     for y in 40..60 {
@@ -459,7 +465,6 @@ fn english_mode_without_models_errors() {
     // Arabic never needs the English files.
     let arabic = Options { language: Language::Arabic, ..Options::default() };
     engine.read(&page, &arabic).expect("Arabic reads without the English models");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The English lines pasted under the Arabic text of the mixed page, as the
@@ -477,7 +482,9 @@ const PASTE_FROM: std::ops::Range<usize> = 222..490;
 const PASTE_AT: usize = 1500;
 
 /// Auto against Arabic on one page: every line Auto keeps in Arabic is the
-/// Arabic reader's line; the lines it reads in English, in order.
+/// Arabic reader's line; the lines it reads in English, in order. The words
+/// of English lines run left to right, and the text layer writes them as
+/// read, not reversed.
 fn auto_against_arabic(engine: &mut edits_ocr::Engine, gray: &Gray) -> Vec<(Line, Line)> {
     let arabic = engine.read(gray, &Options { language: Language::Arabic, ..Options::default() }).expect("arabic");
     let auto = engine.read(gray, &Options { language: Language::Auto, ..Options::default() }).expect("auto");
@@ -492,7 +499,25 @@ fn auto_against_arabic(engine: &mut edits_ocr::Engine, gray: &Gray) -> Vec<(Line
             assert_eq!(a.confidence, b.confidence, "line {k}");
         } else {
             assert!(b.words.iter().all(|w| !w.text.contains(' ')));
+            for pair in b.words.windows(2) {
+                let (p, q) = (&pair[0].corners, &pair[1].corners);
+                assert!(q[0][0] >= p[0][0] && q[0][0] >= p[1][0] - 1e-3, "line {k}: words not left to right");
+            }
             english.push(((*a).clone(), (*b).clone()));
+        }
+    }
+    // layer_words keeps the words' order (empty ones left out).
+    let words: Vec<(bool, &edits_ocr::Word)> = auto
+        .lines()
+        .flat_map(|l| l.words.iter().map(move |w| (l.rtl, w)))
+        .filter(|(_, w)| !w.text.is_empty())
+        .collect();
+    let layer = auto.layer_words();
+    assert_eq!(layer.len(), words.len());
+    for ((rtl, w), (corners, shown)) in words.iter().zip(&layer) {
+        assert_eq!(*corners, w.corners);
+        if !rtl {
+            assert_eq!(*shown, format!("{} ", w.text), "an English word is written as read");
         }
     }
     english
@@ -532,4 +557,21 @@ fn auto_reads_mixed_page() {
     let cer = edit_distance(&got, &want) as f64 / want.chars().count() as f64;
     eprintln!("English lines: CER {:.2} %", cer * 100.0);
     assert!(cer <= 0.02, "English lines {got:?}, want {want:?}");
+}
+
+#[test]
+fn blank_page_reads_nothing_in_english_or_auto() {
+    let paths = edits_ocr::Paths::beside_exe();
+    if !paths.available() || !paths.latin_available() {
+        eprintln!("skipped: no models (run scripts/fetch-ocr.ps1)");
+        return;
+    }
+    let mut engine = edits_ocr::Engine::new(paths);
+    let page = Gray::new(1700, 2200, 255);
+    for language in [Language::English, Language::Auto] {
+        let read = engine.read(&page, &Options { language, ..Options::default() }).expect("blank page");
+        assert_eq!(read.lines().count(), 0, "{language:?}");
+        assert!(read.layer_words().is_empty(), "{language:?}");
+        assert_eq!((read.width, read.height), (1700, 2200));
+    }
 }

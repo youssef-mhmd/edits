@@ -8,9 +8,13 @@
 //!
 //! ```text
 //! let mut ocr = edits_ocr::Engine::new(edits_ocr::Paths::beside_exe());
-//! let page = ocr.read(&gray, &edits_ocr::Options::default())?;
+//! let options = edits_ocr::Options { language: edits_ocr::Language::Arabic, ..Default::default() };
+//! let page = ocr.read(&gray, &options)?;
 //! println!("{}", page.text());
 //! ```
+//!
+//! `Options::default()` reads in `Language::Auto`, which also needs the
+//! English models (`Paths::latin_available`).
 //!
 //! Models and onnxruntime.dll are loaded on the first `read`. The English
 //! models (`latin`) are loaded on the first English or Auto read; without
