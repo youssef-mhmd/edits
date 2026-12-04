@@ -38,7 +38,15 @@ PARAMS = {
         "score_mode": "fast",
         "max_candidates": 1000,
     },
-    "rec": {"rec_img_shape": [3, 48, 320], "rec_batch_num": 6},
+    "rec": {
+        "rec_img_shape": [3, 48, 320],
+        "rec_batch_num": 6,
+        "height": 48,
+        # rapidocr 3.10.0 has no width cap: a batch is padded to the widest crop (width/height ratio, at least 320/48).
+        "max_width": None,
+        "normalise": "(x/255-0.5)/0.5",
+    },
+    "det_min_box_side": 3,
     "global": {"text_score": 0.0, "use_cls": False, "use_preprocess_img": False, "use_vertical_padding": False},
 }
 

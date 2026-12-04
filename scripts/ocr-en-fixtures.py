@@ -4,7 +4,7 @@ Run from the repo root with a release edits-bench (cargo build --release -p edit
 
     uv run --python 3.12 --with pillow==13.0.0 python -I scripts/ocr-en-fixtures.py
 
-Fixtures: 10 clean Latin pages, 2 scans (edits-bench make-scan: noise, skew), one Arabic+English
+Fixtures: 10 clean Latin pages, 2 scans (edits-bench make-scan: noise, skew), one page turned 4 degrees, one Arabic+English
 page (generated/arabic-mixed.pdf) and one blank page. Output names are the JSON names in tests/ocr-en.
 """
 
@@ -38,6 +38,8 @@ SCANS = [
     ("scan-letter-arial", "word/letter-arial.pdf"),
     ("scan-report-cambria", "word/report-cambria.pdf"),
 ]
+# A clean page turned 4 degrees (white fill, bicubic): boxes must follow skewed text.
+ROTATED = ("rotated-report-calibri", "word/report-calibri.pdf", 0, 4.0)
 MIXED = ("mixed-arabic-english", "generated/arabic-mixed.pdf", 0)
 
 
@@ -57,6 +59,11 @@ def main() -> None:
             scan = Path(tmp) / "scan.pdf"
             subprocess.run([str(BENCH), "make-scan", str(CORPUS / src), str(scan)], check=True)
             render(scan, 0, OUT / f"{name}.png")
+    name, src, page, angle = ROTATED
+    with tempfile.TemporaryDirectory() as tmp:
+        flat = Path(tmp) / "flat.png"
+        render(CORPUS / src, page, flat)
+        Image.open(flat).rotate(angle, resample=Image.BICUBIC, fillcolor=255).save(OUT / f"{name}.png")
     name, src, page = MIXED
     render(CORPUS / src, page, OUT / f"{name}.png")
     Image.new("L", (WIDTH, 2200), 255).save(OUT / "blank.png")

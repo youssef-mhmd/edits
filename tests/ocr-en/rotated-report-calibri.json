@@ -1,0 +1,662 @@
+{
+ "params": {
+  "det": {
+   "limit_side_len": 960,
+   "limit_type": "max",
+   "mean": [
+    0.485,
+    0.456,
+    0.406
+   ],
+   "std": [
+    0.229,
+    0.224,
+    0.225
+   ],
+   "thresh": 0.3,
+   "box_thresh": 0.6,
+   "unclip_ratio": 1.5,
+   "use_dilation": false,
+   "score_mode": "fast",
+   "max_candidates": 1000
+  },
+  "rec": {
+   "rec_img_shape": [
+    3,
+    48,
+    320
+   ],
+   "rec_batch_num": 6,
+   "height": 48,
+   "max_width": null,
+   "normalise": "(x/255-0.5)/0.5"
+  },
+  "det_min_box_side": 3,
+  "global": {
+   "text_score": 0.0,
+   "use_cls": false,
+   "use_preprocess_img": false,
+   "use_vertical_padding": false
+  }
+ },
+ "width": 1700,
+ "height": 2404,
+ "lines": [
+  {
+   "corners": [
+    [
+     135.0,
+     294.0
+    ],
+    [
+     506.0,
+     267.0
+    ],
+    [
+     510.0,
+     319.0
+    ],
+    [
+     139.0,
+     347.0
+    ]
+   ],
+   "text": "Quarterly Report",
+   "score": 0.9999
+  },
+  {
+   "corners": [
+    [
+     135.0,
+     364.0
+    ],
+    [
+     1432.0,
+     272.0
+    ],
+    [
+     1435.0,
+     315.0
+    ],
+    [
+     138.0,
+     407.0
+    ]
+   ],
+   "text": "The quick brown fox jumps over the lazy dog, and the committee reviewed the annual report before",
+   "score": 0.9872
+  },
+  {
+   "corners": [
+    [
+     138.0,
+     401.0
+    ],
+    [
+     1438.0,
+     312.0
+    ],
+    [
+     1441.0,
+     355.0
+    ],
+    [
+     141.0,
+     444.0
+    ]
+   ],
+   "text": "the meeting. Results were mixed: revenue rose by 12% while costs fell slightly, so the board",
+   "score": 0.9789
+  },
+  {
+   "corners": [
+    [
+     143.0,
+     442.0
+    ],
+    [
+     1440.0,
+     347.0
+    ],
+    [
+     1443.0,
+     390.0
+    ],
+    [
+     146.0,
+     484.0
+    ]
+   ],
+   "text": "approved the plan for next year. Several members asked for a clearer timeline, which the authors",
+   "score": 0.9907
+  },
+  {
+   "corners": [
+    [
+     146.0,
+     484.0
+    ],
+    [
+     1136.0,
+     410.0
+    ],
+    [
+     1139.0,
+     452.0
+    ],
+    [
+     149.0,
+     527.0
+    ]
+   ],
+   "text": "agreed to provide in the following edition. Water is HO and the area is 5 m2.i",
+   "score": 0.9804
+  },
+  {
+   "corners": [
+    [
+     148.0,
+     542.0
+    ],
+    [
+     1445.0,
+     452.0
+    ],
+    [
+     1448.0,
+     495.0
+    ],
+    [
+     151.0,
+     584.0
+    ]
+   ],
+   "text": "The quick brown fox jumps over the lazy dog, and the committee reviewed the annual report before",
+   "score": 0.9871
+  },
+  {
+   "corners": [
+    [
+     151.0,
+     582.0
+    ],
+    [
+     1450.0,
+     490.0
+    ],
+    [
+     1453.0,
+     532.0
+    ],
+    [
+     154.0,
+     624.0
+    ]
+   ],
+   "text": "the meeting. Results were mixed: revenue rose by 12% while costs fell slightly, so the board",
+   "score": 0.9808
+  },
+  {
+   "corners": [
+    [
+     153.0,
+     622.0
+    ],
+    [
+     1452.0,
+     527.0
+    ],
+    [
+     1456.0,
+     570.0
+    ],
+    [
+     156.0,
+     665.0
+    ]
+   ],
+   "text": "approved the plan for next year. Several members asked for a clearer timeline, which the authors",
+   "score": 0.9937
+  },
+  {
+   "corners": [
+    [
+     156.0,
+     662.0
+    ],
+    [
+     706.0,
+     620.0
+    ],
+    [
+     709.0,
+     660.0
+    ],
+    [
+     159.0,
+     702.0
+    ]
+   ],
+   "text": "agreed to provide in the following edition.",
+   "score": 0.9799
+  },
+  {
+   "corners": [
+    [
+     161.0,
+     719.0
+    ],
+    [
+     1458.0,
+     630.0
+    ],
+    [
+     1461.0,
+     673.0
+    ],
+    [
+     164.0,
+     762.0
+    ]
+   ],
+   "text": "The quick brown fox jumps over the lazy dog, and the committee reviewed the annual report before",
+   "score": 0.9892
+  },
+  {
+   "corners": [
+    [
+     163.0,
+     760.0
+    ],
+    [
+     1460.0,
+     668.0
+    ],
+    [
+     1463.0,
+     708.0
+    ],
+    [
+     166.0,
+     800.0
+    ]
+   ],
+   "text": "the meeting. Results were mixed: revenue rose by 12% while costs fell slightly, so the board",
+   "score": 0.9861
+  },
+  {
+   "corners": [
+    [
+     166.0,
+     797.0
+    ],
+    [
+     1465.0,
+     705.0
+    ],
+    [
+     1468.0,
+     745.0
+    ],
+    [
+     169.0,
+     837.0
+    ]
+   ],
+   "text": "approved the plan for next year. Several members asked for a clearer timeline, which the authors",
+   "score": 0.9908
+  },
+  {
+   "corners": [
+    [
+     168.0,
+     835.0
+    ],
+    [
+     716.0,
+     793.0
+    ],
+    [
+     720.0,
+     835.0
+    ],
+    [
+     172.0,
+     877.0
+    ]
+   ],
+   "text": "agreed to provide in the following edition.",
+   "score": 0.9663
+  },
+  {
+   "corners": [
+    [
+     176.0,
+     927.0
+    ],
+    [
+     365.0,
+     918.0
+    ],
+    [
+     367.0,
+     961.0
+    ],
+    [
+     178.0,
+     970.0
+    ]
+   ],
+   "text": "Next steps",
+   "score": 0.9773
+  },
+  {
+   "corners": [
+    [
+     232.0,
+     985.0
+    ],
+    [
+     646.0,
+     956.0
+    ],
+    [
+     648.0,
+     991.0
+    ],
+    [
+     234.0,
+     1020.0
+    ]
+   ],
+   "text": "Publish the revised timeline",
+   "score": 0.997
+  },
+  {
+   "corners": [
+    [
+     262.0,
+     1028.0
+    ],
+    [
+     699.0,
+     996.0
+    ],
+    [
+     702.0,
+     1038.0
+    ],
+    [
+     265.0,
+     1070.0
+    ]
+   ],
+   "text": "Hire two analysts before March",
+   "score": 0.9891
+  },
+  {
+   "corners": [
+    [
+     285.0,
+     1075.0
+    ],
+    [
+     636.0,
+     1051.0
+    ],
+    [
+     638.0,
+     1086.0
+    ],
+    [
+     287.0,
+     1110.0
+    ]
+   ],
+   "text": "Review the budget in June",
+   "score": 0.9712
+  },
+  {
+   "corners": [
+    [
+     191.0,
+     1128.0
+    ],
+    [
+     1091.0,
+     1064.0
+    ],
+    [
+     1094.0,
+     1106.0
+    ],
+    [
+     194.0,
+     1170.0
+    ]
+   ],
+   "text": "Bold, italic and underlined words: important, emphasised, underlined.",
+   "score": 0.9817
+  },
+  {
+   "corners": [
+    [
+     896.0,
+     1139.0
+    ],
+    [
+     949.0,
+     1139.0
+    ],
+    [
+     949.0,
+     1179.0
+    ],
+    [
+     896.0,
+     1179.0
+    ]
+   ],
+   "text": "Q2",
+   "score": 0.9998
+  },
+  {
+   "corners": [
+    [
+     548.0,
+     1164.0
+    ],
+    [
+     603.0,
+     1158.0
+    ],
+    [
+     608.0,
+     1201.0
+    ],
+    [
+     552.0,
+     1207.0
+    ]
+   ],
+   "text": "Q1",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     896.0,
+     1177.0
+    ],
+    [
+     987.0,
+     1177.0
+    ],
+    [
+     987.0,
+     1222.0
+    ],
+    [
+     896.0,
+     1222.0
+    ]
+   ],
+   "text": "1,350",
+   "score": 0.9196
+  },
+  {
+   "corners": [
+    [
+     212.0,
+     1189.0
+    ],
+    [
+     311.0,
+     1189.0
+    ],
+    [
+     311.0,
+     1227.0
+    ],
+    [
+     212.0,
+     1227.0
+    ]
+   ],
+   "text": "Region",
+   "score": 0.9999
+  },
+  {
+   "corners": [
+    [
+     547.0,
+     1206.0
+    ],
+    [
+     642.0,
+     1195.0
+    ],
+    [
+     647.0,
+     1241.0
+    ],
+    [
+     553.0,
+     1251.0
+    ]
+   ],
+   "text": "1,200",
+   "score": 0.9999
+  },
+  {
+   "corners": [
+    [
+     892.0,
+     1221.0
+    ],
+    [
+     987.0,
+     1214.0
+    ],
+    [
+     990.0,
+     1259.0
+    ],
+    [
+     895.0,
+     1266.0
+    ]
+   ],
+   "text": "1,105",
+   "score": 0.9997
+  },
+  {
+   "corners": [
+    [
+     209.0,
+     1233.0
+    ],
+    [
+     298.0,
+     1223.0
+    ],
+    [
+     302.0,
+     1263.0
+    ],
+    [
+     213.0,
+     1273.0
+    ]
+   ],
+   "text": "North",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     553.0,
+     1246.0
+    ],
+    [
+     622.0,
+     1239.0
+    ],
+    [
+     626.0,
+     1278.0
+    ],
+    [
+     557.0,
+     1286.0
+    ]
+   ],
+   "text": "980",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     211.0,
+     1273.0
+    ],
+    [
+     303.0,
+     1264.0
+    ],
+    [
+     307.0,
+     1301.0
+    ],
+    [
+     215.0,
+     1311.0
+    ]
+   ],
+   "text": "South",
+   "score": 0.9999
+  },
+  {
+   "corners": [
+    [
+     207.0,
+     1393.0
+    ],
+    [
+     474.0,
+     1376.0
+    ],
+    [
+     477.0,
+     1419.0
+    ],
+    [
+     209.0,
+     1436.0
+    ]
+   ],
+   "text": "Figures are unaudited.",
+   "score": 0.979
+  }
+ ]
+}
