@@ -94,6 +94,8 @@ fn start_app() -> io::Result<()> {
     use std::process::{Command, Stdio};
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    // Or the app holds the agent's pipe open until it closes.
+    super::handles::keep_stdio_to_self();
     Command::new(std::env::current_exe()?)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -41,3 +41,5 @@ workspace = true
 # Same versions as Tauri's own, for the WebView2 shared-buffer tile transport.
 webview2-com = "0.38"
 windows-core = "0.61"
+# The agent bridge keeps its stdio out of the app it starts (agent/handles.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
