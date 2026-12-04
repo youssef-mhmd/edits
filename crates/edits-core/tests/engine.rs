@@ -398,6 +398,16 @@ fn index_and_search() {
 }
 
 #[test]
+fn nul_in_a_password_or_path_is_an_error_not_a_crash() {
+    let engine = Engine::start().unwrap();
+    let path = make_pdf("nul.pdf", &[(200, 200)]);
+    assert!(engine.open(&path, Some("a\0b".into())).is_err());
+    assert!(engine.open(path.with_file_name("nu\0l.pdf"), None).is_err());
+    // The render thread lives on.
+    assert_eq!(engine.open(&path, None).unwrap().page_count, 1);
+}
+
+#[test]
 fn file_written_anew_is_searched_anew() {
     use edits_core::SearchOptions;
     let engine = Engine::start().unwrap();

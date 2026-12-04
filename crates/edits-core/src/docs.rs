@@ -151,6 +151,13 @@ fn load(
     password: Option<&str>,
     tail: Option<std::sync::Arc<Vec<u8>>>,
 ) -> Result<PdfDocument<'static>, EngineError> {
+    // PDFium takes C strings: pdfium-render panics on a NUL, which would end the render thread.
+    if password.is_some_and(|p| p.contains('\0')) {
+        return Err(EngineError::Open("a password cannot contain a NUL character".into()));
+    }
+    if path.to_string_lossy().contains('\0') {
+        return Err(EngineError::Open("a file name cannot contain a NUL character".into()));
+    }
     match tail {
         None => pdfium.load_pdf_from_file(path, password).map_err(open_error),
         Some(t) => {
@@ -177,7 +184,7 @@ impl Docs {
 
     /// Opens `path` as document `id`.
     pub fn load(&mut self, id: DocId, path: &Path, password: Option<&str>) -> Result<&mut OpenDoc, EngineError> {
-        let doc = self.pdfium.load_pdf_from_file(path, password).map_err(open_error)?;
+        let doc = load(self.pdfium, path, password, None)?;
         let page_count = doc.pages().len() as u32;
         self.baseline = process_memory();
         let od = OpenDoc {
