@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use edits_core::{DocId, Engine, RenderSpec};
-use edits_ocr::{Digits, Gray, Options};
+use edits_ocr::{Digits, Gray, Language, Options};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
@@ -43,7 +43,8 @@ fn yes() -> bool {
 
 impl OcrOptions {
     fn options(&self) -> Options {
-        Options { diacritics: self.diacritics, digits: self.digits, ..Options::default() }
+        // The language is chosen in the interface from M13 Task 5; until then, Arabic as before.
+        Options { language: Language::Arabic, diacritics: self.diacritics, digits: self.digits, ..Options::default() }
     }
 }
 

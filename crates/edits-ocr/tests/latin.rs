@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use edits_ocr::detect::Detection;
-use edits_ocr::{Gray, latin, models};
+use edits_ocr::{Gray, Language, Line, Options, latin, models};
 use serde_json::Value;
 
 fn root() -> PathBuf {
@@ -419,4 +419,117 @@ fn odd_crops_do_not_fail() {
     let read = rec.read_lines(&crops, 2).expect("read");
     assert_eq!(read.len(), crops.len());
     assert!(rec.read_lines(&[], 2).expect("none").is_empty());
+}
+
+/// A folder with the Arabic models only (copies), and the runtime beside the
+/// source tree's.
+#[test]
+fn english_mode_without_models_errors() {
+    let full = edits_ocr::Paths::beside_exe();
+    if !full.available() {
+        eprintln!("skipped: no Arabic models (run scripts/fetch-ocr.ps1)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("edits-ocr-arabic-only-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    for f in [edits_ocr::DETECTOR, edits_ocr::RECOGNIZER] {
+        std::fs::copy(full.models.join(f), dir.join(f)).expect("copy");
+    }
+    let paths = edits_ocr::Paths { runtime: full.runtime.clone(), models: dir.clone() };
+    assert!(paths.available());
+    assert!(!paths.latin_available());
+    assert!(full.latin_available() || !full.models.join(edits_ocr::LATIN_DETECTOR).is_file());
+    let mut engine = edits_ocr::Engine::new(paths);
+    let mut page = Gray::new(400, 100, 255);
+    for y in 40..60 {
+        for x in 50..350 {
+            if x % 12 < 7 {
+                page.data[y * 400 + x] = 0;
+            }
+        }
+    }
+    for language in [Language::English, Language::Auto] {
+        let options = Options { language, ..Options::default() };
+        match engine.read(&page, &options) {
+            Err(e @ edits_ocr::Error::LatinMissing) => assert!(e.to_string().contains("English OCR models")),
+            other => panic!("{language:?}: {other:?}"),
+        }
+        assert!(!engine.loaded(), "{language:?} loaded models before failing");
+    }
+    // Arabic never needs the English files.
+    let arabic = Options { language: Language::Arabic, ..Options::default() };
+    engine.read(&page, &arabic).expect("Arabic reads without the English models");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The English lines pasted under the Arabic text of the mixed page, as the
+/// page reads: rows 222 to 490 of corpus/files/ocr-en/synthetic-latin.png.
+const PASTED_ENGLISH: &[&str] = &[
+    "ck brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. Sphinx of black quar",
+    "tz, judge my vow. How vexingly quick daft zebras jump. The quick brown fox jumps over the lazy dog.",
+    "Pack my box with five dozen liquor jugs. Sphinx of black quartz, judge my vow. How vexingly quick",
+    "daft zebras jump. The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor j",
+    "ugs. Sphinx of black quartz, judge my vow. How vexingly quick daft zebras jump. The quick brown fox",
+    "jumps over the lazy dog. Pack my box with five dozen liquor jugs. Sphinx of black quartz, judge my",
+    "vow. How vexingly quick daft zebras jump. The quick brown fox jumps over the lazy dog. Pack my box",
+];
+const PASTE_FROM: std::ops::Range<usize> = 222..490;
+const PASTE_AT: usize = 1500;
+
+/// Auto against Arabic on one page: every line Auto keeps in Arabic is the
+/// Arabic reader's line; the lines it reads in English, in order.
+fn auto_against_arabic(engine: &mut edits_ocr::Engine, gray: &Gray) -> Vec<(Line, Line)> {
+    let arabic = engine.read(gray, &Options { language: Language::Arabic, ..Options::default() }).expect("arabic");
+    let auto = engine.read(gray, &Options { language: Language::Auto, ..Options::default() }).expect("auto");
+    let (a, b): (Vec<&Line>, Vec<&Line>) = (arabic.lines().collect(), auto.lines().collect());
+    assert_eq!(a.len(), b.len(), "Auto keeps every line");
+    let mut english = Vec::new();
+    for (k, (a, b)) in a.iter().zip(&b).enumerate() {
+        assert_eq!(a.corners, b.corners, "line {k} keeps its box");
+        assert!(a.rtl, "line {k}: the Arabic reader's lines are right to left");
+        if b.rtl {
+            assert_eq!(a.text, b.text, "line {k}");
+            assert_eq!(a.confidence, b.confidence, "line {k}");
+        } else {
+            assert!(b.words.iter().all(|w| !w.text.contains(' ')));
+            english.push(((*a).clone(), (*b).clone()));
+        }
+    }
+    english
+}
+
+#[test]
+fn auto_reads_mixed_page() {
+    let paths = edits_ocr::Paths::beside_exe();
+    let dir = root().join("corpus/files/ocr-en");
+    let (mixed, latin) = (dir.join("mixed-arabic-english.png"), dir.join("synthetic-latin.png"));
+    if !paths.available() || !paths.latin_available() || !mixed.is_file() || !latin.is_file() {
+        eprintln!("skipped: no models or no fixtures in {} (run scripts/fetch-ocr.ps1)", dir.display());
+        return;
+    }
+    let mut engine = edits_ocr::Engine::new(paths);
+    let mut page = load_gray(&mixed);
+    // Every line of the mixed page holds Arabic (its English words sit inside
+    // Arabic sentences), so Auto reads it as Arabic does.
+    let english = auto_against_arabic(&mut engine, &page);
+    assert!(english.is_empty(), "lines read in English on the mixed page: {english:?}");
+
+    // English lines pasted into its empty lower half are read in English.
+    let source = load_gray(&latin);
+    assert_eq!(source.width, page.width);
+    let w = page.width;
+    for (k, y) in PASTE_FROM.enumerate() {
+        let to = (PASTE_AT + k) * w;
+        page.data[to..to + w].copy_from_slice(&source.data[y * w..(y + 1) * w]);
+    }
+    let english = auto_against_arabic(&mut engine, &page);
+    for (a, b) in &english {
+        eprintln!("{:?} ({:.3}) read again as {:?} ({:.3})", a.text, a.confidence, b.text, b.confidence);
+        assert!(a.corners.iter().all(|p| p[1] as usize >= PASTE_AT - 10), "an Arabic line was read in English");
+    }
+    let got = english.iter().map(|(_, b)| b.text.as_str()).collect::<Vec<_>>().join("\n");
+    let want = PASTED_ENGLISH.join("\n");
+    let cer = edit_distance(&got, &want) as f64 / want.chars().count() as f64;
+    eprintln!("English lines: CER {:.2} %", cer * 100.0);
+    assert!(cer <= 0.02, "English lines {got:?}, want {want:?}");
 }

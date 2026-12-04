@@ -4,8 +4,10 @@
 
 pub mod crop;
 pub mod det;
+pub mod page;
 pub mod rec;
 
 pub use crop::{Crop, crop};
 pub use det::Detector;
+pub use page::{AUTO_MARGIN, AUTO_RETRY, Latin};
 pub use rec::{Recognizer, words};

@@ -41,7 +41,7 @@ pub fn project(m: &Homography, x: f64, y: f64) -> [f64; 2] {
 }
 
 /// `outer` after `inner`.
-fn compose(outer: &Homography, inner: &Homography) -> Homography {
+pub fn compose(outer: &Homography, inner: &Homography) -> Homography {
     let mut r = [0.0; 9];
     for i in 0..3 {
         for j in 0..3 {

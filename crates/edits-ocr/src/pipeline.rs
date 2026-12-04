@@ -15,7 +15,7 @@ use crate::bidi::logical_order;
 use crate::charset::{self, Digits};
 use crate::correct::Lexicon;
 use crate::ctc::{self, Decoded};
-use crate::detect::{RotRect, quad_to_rect};
+use crate::detect::{Quad, RotRect, quad_to_rect};
 use crate::image::{self, Affine, Gray, Interp, py_round};
 use crate::layout;
 use crate::models::{Detector, Recognizer};
@@ -29,8 +29,24 @@ pub const PAD_X: f64 = 0.2;
 /// Corners TL, TR, BR, BL (float32, as numpy keeps them).
 pub type Corners = [[f32; 2]; 4];
 
+/// The script a page is read in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    /// The Arabic reader, then lines it reads poorly or without an Arabic
+    /// letter read again in English (`latin::AUTO_RETRY`).
+    #[default]
+    Auto,
+    /// arabic-ocr's pipeline only.
+    Arabic,
+    /// PaddleOCR's English detector and recogniser only.
+    English,
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Options {
+    #[serde(default)]
+    pub language: Language,
     pub diacritics: bool,
     pub digits: Digits,
     pub tatweel: bool,
@@ -44,6 +60,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
+            language: Language::Auto,
             diacritics: true,
             digits: Digits::Keep,
             tatweel: true,
@@ -69,8 +86,10 @@ pub struct Line {
     pub text: String,
     pub confidence: f64,
     pub corners: Corners,
-    /// Reading order (right to left).
+    /// Reading order: right to left when `rtl`, else left to right.
     pub words: Vec<Word>,
+    /// Read by the Arabic recogniser (right to left); false for English.
+    pub rtl: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -130,8 +149,9 @@ impl Page {
     /// bottom-right, bottom-left) and the characters in display order, left
     /// to right as drawn, with a space after each word (it separates words
     /// for copy and search, and PDFium drops a text piece of one character).
-    /// Brackets are stored as drawn, mirrored: readers mirror them back
-    /// when they rebuild right-to-left text (PDFium does).
+    /// In right-to-left lines brackets are stored as drawn, mirrored: readers
+    /// mirror them back when they rebuild right-to-left text (PDFium does).
+    /// Left-to-right lines are already in display order.
     pub fn layer_words(&self) -> Vec<(Corners, String)> {
         let mirror = |c: char| match c {
             '(' => ')',
@@ -147,10 +167,13 @@ impl Page {
             c => c,
         };
         self.lines()
-            .flat_map(|l| &l.words)
-            .filter(|w| !w.text.is_empty())
-            .map(|w| {
-                (w.corners, crate::bidi::reading_order(&format!("{} ", w.text)).chars().rev().map(mirror).collect())
+            .flat_map(|l| l.words.iter().map(move |w| (l.rtl, w)))
+            .filter(|(_, w)| !w.text.is_empty())
+            .map(|(rtl, w)| {
+                let text = format!("{} ", w.text);
+                let shown =
+                    if rtl { crate::bidi::reading_order(&text).chars().rev().map(mirror).collect() } else { text };
+                (w.corners, shown)
             })
             .collect()
     }
@@ -268,8 +291,23 @@ pub struct Ocr {
     pub workers: usize,
 }
 
+/// Where a page's lines were read: the straightened page the detector saw,
+/// the matrix from it to the image given, and each line's box on it (TR, TL,
+/// BL, BR), in the page's line order.
+pub struct Geometry {
+    pub image: Gray,
+    pub to_original: Affine,
+    pub quads: Vec<Quad>,
+}
+
 impl Ocr {
+    /// arabic-ocr's pipeline (`Options::language` is not looked at).
     pub fn read(&mut self, gray: &Gray, o: &Options) -> Result<Page> {
+        self.read_with_geometry(gray, o).map(|(page, _)| page)
+    }
+
+    /// `read`, and where its lines are.
+    pub fn read_with_geometry(&mut self, gray: &Gray, o: &Options) -> Result<(Page, Geometry)> {
         let clock = std::time::Instant::now();
         let mut timings = Timings::default();
         let mut lap = {
@@ -316,7 +354,7 @@ impl Ocr {
                 })
                 .collect();
             let corners = map_rect(to_img, 0.0, cw as f64, pad, ch as f64 - pad);
-            lines.push(Some(Line { text, confidence: dec.confidence, corners, words }));
+            lines.push(Some(Line { text, confidence: dec.confidence, corners, words, rtl: true }));
         }
 
         if o.correct_words
@@ -355,12 +393,56 @@ impl Ocr {
                 [min(xs), min(ys), max(xs), max(ys)]
             })
             .collect();
-        let mut slots: Vec<Option<Line>> = kept.into_iter().map(|(_, l)| Some(l)).collect();
+        let mut slots: Vec<Option<(usize, Line)>> = kept.into_iter().map(Some).collect();
+        let mut quads = Vec::new();
         let blocks = layout::reading_order(&aligned)
             .into_iter()
-            .map(|blk| Block { lines: blk.into_iter().filter_map(|j| slots[j].take()).collect() })
+            .map(|blk| Block {
+                lines: blk
+                    .into_iter()
+                    .filter_map(|j| slots[j].take())
+                    .map(|(i, l)| {
+                        quads.push(geometry[i].1);
+                        l
+                    })
+                    .collect(),
+            })
             .collect();
         timings.layout = lap();
-        Ok(Page { width: gray.width, height: gray.height, angle: prep.angle, blocks, timings })
+        let page = Page { width: gray.width, height: gray.height, angle: prep.angle, blocks, timings };
+        Ok((page, Geometry { image: prep.image, to_original, quads }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(words: &[&str], rtl: bool) -> Page {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
+        let words = words.iter().map(|t| Word { text: t.to_string(), confidence: 0.9, corners }).collect();
+        let line = Line { text: String::new(), confidence: 0.9, corners, words, rtl };
+        Page {
+            width: 10,
+            height: 5,
+            angle: 0.0,
+            blocks: vec![Block { lines: vec![line] }],
+            timings: Timings::default(),
+        }
+    }
+
+    #[test]
+    fn english_layer_words_are_not_reversed() {
+        let shown: Vec<String> = page(&["Queue", "(a)"], false).layer_words().into_iter().map(|(_, s)| s).collect();
+        assert_eq!(shown, ["Queue ", "(a) "]);
+    }
+
+    #[test]
+    fn arabic_layer_words_unchanged() {
+        // Logical "(\u{0628}\u{0627}\u{0628})": drawn reversed, brackets mirrored.
+        let word: String = ['(', '\u{0628}', '\u{0627}', '\u{0628}', ')'].iter().collect();
+        let shown = page(&[&word], true).layer_words();
+        let want: String = [' ', '(', '\u{0628}', '\u{0627}', '\u{0628}', ')'].iter().collect();
+        assert_eq!(shown[0].1, want);
     }
 }

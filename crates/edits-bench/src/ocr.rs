@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use edits_ocr::{Engine, Gray, Options, Paths};
+use edits_ocr::{Engine, Gray, Language, Options, Paths};
 use serde_json::Value;
 
 use crate::Res;
@@ -211,7 +211,8 @@ pub fn parity(tests: &Path, images: &Path) -> Res<bool> {
         // The whole page, with and without word correction.
         for (key, correct) in [("page", false), ("page_corrected", true)] {
             let clock = Instant::now();
-            let page = ocr.read(&gray, &Options { correct_words: correct, ..Options::default() })?;
+            let page =
+                ocr.read(&gray, &Options { language: Language::Arabic, correct_words: correct, ..Options::default() })?;
             if !correct {
                 seconds += clock.elapsed().as_secs_f64();
             }
@@ -291,7 +292,7 @@ pub fn batch(input: &Path, out: &Path, correct_words: bool) -> Res<bool> {
     files.sort();
     std::fs::create_dir_all(out)?;
     let mut ocr = engine()?;
-    let options = Options { correct_words, ..Options::default() };
+    let options = Options { language: Language::Arabic, correct_words, ..Options::default() };
     let clock = Instant::now();
     for f in &files {
         let gray = load_png(f)?;
@@ -348,7 +349,7 @@ pub fn to_pdf(src: &Path, out: &Path, range: Option<(u32, u32)>) -> Res<bool> {
         let tile = pdf.render(spec, 0)?;
         let render = t.elapsed().as_secs_f64();
         let gray = Gray::from_rgba(tile.w as usize, tile.h as usize, &tile.rgba);
-        let page = ocr.read(&gray, &Options::default())?;
+        let page = ocr.read(&gray, &Options { language: Language::Arabic, ..Options::default() })?;
         let words = page.layer_words();
         let points: Vec<[f32; 2]> =
             words.iter().flat_map(|(q, _)| q.iter().map(|c| [c[0] / tile.w as f32, c[1] / tile.h as f32])).collect();
