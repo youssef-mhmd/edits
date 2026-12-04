@@ -270,17 +270,22 @@ fn latin_text_matches_rapidocr() {
         let images: Vec<Gray> = crops.iter().map(|c| c.image.clone()).collect();
         let read = rec.read_lines(&images, 4).expect("read");
         assert_eq!(read.len(), crops.len(), "{name}");
-        // RapidOCR drops lines whose text is empty after strip().
-        // A line whose width-to-height ratio equals another's may sit in
-        // another batch than RapidOCR's (numpy's argsort is not stable, and
-        // its order of equals depends on the CPU's SIMD sort), which changes
-        // its padding and so its score a little.
+        // A line whose width-to-height ratio equals another's in a different
+        // batch may sit in another batch than RapidOCR's (numpy's argsort is
+        // not stable, and its order of equals depends on the CPU's SIMD
+        // sort), which changes its padding and so its score a little. Tied
+        // lines within one batch are not affected.
         let ratio = |c: &latin::Crop| c.image.width as f64 / c.image.height as f64;
-        let tied: Vec<bool> = crops
-            .iter()
-            .enumerate()
-            .map(|(i, a)| crops.iter().enumerate().any(|(j, b)| i != j && ratio(a) == ratio(b)))
+        let mut order: Vec<usize> = (0..crops.len()).collect();
+        order.sort_by(|&a, &b| ratio(&crops[a]).total_cmp(&ratio(&crops[b])));
+        let mut batch = vec![0; crops.len()];
+        for (pos, &i) in order.iter().enumerate() {
+            batch[i] = pos / latin::rec::BATCH;
+        }
+        let tied: Vec<bool> = (0..crops.len())
+            .map(|i| (0..crops.len()).any(|j| batch[j] != batch[i] && ratio(&crops[i]) == ratio(&crops[j])))
             .collect();
+        // RapidOCR drops lines whose text is empty after strip().
         let kept: Vec<_> = read.into_iter().zip(tied).filter(|((t, _, _), _)| !t.trim().is_empty()).collect();
         let lines = doc["lines"].as_array().expect("lines");
         if kept.len() != lines.len() {
@@ -317,7 +322,9 @@ fn latin_text_matches_rapidocr() {
             failures.push(format!("{name}: a line's score differs from RapidOCR's by {dmax:.5}"));
         }
         if dtied > 0.03 {
-            failures.push(format!("{name}: a tied line's score differs from RapidOCR's by {dtied:.4}"));
+            failures.push(format!(
+                "{name}: a line tied across batches has a score that differs from RapidOCR's by {dtied:.4}"
+            ));
         }
         errors += e;
         chars += n;
@@ -348,40 +355,55 @@ fn dictionary_has_blank_and_space() {
 #[test]
 fn words_lie_on_their_line() {
     let (Some(mut det), Some(mut rec)) = (detector(), recognizer()) else { return };
-    let png = root().join("corpus/files/ocr-en/synthetic-latin.png");
-    if !png.is_file() {
-        eprintln!("skipped: no {}", png.display());
-        return;
-    }
-    let gray = load_gray(&png);
-    let found = det.detect(&gray).expect("detect");
-    let crops: Vec<latin::Crop> = found.iter().map(|d| latin::crop(&gray, &d.quad)).collect();
-    let images: Vec<Gray> = crops.iter().map(|c| c.image.clone()).collect();
-    let read = rec.read_lines(&images, 2).expect("read");
-    let mut seen = 0;
-    for ((crop, d), (text, conf, ranges)) in crops.iter().zip(&found).zip(&read) {
-        let words = latin::words(text, *conf, ranges, crop);
-        let want: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
-        let got: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
-        assert_eq!(got, want, "{text:?}");
-        let line = bounds(&d.quad.map(|[x, y]| [x as f64, y as f64]));
-        let mut last_x = f64::MIN;
-        for w in &words {
-            let b = bounds(&w.corners.map(|[x, y]| [x as f64, y as f64]));
-            assert!(
-                b[0] >= line[0] - 1.0 && b[1] >= line[1] - 1.0 && b[2] <= line[2] + 1.0 && b[3] <= line[3] + 1.0,
-                "{:?} {b:?} outside {line:?}",
-                w.text
-            );
-            assert!(b[2] > b[0] && b[3] > b[1], "{:?} is empty: {b:?}", w.text);
-            // Left to right, not overlapping.
-            assert!(b[0] >= last_x - 0.5, "{:?} starts before the word before it ends", w.text);
-            last_x = b[2];
-            assert_eq!(w.confidence, *conf);
-            seen += 1;
+    for name in ["synthetic-latin", "rotated-report-calibri"] {
+        let png = root().join("corpus/files/ocr-en").join(format!("{name}.png"));
+        if !png.is_file() {
+            eprintln!("skipped: no {}", png.display());
+            continue;
         }
+        let gray = load_gray(&png);
+        let found = det.detect(&gray).expect("detect");
+        let crops: Vec<latin::Crop> = found.iter().map(|d| latin::crop(&gray, &d.quad)).collect();
+        let images: Vec<Gray> = crops.iter().map(|c| c.image.clone()).collect();
+        let read = rec.read_lines(&images, 2).expect("read");
+        let mut seen = 0;
+        let near = |a: [f32; 2], b: [f64; 2]| (a[0] as f64 - b[0]).abs() < 1e-3 && (a[1] as f64 - b[1]).abs() < 1e-3;
+        for ((crop, d), (text, conf, ranges)) in crops.iter().zip(&found).zip(&read) {
+            let words = latin::words(text, *conf, ranges, crop);
+            let want: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
+            let got: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+            assert_eq!(got, want, "{name}: {text:?}");
+            let line = bounds(&d.quad.map(|[x, y]| [x as f64, y as f64]));
+            // Along the line, in page pixels.
+            let (o, e) = (crop.page_point(0.0, 0.0), crop.page_point(crop.image.width as f64, 0.0));
+            let along = |p: [f32; 2]| {
+                let (dx, dy) = (e[0] - o[0], e[1] - o[1]);
+                ((p[0] as f64 - o[0]) * dx + (p[1] as f64 - o[1]) * dy) / dx.hypot(dy)
+            };
+            // The end words reach the ends of the line.
+            if let (Some(first), Some(last)) = (words.first(), words.last()) {
+                assert!(near(first.corners[0], o), "{name}: {:?} does not start the line", first.text);
+                assert!(near(last.corners[1], e), "{name}: {:?} does not end the line", last.text);
+            }
+            let mut last_end = f64::MIN;
+            for w in &words {
+                let b = bounds(&w.corners.map(|[x, y]| [x as f64, y as f64]));
+                assert!(
+                    b[0] >= line[0] - 1.0 && b[1] >= line[1] - 1.0 && b[2] <= line[2] + 1.0 && b[3] <= line[3] + 1.0,
+                    "{name}: {:?} {b:?} outside {line:?}",
+                    w.text
+                );
+                let (start, end) = (along(w.corners[0]), along(w.corners[1]));
+                assert!(end > start, "{name}: {:?} is empty", w.text);
+                // In reading order, not overlapping.
+                assert!(start >= last_end - 1e-3, "{name}: {:?} starts before the word before it ends", w.text);
+                last_end = end;
+                assert_eq!(w.confidence, *conf);
+                seen += 1;
+            }
+        }
+        assert!(seen > 100, "{name}: {seen} words");
     }
-    assert!(seen > 100, "{seen} words");
 }
 
 #[test]

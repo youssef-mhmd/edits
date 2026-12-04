@@ -12,6 +12,7 @@ use ort::value::Tensor;
 
 use super::crop::Crop;
 use super::det::resize_linear;
+use crate::ctc;
 use crate::image::Gray;
 use crate::pipeline::Word;
 use crate::{Error, Result, models};
@@ -124,12 +125,21 @@ impl Recognizer {
                 return Err(Error::Model(format!("recogniser output {shape:?}, {} classes", classes.len())));
             }
             let (steps, nc) = (shape[1] as usize, shape[2] as usize);
+            let read: Vec<(usize, LineRead)> = idx
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| {
+                    let probs = &data[k * steps * nc..(k + 1) * steps * nc];
+                    // Crop pixels per time step.
+                    let step = width as f64 / steps as f64 * crops[i].width as f64 / resized[k] as f64;
+                    (i, decode(probs, steps, nc, classes, step, crops[i].width))
+                })
+                .collect();
+            drop(out);
+            drop(s);
             let mut res = results.lock().map_err(|_| Error::Model("results poisoned".into()))?;
-            for (k, &i) in idx.iter().enumerate() {
-                let probs = &data[k * steps * nc..(k + 1) * steps * nc];
-                // Crop pixels per time step.
-                let step = width as f64 / steps as f64 * crops[i].width as f64 / resized[k] as f64;
-                res[i] = Some(decode(probs, steps, nc, classes, step, crops[i].width));
+            for (i, r) in read {
+                res[i] = Some(r);
             }
             Ok(())
         };
@@ -161,47 +171,23 @@ impl Recognizer {
 /// repeats merged, blanks dropped. The confidence is the mean of the kept
 /// steps' probabilities, each rounded to 5 places, the mean rounded to 5
 /// places (0 for an empty line). Each character's x range reaches halfway to
-/// its neighbours' steps (the first and last reach as far out as they reach
-/// in), within the crop's width `crop_w`; `step` is crop pixels per step.
+/// its neighbours' steps; the first starts at the crop's left edge and the
+/// last ends at its right edge (`crop_w`). `step` is crop pixels per step.
 pub fn decode(probs: &[f32], steps: usize, nc: usize, classes: &[String], step: f64, crop_w: usize) -> LineRead {
-    let mut text = String::new();
-    let mut confs = Vec::new();
-    let mut at = Vec::new(); // (step, characters in the class)
-    let mut prev = usize::MAX;
-    for t in 0..steps {
-        let row = &probs[t * nc..(t + 1) * nc];
-        let mut best = 0;
-        for (c, &v) in row.iter().enumerate() {
-            if v > row[best] {
-                best = c;
-            }
-        }
-        if best != prev && best != 0 {
-            text.push_str(&classes[best]);
-            confs.push(round5_exact(row[best] as f64));
-            at.push((t, classes[best].chars().count()));
-        }
-        prev = best;
-    }
-    let conf = if confs.is_empty() { 0.0 } else { confs.iter().sum::<f64>() / confs.len() as f64 };
-    let conf = (conf * 1e5).round_ties_even() / 1e5; // numpy's round(5)
+    let (ids, raw, frames) = ctc::best_path(probs, steps, nc, nc, 0);
+    let text: String = ids.iter().map(|&c| classes[c].as_str()).collect();
+    let confs: Vec<f64> = raw.iter().map(|&p| round5_exact(p as f64)).collect();
+    let conf = (ctc::mean(&confs) * 1e5).round_ties_even() / 1e5; // numpy's round(5)
+    let at: Vec<(usize, usize)> = ids.iter().zip(&frames).map(|(&c, &t)| (t, classes[c].chars().count())).collect();
     let cw = crop_w as f64;
     let centre: Vec<f64> = at.iter().map(|&(t, _)| (t as f64 + 0.5) * step).collect();
     let n = centre.len();
     let mut ranges = Vec::with_capacity(text.chars().count());
     for (k, &(_, len)) in at.iter().enumerate() {
-        let (x0, x1) = if n == 1 {
-            (0.0, cw)
-        } else {
-            let left =
-                if k > 0 { (centre[k - 1] + centre[k]) / 2.0 } else { centre[0] - (centre[1] - centre[0]) / 2.0 };
-            let right = if k + 1 < n {
-                (centre[k] + centre[k + 1]) / 2.0
-            } else {
-                centre[k] + (centre[k] - centre[k - 1]) / 2.0
-            };
-            (left, right)
-        };
+        // The first character reaches the crop's left edge and the last its
+        // right edge, so the end words cover their ink.
+        let x0 = if k == 0 { 0.0 } else { (centre[k - 1] + centre[k]) / 2.0 };
+        let x1 = if k + 1 == n { cw } else { (centre[k] + centre[k + 1]) / 2.0 };
         let x0 = x0.clamp(0.0, cw).round() as usize;
         let x1 = (x1.clamp(0.0, cw).round() as usize).max(x0);
         ranges.extend(std::iter::repeat_n((x0, x1), len));

@@ -16,30 +16,45 @@ pub struct Decoded {
     pub frames: Vec<usize>,
 }
 
-/// Decode one line: `scores` holds `steps` rows of `classes` log-probabilities;
-/// row t of the line is at `scores[t * stride ..][..classes]`.
-pub fn greedy_decode(scores: &[f32], steps: usize, stride: usize, classes: usize) -> Decoded {
-    let mut d = Decoded::default();
+/// The best path of one line: per step the most likely class (the first of
+/// equals, as numpy's argmax), repeats merged and `blank` dropped. Returns
+/// the kept class ids, their raw scores and the steps where they were
+/// emitted. Row t is at `scores[t * stride ..][..classes]`.
+pub fn best_path(
+    scores: &[f32],
+    steps: usize,
+    stride: usize,
+    classes: usize,
+    blank: usize,
+) -> (Vec<usize>, Vec<f32>, Vec<usize>) {
+    let (mut ids, mut raw, mut frames) = (Vec::new(), Vec::new(), Vec::new());
     let mut prev = usize::MAX;
     for t in 0..steps {
         let row = &scores[t * stride..t * stride + classes];
-        // argmax: first maximum, as numpy.
         let mut best = 0;
         for (i, &v) in row.iter().enumerate() {
             if v > row[best] {
                 best = i;
             }
         }
-        if best != prev && best != charset::BLANK_ID {
-            d.ids.push(best);
-            d.probs.push(row[best].exp() as f64); // np.exp of a float32
-            d.frames.push(t);
+        if best != prev && best != blank {
+            ids.push(best);
+            raw.push(row[best]);
+            frames.push(t);
         }
         prev = best;
     }
-    d.text = logical_order(&charset::decode(&d.ids));
-    d.confidence = mean(&d.probs);
-    d
+    (ids, raw, frames)
+}
+
+/// Decode one line: `scores` holds `steps` rows of `classes` log-probabilities;
+/// row t of the line is at `scores[t * stride ..][..classes]`.
+pub fn greedy_decode(scores: &[f32], steps: usize, stride: usize, classes: usize) -> Decoded {
+    let (ids, raw, frames) = best_path(scores, steps, stride, classes, charset::BLANK_ID);
+    let probs: Vec<f64> = raw.iter().map(|v| v.exp() as f64).collect(); // np.exp of a float32
+    let text = logical_order(&charset::decode(&ids));
+    let confidence = mean(&probs);
+    Decoded { text, confidence, ids, probs, frames }
 }
 
 pub fn mean(v: &[f64]) -> f64 {
