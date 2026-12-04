@@ -581,6 +581,97 @@ pub fn speed(pages: &[(PathBuf, u32)], threads: Option<usize>) -> Res<bool> {
     Ok(true)
 }
 
+/// Lowercase words of letters and digits, counted.
+fn word_bag(text: &str) -> std::collections::HashMap<String, usize> {
+    let mut bag = std::collections::HashMap::new();
+    for w in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        *bag.entry(w.to_lowercase()).or_insert(0) += 1;
+    }
+    bag
+}
+
+/// (words of `truth` found in `read`, words in `truth`, words in `read`).
+fn word_overlap(truth: &str, read: &str) -> (usize, usize, usize) {
+    let (t, r) = (word_bag(truth), word_bag(read));
+    let hit = t.iter().map(|(w, n)| (*n).min(r.get(w).copied().unwrap_or(0))).sum();
+    (hit, t.values().sum(), r.values().sum())
+}
+
+/// `ocr-compare [--pages N] FILE...`: pages of PDFs that have their own text
+/// (up to N per file, spread evenly; default 6) rendered at 300 dpi and read
+/// in Arabic, English and Auto. Each reading is scored against the page's
+/// own text by words (letters and digits, case ignored): recall is the share
+/// of the page's words read, precision the share of words read that are on
+/// the page. With `--text DIR`, each page's own text and the three
+/// readings are written there as .txt files.
+pub fn compare(files: &[PathBuf], per_file: usize, text_dir: Option<&Path>) -> Res<bool> {
+    if let Some(d) = text_dir {
+        std::fs::create_dir_all(d)?;
+    }
+    use edits_core::{Engine as Pdf, RenderSpec};
+    let pdf = Pdf::start()?;
+    let mut ocr = engine()?;
+    let warm = Gray::new(64, 64, 255);
+    let langs = [Language::Arabic, Language::English, Language::Auto];
+    for language in langs {
+        ocr.read(&warm, &Options { language, ..Options::default() })?;
+    }
+    // Per language: words hit, page words, words read, seconds.
+    let mut total = [(0usize, 0usize, 0usize, 0.0f64); 3];
+    let mut pages_done = 0;
+    println!(
+        "{:<44} {:>4} {:>6}   {:>15} {:>15} {:>15}",
+        "file", "page", "words", "arabic R/P s", "english R/P s", "auto R/P s"
+    );
+    for file in files {
+        let info = pdf.open(file, None)?;
+        let n = info.page_count as usize;
+        let take = per_file.min(n).max(1);
+        let picks: Vec<u32> = (0..take).map(|i| ((i * n) / take) as u32).collect();
+        for p in picks {
+            let truth = pdf.page_text(info.doc, p, 0)?.text;
+            let size = &info.pages[p as usize];
+            let (w, h) = ocr_size(size.w, size.h);
+            let spec = RenderSpec { doc: info.doc, page: p, page_w: w, page_h: h, x: 0, y: 0, w, h, rotation: 0 };
+            let tile = pdf.render(spec, 0)?;
+            let gray = Gray::from_rgba(tile.w as usize, tile.h as usize, &tile.rgba);
+            let mut cells = Vec::new();
+            for (k, &language) in langs.iter().enumerate() {
+                let (read, s) = timed(&mut ocr, &gray, language)?;
+                let (hit, tw, rw) = word_overlap(&truth, &read.text());
+                if let Some(d) = text_dir {
+                    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+                    let lang = ["arabic", "english", "auto"][k];
+                    std::fs::write(d.join(format!("{stem}-p{}-{lang}.txt", p + 1)), read.text())?;
+                    if k == 0 {
+                        std::fs::write(d.join(format!("{stem}-p{}-truth.txt", p + 1)), &truth)?;
+                    }
+                }
+                let t = &mut total[k];
+                *t = (t.0 + hit, t.1 + tw, t.2 + rw, t.3 + s);
+                let pct = |a: usize, b: usize| if b == 0 { 100.0 } else { 100.0 * a as f64 / b as f64 };
+                cells.push(format!("{:>4.0}/{:>3.0} {:>5.2}", pct(hit, tw), pct(hit, rw), s));
+            }
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let words: usize = word_bag(&truth).values().sum();
+            println!("{:<44} {:>4} {words:>6}   {:>15} {:>15} {:>15}", name, p + 1, cells[0], cells[1], cells[2]);
+            pages_done += 1;
+        }
+        pdf.close(info.doc);
+    }
+    println!();
+    for (k, name) in ["Arabic (before M13)", "English", "Auto (default)"].iter().enumerate() {
+        let (hit, tw, rw, s) = total[k];
+        println!(
+            "{name:<20} word recall {:>5.1} %  precision {:>5.1} %  {:.2} s per page",
+            100.0 * hit as f64 / tw.max(1) as f64,
+            100.0 * hit as f64 / rw.max(1) as f64,
+            s / pages_done.max(1) as f64
+        );
+    }
+    Ok(true)
+}
+
 /// Pixels per inch pages are read at (arabic-ocr's PDF_DPI).
 pub const PAGE_DPI: f32 = 300.0;
 

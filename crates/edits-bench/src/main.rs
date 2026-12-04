@@ -203,6 +203,16 @@ fn main() -> ExitCode {
                 ocr::speed(&pages, threads)
             }
         }
+        "ocr-compare" => {
+            let per_file = take_opt(&mut args, "--pages").and_then(|n| n.parse().ok()).unwrap_or(6);
+            let text_dir = take_opt(&mut args, "--text").map(PathBuf::from);
+            let files: Vec<PathBuf> = args.iter().map(PathBuf::from).collect();
+            if files.is_empty() {
+                Err("ocr-compare needs FILE...".into())
+            } else {
+                ocr::compare(&files, per_file, text_dir.as_deref())
+            }
+        }
         "ocr" => {
             let correct = take_flag(&mut args, "--correct-words");
             match (args.first(), args.get(1)) {
