@@ -1,12 +1,411 @@
 //! Tools that run in Rust, on the engine and sessions: heavy reads that
-//! never need the window.
+//! never need the window. Geometry goes out in PDF points from the top-left
+//! of the page as shown, pages numbered from 1.
 
-use serde_json::Value;
+use edits_core::PageSize;
+use serde_json::{Value, json};
 
 use super::rpc::{CallCtx, Content};
 use super::tools::Tool;
 
+/// Engine work for agents: after what is on screen, before the background index.
+const PRIORITY: edits_core::Priority = 2400;
+/// Largest page picture, either side.
+const MAX_IMAGE: u32 = 2400;
+/// Search answers this many matches at most.
+const MAX_MATCHES: usize = 500;
+
 pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx) -> Result<Content, String> {
-    let _ = (app, args, ctx);
-    Err(format!("`{}` is not available yet", tool.name))
+    use tauri::Manager;
+    let _ = ctx;
+    match tool.name {
+        "fonts" => {
+            let list = crate::items::font_families().await;
+            let list: Vec<Value> = list.into_iter().map(|(f, ar)| json!({"family": f, "arabic": ar})).collect();
+            return Ok(Content::Json(Value::from(list)));
+        }
+        "signatures" => {
+            let n = crate::state::load_signatures(app.clone()).as_array().map_or(0, Vec::len);
+            return Ok(Content::Json(json!({"count": n, "note": "pass `signature` (from 1) to sign"})));
+        }
+        _ => {}
+    }
+    let tab = args["tab"].as_u64().ok_or("missing argument `tab`")? as u32;
+    let doc = app.state::<super::host::AgentState>().doc_of(tab)?;
+    let engine = app.state::<crate::AppState>().engine.clone();
+    let e2 = engine.clone();
+    let info = blocking(move || e2.info(doc).map_err(|e| e.to_string())).await?;
+    let sizes = info.pages.clone();
+    let n = info.page_count;
+    let page = |key: &str| -> Result<u32, String> {
+        match args[key].as_u64() {
+            Some(p) if p >= 1 && p <= n as u64 => Ok(p as u32 - 1),
+            Some(p) => Err(format!("`{key}` {p} is out of range: pages are 1 to {n}")),
+            None => Err(format!("missing argument `{key}`")),
+        }
+    };
+    let a = app.clone();
+    let out = match tool.name {
+        "info" => {
+            let props = crate::document::doc_properties(a.clone(), doc).await?;
+            let security = crate::document::security_info(a.clone(), doc).await?;
+            let fields = crate::forms::form_fields(a, doc).await.map(|f| f.len()).unwrap_or(0);
+            let pages: Vec<Value> = sizes
+                .iter()
+                .enumerate()
+                .map(|(i, s)| json!({"page": i + 1, "width": round(s.w as f64), "height": round(s.h as f64)}))
+                .collect();
+            json!({"tab": tab, "page_count": n, "pages": pages, "properties": json_of(&props)?,
+                   "security": json_of(&security)?, "form_fields": fields})
+        }
+        "page_text" => {
+            let p = page("page")?;
+            let t = blocking(move || engine.page_text(doc, p, PRIORITY).map_err(|e| e.to_string())).await?;
+            json!({"page": p + 1, "lines": lines(&t.text, &t.boxes, sizes[p as usize])})
+        }
+        "search" => {
+            let query = args["query"].as_str().unwrap_or_default().to_owned();
+            if query.trim().is_empty() {
+                return Err("`query` is empty".into());
+            }
+            let opts = edits_core::SearchOptions {
+                match_case: args["match_case"].as_bool().unwrap_or(false),
+                whole_word: args["whole_word"].as_bool().unwrap_or(false),
+                ..Default::default()
+            };
+            let matches = blocking(move || search(&engine, doc, n, &query, opts, &sizes)).await?;
+            let truncated = matches.len() >= MAX_MATCHES;
+            json!({"matches": matches, "truncated": truncated})
+        }
+        "outline" => {
+            let mut v = json_of(&blocking(move || engine.outline(doc).map_err(|e| e.to_string())).await?)?;
+            to_points(&mut v, &sizes, None);
+            v
+        }
+        "links" => {
+            let p = page("page")?;
+            let mut v = json_of(&crate::linkedit::links_page(a, doc, p).await?)?;
+            to_points(&mut v, &sizes, Some(p as usize));
+            v
+        }
+        "page_image" => {
+            let p = page("page")?;
+            let s = sizes[p as usize];
+            let png =
+                blocking(move || picture(&engine, doc, p, s, args["width"].as_f64(), args["dpi"].as_f64())).await?;
+            return Ok(Content::Image { png });
+        }
+        "annotations" => {
+            let mut v = match args.get("page").filter(|v| !v.is_null()) {
+                Some(_) => json_of(&crate::edit::annots_page(a, doc, page("page")?).await?)?,
+                None => json_of(&crate::edit::annots_all(a, doc).await?)?,
+            };
+            to_points(&mut v, &sizes, None);
+            v
+        }
+        "fields" => {
+            let mut v = json_of(&crate::forms::form_fields(a, doc).await?)?;
+            to_points(&mut v, &sizes, None);
+            v
+        }
+        "paragraphs" | "objects" | "items" => {
+            let p = page("page")?;
+            let mut v = match tool.name {
+                "paragraphs" => json_of(&crate::textedit::paragraphs_page(a, doc, p).await?)?,
+                "objects" => json_of(&crate::objedit::objects_page(a, doc, p).await?)?,
+                _ => json_of(&crate::items::items_page(a, doc, p).await?)?,
+            };
+            to_points(&mut v, &sizes, Some(p as usize));
+            json!({"page": p + 1, tool.name: v})
+        }
+        "properties" => json_of(&crate::document::doc_properties(a, doc).await?)?,
+        "hidden_data" => json_of(&crate::document::hidden_data(a, doc).await?)?,
+        "security" => json_of(&crate::document::security_info(a, doc).await?)?,
+        other => return Err(format!("`{other}` is not a Rust tool")),
+    };
+    Ok(Content::Json(out))
+}
+
+fn json_of<T: serde::Serialize>(v: &T) -> Result<Value, String> {
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+async fn blocking<R: Send + 'static>(f: impl FnOnce() -> Result<R, String> + Send + 'static) -> Result<R, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+/// Every page searched, eight at a time so the render thread is never held long.
+fn search(
+    engine: &edits_core::Engine,
+    doc: edits_core::DocId,
+    n: u32,
+    query: &str,
+    opts: edits_core::SearchOptions,
+    sizes: &[PageSize],
+) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    let pages: Vec<u32> = (0..n).collect();
+    for chunk in pages.chunks(8) {
+        let hits =
+            engine.search_pages(doc, chunk.to_vec(), query.to_owned(), opts, PRIORITY).map_err(|e| e.to_string())?;
+        for (p, ranges) in hits {
+            let t = engine.page_text(doc, p, PRIORITY).map_err(|e| e.to_string())?;
+            let chars: Vec<char> = t.text.chars().collect();
+            for [a, b] in ranges {
+                let (a, b) = (a as usize, (b as usize).min(chars.len()));
+                let text: String = chars.get(a..b).map(|c| c.iter().collect()).unwrap_or_default();
+                out.push(json!({"page": p + 1, "text": text,
+                                "boxes": range_boxes(&t.boxes, &t.text, a, b, sizes[p as usize])}));
+                if out.len() >= MAX_MATCHES {
+                    return Ok(out);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A page as PNG: `width` pixels (default 1200), or at `dpi`; at most 2400 px a side.
+fn picture(
+    engine: &edits_core::Engine,
+    doc: edits_core::DocId,
+    page: u32,
+    s: PageSize,
+    width: Option<f64>,
+    dpi: Option<f64>,
+) -> Result<Vec<u8>, String> {
+    let (pw, ph) = (s.w.max(1.0) as f64, s.h.max(1.0) as f64);
+    let mut w = match (dpi, width) {
+        (Some(d), _) => pw * d / 72.0,
+        (None, Some(w)) => w,
+        (None, None) => 1200.0,
+    };
+    w = w.clamp(16.0, MAX_IMAGE as f64);
+    let mut h = w * ph / pw;
+    if h > MAX_IMAGE as f64 {
+        w *= MAX_IMAGE as f64 / h;
+        h = MAX_IMAGE as f64;
+    }
+    let (w, h) = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+    let rgba = engine.render_page(doc, page, w, h, PRIORITY).map_err(|e| e.to_string())?;
+    let img = image::RgbaImage::from_raw(w, h, rgba).ok_or("the page picture has the wrong size")?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    Ok(png.into_inner())
+}
+
+/// Turns a view from the commands (page fractions, pages from 0) into what
+/// agents get: points, pages from 1. An object with a `page` uses that
+/// page's size for everything inside it; `page` is the default.
+pub fn to_points(v: &mut Value, sizes: &[PageSize], page: Option<usize>) {
+    match v {
+        Value::Object(o) => {
+            let own = o.get("page").and_then(Value::as_u64);
+            let page = own.map(|p| p as usize).or(page);
+            if let Some(p) = own {
+                o.insert("page".into(), Value::from(p + 1));
+            }
+            let size = page.and_then(|p| sizes.get(p)).copied();
+            for (k, x) in o.iter_mut() {
+                match (k.as_str(), size) {
+                    ("rect" | "line" | "box" | "rects" | "boxes", Some(s)) => scale_rects(x, s, sizes, page),
+                    ("ink", Some(s)) => scale_points(x, s),
+                    ("indent", Some(s)) => scale_num(x, s.w),
+                    ("y", Some(s)) if own.is_some() => scale_num(x, s.h),
+                    ("page", _) => {}
+                    _ => to_points(x, sizes, page),
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| to_points(x, sizes, page)),
+        _ => {}
+    }
+}
+
+fn scale_num(x: &mut Value, by: f32) {
+    if let Some(n) = x.as_f64() {
+        *x = Value::from(round(n * by as f64));
+    }
+}
+
+/// Two decimals are plenty for points, and keep answers short.
+fn round(n: f64) -> f64 {
+    (n * 100.0).round() / 100.0
+}
+
+/// `[l, t, r, b]`, or a list of them; anything else is looked into.
+fn scale_rects(x: &mut Value, s: PageSize, sizes: &[PageSize], page: Option<usize>) {
+    match x {
+        Value::Array(a) if a.len() == 4 && a.iter().all(Value::is_number) => {
+            for (i, n) in a.iter_mut().enumerate() {
+                scale_num(n, if i % 2 == 0 { s.w } else { s.h });
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|r| scale_rects(r, s, sizes, page)),
+        _ => to_points(x, sizes, page),
+    }
+}
+
+/// Strokes: lists of `[x, y]`.
+fn scale_points(x: &mut Value, s: PageSize) {
+    match x {
+        Value::Array(a) if a.len() == 2 && a.iter().all(Value::is_number) => {
+            scale_num(&mut a[0], s.w);
+            scale_num(&mut a[1], s.h);
+        }
+        Value::Array(a) => a.iter_mut().for_each(|p| scale_points(p, s)),
+        _ => {}
+    }
+}
+
+/// Grows `acc` to take in character `i`'s box (all-zero boxes are inserted
+/// spaces and line breaks).
+fn take_box(acc: &mut Option<[f32; 4]>, boxes: &[f32], i: usize) {
+    let Some(b) = boxes.get(4 * i..4 * i + 4) else { return };
+    if b.iter().all(|v| *v == 0.0) {
+        return;
+    }
+    *acc = Some(match *acc {
+        None => [b[0], b[1], b[2], b[3]],
+        Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+    });
+}
+
+fn points(r: [f32; 4], s: PageSize) -> [f64; 4] {
+    let f = |v: f32, by: f32| round(v as f64 * by as f64);
+    [f(r[0], s.w), f(r[1], s.h), f(r[2], s.w), f(r[3], s.h)]
+}
+
+/// A page's text as lines in reading order, each with its box in points.
+pub fn lines(text: &str, boxes: &[f32], size: PageSize) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    let mut acc = None;
+    let mut flush = |line: &mut String, acc: &mut Option<[f32; 4]>| {
+        if !line.trim().is_empty() {
+            out.push(serde_json::json!({"text": line.trim_end(), "box": acc.map(|r| points(r, size))}));
+        }
+        line.clear();
+        *acc = None;
+    };
+    for (i, c) in text.chars().enumerate() {
+        if c == '\n' {
+            flush(&mut line, &mut acc);
+        } else {
+            line.push(c);
+            take_box(&mut acc, boxes, i);
+        }
+    }
+    flush(&mut line, &mut acc);
+    out
+}
+
+/// The boxes (one per line) of characters `start..end`, in points.
+pub fn range_boxes(boxes: &[f32], text: &str, start: usize, end: usize, size: PageSize) -> Vec<[f64; 4]> {
+    let mut out = Vec::new();
+    let mut acc = None;
+    for (i, c) in text.chars().enumerate().skip(start).take(end.saturating_sub(start)) {
+        if c == '\n' {
+            out.extend(acc.take().map(|r| points(r, size)));
+        } else {
+            take_box(&mut acc, boxes, i);
+        }
+    }
+    out.extend(acc.map(|r| points(r, size)));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const LETTER: PageSize = PageSize { w: 612.0, h: 792.0 };
+    const WIDE: PageSize = PageSize { w: 792.0, h: 612.0 };
+
+    #[test]
+    fn rects_scale_by_their_page() {
+        let mut v = json!([
+            {"page": 0, "rect": [0.0, 0.0, 1.0, 0.5], "id": 7},
+            {"page": 1, "rect": [0.5, 0.5, 1.0, 1.0], "line": [0.0, 0.0, 1.0, 1.0]},
+        ]);
+        to_points(&mut v, &[LETTER, WIDE], None);
+        assert_eq!(v[0]["page"], 1);
+        assert_eq!(v[0]["rect"], json!([0.0, 0.0, 612.0, 396.0]));
+        assert_eq!(v[0]["id"], 7);
+        assert_eq!(v[1]["page"], 2);
+        assert_eq!(v[1]["rect"], json!([396.0, 306.0, 792.0, 612.0]));
+        assert_eq!(v[1]["line"], json!([0.0, 0.0, 792.0, 612.0]));
+    }
+
+    #[test]
+    fn nested_lists_and_default_page() {
+        let mut v = json!({"rects": [[0.0, 0.0, 0.5, 0.5]], "ink": [[[1.0, 1.0], [0.5, 0.25]]],
+                           "lines": [{"rect": [0.0, 0.5, 1.0, 1.0]}], "indent": 0.1});
+        to_points(&mut v, &[LETTER], Some(0));
+        assert_eq!(v["rects"], json!([[0.0, 0.0, 306.0, 396.0]]));
+        assert_eq!(v["ink"], json!([[[612.0, 792.0], [306.0, 198.0]]]));
+        assert_eq!(v["lines"][0]["rect"], json!([0.0, 396.0, 612.0, 792.0]));
+        assert!((v["indent"].as_f64().unwrap() - 61.2).abs() < 1e-3);
+    }
+
+    #[test]
+    fn targets_get_page_numbers_and_points() {
+        // A link's target names another page: its y is on that page.
+        let mut v = json!({"rect": [0.0, 0.0, 1.0, 1.0], "target": {"kind": "page", "page": 1, "y": 0.5}});
+        to_points(&mut v, &[LETTER, WIDE], Some(0));
+        assert_eq!(v["rect"], json!([0.0, 0.0, 612.0, 792.0]));
+        assert_eq!(v["target"]["page"], 2);
+        assert_eq!(v["target"]["y"], 306.0);
+    }
+
+    #[test]
+    fn page_out_of_range_leaves_geometry() {
+        let mut v = json!({"page": 9, "rect": [0.5, 0.5, 1.0, 1.0]});
+        to_points(&mut v, &[LETTER], None);
+        assert_eq!(v["page"], 10);
+        assert_eq!(v["rect"], json!([0.5, 0.5, 1.0, 1.0]));
+    }
+
+    fn sample() -> (String, Vec<f32>) {
+        // "ab\ncd": a line at the top half, a line at the bottom half; '\n' has no box.
+        let text = "ab\ncd".to_string();
+        let b = vec![
+            0.0, 0.0, 0.1, 0.1, // a
+            0.1, 0.0, 0.2, 0.1, // b
+            0.0, 0.0, 0.0, 0.0, // \n
+            0.0, 0.5, 0.1, 0.6, // c
+            0.1, 0.5, 0.3, 0.6, // d
+        ];
+        (text, b)
+    }
+
+    #[test]
+    fn lines_have_text_and_boxes() {
+        let (text, b) = sample();
+        let l = lines(&text, &b, PageSize { w: 100.0, h: 100.0 });
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0]["text"], "ab");
+        assert_eq!(l[1]["text"], "cd");
+        let r: Vec<f64> = l[1]["box"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        let want = [0.0, 50.0, 30.0, 60.0];
+        for (a, b) in r.iter().zip(want) {
+            assert!((a - b).abs() < 1e-3, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn range_boxes_split_at_lines() {
+        let (text, b) = sample();
+        let r = range_boxes(&b, &text, 1, 4, PageSize { w: 100.0, h: 100.0 });
+        assert_eq!(r.len(), 2);
+        assert!((r[0][0] - 10.0).abs() < 1e-3 && (r[0][2] - 20.0).abs() < 1e-3);
+        assert!((r[1][1] - 50.0).abs() < 1e-3 && (r[1][2] - 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn empty_text_gives_no_lines() {
+        assert!(lines("", &[], LETTER).is_empty());
+        assert!(range_boxes(&[], "", 0, 3, LETTER).is_empty());
+    }
 }

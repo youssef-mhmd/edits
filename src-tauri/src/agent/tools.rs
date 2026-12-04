@@ -51,6 +51,7 @@ fn type_schema(ty: &str) -> Value {
 }
 
 const TAB: Arg = ("tab", "integer", true, "Tab id, from open or list_tabs.");
+const PAGE: Arg = ("page", "integer", true, "Page number, from 1.");
 
 macro_rules! tool {
     ($name:literal, $route:ident, $long:literal, $desc:literal, [$($arg:expr),* $(,)?]) => {
@@ -124,6 +125,87 @@ static CATALOG: &[Tool] = &[
             ("y", "number", false, "Points from the top of the page."),
         ]
     ),
+    // Reading (in Rust)
+    tool!(
+        "info",
+        Rust,
+        false,
+        "A document's pages (sizes in points), properties, protection and form field count.",
+        [TAB]
+    ),
+    tool!(
+        "page_text",
+        Rust,
+        false,
+        "A page's text as lines in reading order, each with its box in points.",
+        [TAB, PAGE]
+    ),
+    tool!(
+        "search",
+        Rust,
+        false,
+        "Finds text in a document (Arabic-aware). Matches with page and boxes in points.",
+        [
+            TAB,
+            ("query", "string", true, "Text to find."),
+            ("match_case", "boolean", false, "Upper and lower case must match."),
+            ("whole_word", "boolean", false, "Whole words only."),
+        ]
+    ),
+    tool!("outline", Rust, false, "The document's bookmarks, as a tree.", [TAB]),
+    tool!("links", Rust, false, "Links on a page: id, box in points, and where each goes.", [TAB, PAGE]),
+    tool!(
+        "page_image",
+        Rust,
+        false,
+        "A picture of a page as shown (PNG), to look at it. At most 2400 px a side.",
+        [
+            TAB,
+            PAGE,
+            ("width", "integer", false, "Width in pixels (default 1200)."),
+            ("dpi", "number", false, "Or a resolution, in dots per inch."),
+        ]
+    ),
+    tool!(
+        "annotations",
+        Rust,
+        false,
+        "Comments and markup: on one page, or the whole document. Ids are for annotation_update.",
+        [TAB, ("page", "integer", false, "Only this page (from 1)."),]
+    ),
+    tool!("fields", Rust, false, "Form fields: name, kind, value, choices and boxes, in tab order.", [TAB]),
+    tool!(
+        "paragraphs",
+        Rust,
+        false,
+        "A page's paragraphs: id, text, box, lines and style. Ids are for paragraph_set.",
+        [TAB, PAGE]
+    ),
+    tool!(
+        "objects",
+        Rust,
+        false,
+        "A page's pictures, drawings and form objects: id, kind, box. Ids are for object_set.",
+        [TAB, PAGE]
+    ),
+    tool!(
+        "items",
+        Rust,
+        false,
+        "A page's own items (text boxes, pictures, shapes, lines, tables) as items_set takes them.",
+        [TAB, PAGE]
+    ),
+    tool!("fonts", Rust, false, "Installed font families text can be set in, and which have Arabic.", []),
+    tool!("properties", Rust, false, "Title, author, subject, keywords and the other document properties.", [TAB]),
+    tool!(
+        "hidden_data",
+        Rust,
+        false,
+        "Hidden data in the file as saved (metadata, scripts, attachments, and more).",
+        [TAB]
+    ),
+    tool!("security", Rust, false, "How the document is protected now.", [TAB]),
+    tool!("signatures", Rust, false, "How many signatures the reader has saved (for sign).", []),
 ];
 
 pub fn catalog() -> &'static [Tool] {
