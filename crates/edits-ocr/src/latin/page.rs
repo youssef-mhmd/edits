@@ -21,8 +21,9 @@ use super::rec::{LineRead, Recognizer, words};
 /// The English reading then replaces the line when (`english_wins`):
 /// - its confidence beats the Arabic one by more than `AUTO_MARGIN`, and
 /// - if the Arabic reading has Arabic script (letters or Arabic-Indic
-///   digits), its confidence is at least `AUTO_FLOOR` and it has at least
-///   `AUTO_COVER` times as many characters (spaces aside) as the Arabic one.
+///   digits): it has a Latin letter, its confidence is at least `AUTO_FLOOR`,
+///   and it has at least `AUTO_COVER` times as many characters (spaces aside)
+///   as the Arabic one.
 ///
 /// This is not a calibration of one confidence against the other. Each is
 /// its recogniser's mean character probability, compared as it is, and the
@@ -32,9 +33,20 @@ use super::rec::{LineRead, Recognizer, words};
 /// "V" at 0.995). The character count is what tells the cases apart: on
 /// English lines the English reading has 0.57 to 1.19 times the Arabic
 /// reading's characters (1st percentile 0.68); on Arabic lines its median is
-/// 0.007 and its 90th percentile 0.48. The floor stops a weak English reading
-/// replacing a weak Arabic one; on these pages it changed nothing (English
-/// lines are read at 0.70 or more, 2nd percentile 0.967).
+/// 0.007 and its 90th percentile 0.48. Among Arabic-script lines that pass
+/// the margin, the floor and the Latin-letter rule, the highest ratio is 0.5
+/// ("۸۸" read as "M", twice), so the cover threshold of 0.6 has 0.1 to spare
+/// on that side and 0.03 on the English side (one line at 0.57).
+///
+/// The Latin-letter rule keeps lines of Arabic-Indic digits as printed: the
+/// English reader cannot read those glyphs, and a page number "۹۱" read as
+/// "91" (cover 1.0, confidence 0.99) would undo the `Digits` option and break
+/// search for the printed digits.
+///
+/// The floor is a guard that these pages never exercise: no line that passed
+/// the other checks had an English confidence below 0.9 (English lines are
+/// read at 0.70 or more, 2nd percentile 0.967). It is there so that a weak
+/// English reading never replaces a weak Arabic one on pages unlike these.
 ///
 /// Measured with a scratch harness (every Arabic line also read in English
 /// from the Arabic crop):
@@ -47,28 +59,32 @@ use super::rec::{LineRead, Recognizer, words};
 ///   Arabic confidence 5th percentile 0.79) and 1000 px wide (304 lines,
 ///   lowest 0.56).
 ///
-/// Replaced lines are given as all (those with Arabic script):
+/// Replaced lines are given as all (those with Arabic script); "Latin" is the
+/// Latin-letter rule:
 ///
-/// | RETRY | MARGIN | FLOOR | COVER | English CER | English lines in English | clean Arabic replaced | 1700 px scans replaced | 1000 px scans replaced |
-/// |---|---|---|---|---|---|---|---|---|
-/// | 0.7 | 0.0 | - | - | 95.3 % | 91/431 | 2 | | |
-/// | 0.85 | 0.05 | - | - | 8.6 % | 384/431 | 1 | | |
-/// | 0.92 | 0.0 | - | - | 0.28 % | 425/431 | 3 (1) | 3 (0) | 9 (1) |
-/// | 0.92 | 0.05 | - | - | 0.28 % | 425/431 | 1 (0) | 2 (0) | 5 (1) |
-/// | 0.92 | 0.05 | 0.85 | - | 0.28 % | 425/431 | 1 (0) | 2 (0) | 5 (1) |
-/// | 0.92 | 0.1 | - | - | 2.28 % | 409/431 | 1 (0) | 1 (0) | 2 (0) |
-/// | 0.92 | 0.05 | 0.9 | 0.5 | 0.28 % | 425/431 | 1 (0) | 2 (1) | 4 (2) |
-/// | **0.92** | **0.05** | **0.9** | **0.6** | **0.32 %** | **424/431** | **1 (0)** | **1 (0)** | **3 (1)** |
-/// | 0.92 | 0.05 | 0.9 | 0.75 | 1.12 % | 416/431 | 1 (0) | 1 (0) | 3 (1) |
-/// | 0.95 | 0.05 | - | - | 0.26 % | 426/431 | 1 (0) | | |
+/// | RETRY | MARGIN | FLOOR | COVER | Latin | English CER | English lines in English | clean Arabic replaced | 1700 px scans replaced | 1000 px scans replaced |
+/// |---|---|---|---|---|---|---|---|---|---|
+/// | 0.7 | 0.0 | - | - | no | 95.3 % | 91/431 | 2 | | |
+/// | 0.85 | 0.05 | - | - | no | 8.6 % | 384/431 | 1 | | |
+/// | 0.92 | 0.0 | - | - | no | 0.28 % | 425/431 | 3 (1) | 3 (2) | 9 (5) |
+/// | 0.92 | 0.05 | - | - | no | 0.28 % | 425/431 | 1 (0) | 2 (1) | 5 (3) |
+/// | 0.92 | 0.05 | 0.85 | - | no | 0.28 % | 425/431 | 1 (0) | 2 (1) | 5 (3) |
+/// | 0.92 | 0.1 | - | - | no | 2.28 % | 409/431 | 1 (0) | 1 (1) | 2 (1) |
+/// | 0.92 | 0.05 | 0.9 | 0.5 | no | 0.28 % | 425/431 | 1 (0) | 2 (1) | 4 (2) |
+/// | 0.92 | 0.05 | 0.9 | 0.6 | no | 0.32 % | 424/431 | 1 (0) | 1 (0) | 3 (1) |
+/// | 0.92 | 0.05 | - | - | yes | 0.30 % | 423/431 | 1 (0) | 2 (1) | 4 (2) |
+/// | 0.92 | 0.05 | 0.9 | 0.5 | yes | 0.30 % | 423/431 | 1 (0) | 2 (1) | 3 (1) |
+/// | **0.92** | **0.05** | **0.9** | **0.6** | **yes** | **0.34 %** | **422/431** | **1 (0)** | **1 (0)** | **2 (0)** |
+/// | 0.92 | 0.05 | 0.9 | 0.75 | yes | 1.13 % | 415/431 | 1 (0) | 1 (0) | 2 (0) |
+/// | 0.95 | 0.05 | - | - | no | 0.26 % | 426/431 | 1 (0) | | |
 ///
-/// With the chosen values no line with an Arabic letter is replaced on any of
+/// With the chosen values no line with Arabic script is replaced on any of
 /// these pages. What is replaced: on clean pages a line of two punctuation
-/// marks; on the scans digit-only lines ("2" as "2", "45%" as "45%", "10" as
-/// "10%", and the page number "۹۱" as "91"). Re-reading takes 37 of 322
-/// clean Arabic lines, and 61 of 312 and 60 of 304 scanned ones. The English
-/// lines left in Arabic are short numbers and labels ("Q1", "3") that the
-/// Arabic reader reads as well. Every line of the mixed page stays Arabic.
+/// marks; on the scans Western-digit lines ("2" as "2", "45%" as "45%", "10"
+/// as "10%"). Re-reading takes 37 of 322 clean Arabic lines, and 61 of 312
+/// and 60 of 304 scanned ones. The English lines left in Arabic are short
+/// numbers and labels ("Q1", "3", "1,350") that the Arabic reader reads as
+/// well. Every line of the mixed page stays Arabic.
 pub const AUTO_RETRY: f64 = 0.92;
 /// See `AUTO_RETRY`.
 pub const AUTO_MARGIN: f64 = 0.05;
@@ -122,7 +138,9 @@ pub fn english_wins(line: &Line, text: &str, confidence: f64) -> bool {
         return true;
     }
     let count = |t: &str| t.chars().filter(|c| !c.is_whitespace()).count() as f64;
-    confidence >= AUTO_FLOOR && count(text) >= AUTO_COVER * count(&line.text)
+    text.chars().any(|c| c.is_ascii_alphabetic())
+        && confidence >= AUTO_FLOOR
+        && count(text) >= AUTO_COVER * count(&line.text)
 }
 
 impl Latin {
@@ -211,6 +229,13 @@ mod tests {
         assert!(!english_wins(&line(ar, 0.899), "V", 0.995));
         // Arabic-Indic digits are Arabic script too.
         assert!(!english_wins(&line("\u{06F8}\u{06F8}", 0.83), "M", 0.995));
+    }
+
+    #[test]
+    fn arabic_indic_digits_stay_as_printed() {
+        // The English reader cannot read them; "91" would undo the Digits
+        // option and break search for the printed digits.
+        assert!(!english_wins(&line("\u{06F9}\u{06F1}", 0.85), "91", 0.99));
     }
 
     #[test]
