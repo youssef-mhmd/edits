@@ -420,6 +420,129 @@ static CATALOG: &[Tool] = &[
             ("png_path", "string", false, "Or a PNG file of the signature."),
         ]
     ),
+    // Edit content
+    tool!(
+        "paragraph_set",
+        Front,
+        false,
+        "Rewrites a paragraph's text and/or restyles it (ids from paragraphs). One undo step.",
+        [
+            TAB,
+            PAGE,
+            ("id", "string", true, "Paragraph id."),
+            ("text", "string", false, "The new text (lines wrap by themselves)."),
+            ("family", "string", false, "Font family (see fonts)."),
+            ("bold", "boolean", false, "Bold."),
+            ("italic", "boolean", false, "Italic."),
+            ("size", "number", false, "Font size in points."),
+            ("color", "array<number>", false, "[r, g, b], each 0 to 1."),
+            ("align", "enum:left|center|right|justify|start", false, "Alignment."),
+        ]
+    ),
+    tool!(
+        "paragraph_split",
+        Front,
+        false,
+        "Starts a new paragraph at a line (line keys from paragraphs).",
+        [TAB, PAGE, ("line", "string", true, "The key of the line that starts the new paragraph."),]
+    ),
+    tool!(
+        "paragraph_join",
+        Front,
+        false,
+        "Joins a paragraph to the one above it.",
+        [
+            TAB,
+            PAGE,
+            ("upper", "string", true, "Id of the paragraph above."),
+            ("lower", "string", true, "Id of the paragraph to join to it."),
+        ]
+    ),
+    tool!(
+        "scan_set",
+        Front,
+        false,
+        "Corrects a recognised line on a scanned page (paragraphs with scan true).",
+        [TAB, PAGE, ("id", "string", true, "Paragraph id."), ("text", "string", true, "The right text."),]
+    ),
+    tool!(
+        "object_set",
+        Front,
+        false,
+        "Moves, resizes, replaces or deletes a picture or drawing (ids from objects).",
+        [
+            TAB,
+            PAGE,
+            ("id", "string", true, "Object id."),
+            ("rect", "array<number>", false, "New box [x0, y0, x1, y1] in points."),
+            ("replace_path", "string", false, "A PNG or JPEG to put in its place."),
+            ("delete", "boolean", false, "Delete it."),
+        ]
+    ),
+    tool!(
+        "link_set",
+        Front,
+        false,
+        "Adds a link (no id), or changes or deletes one (ids from links).",
+        [
+            TAB,
+            PAGE,
+            ("id", "string", false, "Link id; leave out to add a link."),
+            ("rect", "array<number>", false, "Its box [x0, y0, x1, y1] in points."),
+            ("uri", "string", false, "A web address."),
+            ("dest_page", "integer", false, "Or a page of this document, from 1."),
+            ("dest_y", "number", false, "Points from the top of that page."),
+            ("delete", "boolean", false, "Delete it."),
+        ]
+    ),
+    tool!(
+        "bookmark_edit",
+        Front,
+        false,
+        "Adds, renames, retargets, deletes or moves a bookmark. Paths are positions from 1.",
+        [
+            TAB,
+            ("op", "enum:add|rename|retarget|delete|move", true, "What to do."),
+            ("path", "array<integer>", false, "The bookmark, e.g. [2, 1] (second top-level, its first child)."),
+            ("at", "array<integer>", false, "add: where the new one goes."),
+            ("to", "array<integer>", false, "move: where it goes."),
+            ("title", "string", false, "add, rename: the title."),
+            ("page", "integer", false, "add, retarget: the page, from 1."),
+            ("y", "number", false, "add, retarget: points from the top of the page."),
+        ]
+    ),
+    tool!(
+        "item_add",
+        Front,
+        false,
+        "Adds a page item: text box, picture, rectangle, ellipse, line, arrow or table.",
+        [
+            TAB,
+            PAGE,
+            ("type", "enum:text|image|rect|ellipse|line|arrow|table", true, "What to add."),
+            ("rect", "array<number>", true, "Its box [x0, y0, x1, y1] in points (a line goes corner to corner)."),
+            ("text", "string", false, "text: the text."),
+            ("style", "object", false, "text, table: {font, bold, italic, size, color, align, rtl, line_height}."),
+            ("path", "string", false, "image: a PNG or JPEG file."),
+            ("cells", "array<array<string>>", false, "table: rows of cells."),
+            ("widths", "array<number>", false, "table: column widths in points."),
+            ("heights", "array<number>", false, "table: row heights in points."),
+            ("header", "boolean", false, "table: shade the first row (default true)."),
+            ("color", "array<number>", false, "Line or outline colour [r, g, b]."),
+            ("fill", "array<number>", false, "Fill [r, g, b]."),
+            ("width", "number", false, "Line width in points."),
+            ("border", "array<number>", false, "text: border colour."),
+            ("border_width", "number", false, "text: border width."),
+            ("flip", "boolean", false, "line: from bottom left to top right."),
+        ]
+    ),
+    tool!(
+        "items_set",
+        Front,
+        false,
+        "Replaces a page's whole item list (as items gives it, rects in points). One undo step.",
+        [TAB, PAGE, ("items", "array<object>", true, "The items: {id, rect, group, kind}; id 0 for new ones."),]
+    ),
 ];
 
 pub fn catalog() -> &'static [Tool] {
