@@ -389,7 +389,7 @@ fn pngs(dir: &Path) -> Res<Vec<PathBuf>> {
 /// pages, and what Auto costs over Arabic on the Arabic pages in ARABIC
 /// (corpus/files/ocr). Fails when CER passes 1 % on the clean pages or 3 %
 /// on the scans and the turned page (names starting `scan-` or `rotated-`).
-pub fn en_check(tests: &Path, images: &Path, arabic: &Path) -> Res<bool> {
+pub fn en_check(tests: &Path, images: &Path, arabic: &Path, threads: Option<usize>) -> Res<bool> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(tests)
         .map_err(|e| format!("{}: {e}", tests.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -400,6 +400,9 @@ pub fn en_check(tests: &Path, images: &Path, arabic: &Path) -> Res<bool> {
         return Err(format!("no references in {}", tests.display()).into());
     }
     let mut ocr = engine()?;
+    if let Some(n) = threads {
+        ocr.set_threads(n);
+    }
     if !ocr.paths().latin_available() {
         return Err(format!(
             "English OCR files missing in {} (run scripts/fetch-ocr.ps1)",
@@ -470,10 +473,10 @@ pub fn en_check(tests: &Path, images: &Path, arabic: &Path) -> Res<bool> {
     let (pages, en, ar) = (groups[0].2 + groups[1].2, groups[0].3 + groups[1].3, groups[0].4 + groups[1].4);
     let (en, ar) = (en / pages.max(1) as f64, ar / pages.max(1) as f64);
     println!(
-        "all {pages} pages: English {en:.2} s per page, Arabic {ar:.2} s per page ({:+.0} %){}",
-        100.0 * (en / ar.max(1e-9) - 1.0),
-        if en > ar { " -- English is slower than Arabic" } else { "" }
+        "all {pages} pages: English {en:.2} s per page, Arabic {ar:.2} s per page ({:+.0} %)",
+        100.0 * (en / ar.max(1e-9) - 1.0)
     );
+    speed_warnings(en, ar);
 
     // Auto against Arabic on Arabic pages: the English re-reads' cost.
     let ar_pages = if arabic.is_dir() { pngs(arabic)? } else { Vec::new() };
@@ -499,6 +502,80 @@ pub fn en_check(tests: &Path, images: &Path, arabic: &Path) -> Res<bool> {
         );
     }
     Ok(ok)
+}
+
+/// PRD 7: one page read in at most this many seconds.
+const PAGE_SECONDS: f64 = 1.5;
+
+/// Warns (timing is noisy, so it does not fail) when English is slower than
+/// Arabic or than the PRD's time per page.
+fn speed_warnings(en: f64, ar: f64) {
+    if en > ar {
+        println!("WARNING English is slower than Arabic: {en:.2} s against {ar:.2} s per page");
+    }
+    if en > PAGE_SECONDS {
+        println!("WARNING English takes {en:.2} s per page, over the {PAGE_SECONDS} s target (PRD 7)");
+    }
+}
+
+/// `ocr-speed [--threads N] FILE PAGE [FILE PAGE...]`: each page (from 1)
+/// rendered as OCR renders it (300 dpi) and read in English, Arabic and Auto,
+/// models loaded first; seconds per page.
+pub fn speed(pages: &[(PathBuf, u32)], threads: Option<usize>) -> Res<bool> {
+    use edits_core::{Engine as Pdf, RenderSpec};
+    let pdf = Pdf::start()?;
+    let mut ocr = engine()?;
+    if let Some(n) = threads {
+        ocr.set_threads(n);
+    }
+    let warm = Gray::new(64, 64, 255);
+    for language in [Language::Arabic, Language::English, Language::Auto] {
+        ocr.read(&warm, &Options { language, ..Options::default() })?;
+    }
+    let langs = [Language::English, Language::Arabic, Language::Auto];
+    let mut total = [0.0; 3];
+    println!(
+        "{:<40} {:>5} {:>11} {:>6} {:>8} {:>8} {:>8}",
+        "file", "page", "pixels", "lines", "en s", "ar s", "auto s"
+    );
+    for (file, page) in pages {
+        let info = pdf.open(file, None)?;
+        let p = page.saturating_sub(1).min(info.page_count.saturating_sub(1));
+        let size = &info.pages[p as usize];
+        let (w, h) = ocr_size(size.w, size.h);
+        let spec = RenderSpec { doc: info.doc, page: p, page_w: w, page_h: h, x: 0, y: 0, w, h, rotation: 0 };
+        let tile = pdf.render(spec, 0)?;
+        pdf.close(info.doc);
+        let gray = Gray::from_rgba(tile.w as usize, tile.h as usize, &tile.rgba);
+        let mut secs = [0.0; 3];
+        let mut lines = 0;
+        for (k, &language) in langs.iter().enumerate() {
+            let (read, s) = timed(&mut ocr, &gray, language)?;
+            secs[k] = s;
+            total[k] += s;
+            if k == 0 {
+                lines = read.lines().count();
+            }
+        }
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        println!(
+            "{name:<40} {:>5} {:>11} {lines:>6} {:>8.2} {:>8.2} {:>8.2}",
+            p + 1,
+            format!("{}x{}", tile.w, tile.h),
+            secs[0],
+            secs[1],
+            secs[2]
+        );
+    }
+    let n = pages.len().max(1) as f64;
+    let [en, ar, auto] = total.map(|t| t / n);
+    println!(
+        "{} pages, {} threads: English {en:.2} s per page, Arabic {ar:.2}, Auto {auto:.2}",
+        pages.len(),
+        threads.map_or("default".to_string(), |t| t.to_string())
+    );
+    speed_warnings(en, ar);
+    Ok(true)
 }
 
 /// Pixels per inch pages are read at (arabic-ocr's PDF_DPI).

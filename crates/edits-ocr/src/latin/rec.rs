@@ -4,8 +4,6 @@
 //! then greedy CTC decoding (`CTCLabelDecode`).
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ort::session::Session;
 use ort::value::Tensor;
@@ -47,8 +45,14 @@ fn class_list<'a>(chars: impl Iterator<Item = &'a str>) -> Vec<String> {
 }
 
 pub struct Recognizer {
-    /// One session per worker thread, each using one thread.
-    sessions: Vec<Mutex<Session>>,
+    /// One session; its threads work on one batch at a time. The model is
+    /// bound by memory, so sessions side by side (one thread each) were no
+    /// faster than one session, used far more memory, and left a page with
+    /// few lines (one batch) on one thread.
+    session: Session,
+    /// The session's intra-op threads.
+    threads: usize,
+    shrink: ort::session::RunOptions,
     path: PathBuf,
     classes: Vec<String>,
 }
@@ -58,44 +62,37 @@ impl Recognizer {
     /// dictionary must match the character list stored in the model.
     pub fn load(model: &Path, dict: &Path) -> Result<Recognizer> {
         let classes = classes(dict)?;
-        let first = models::session(model, 1)?;
-        let stored = first.metadata().ok().and_then(|m| m.custom("character"));
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
+        let session = models::arena_session(model, threads)?;
+        let stored = session.metadata().ok().and_then(|m| m.custom("character"));
         if let Some(stored) = stored
             && class_list(stored.lines()) != classes
         {
             return Err(Error::Model(format!("{} does not match {}", dict.display(), model.display())));
         }
-        Ok(Recognizer { sessions: vec![Mutex::new(first)], path: model.to_owned(), classes })
+        Ok(Recognizer { session, threads, shrink: models::shrink_after_run()?, path: model.to_owned(), classes })
     }
 
     pub fn classes(&self) -> &[String] {
         &self.classes
     }
 
-    fn ensure_workers(&mut self, workers: usize) -> Result<()> {
-        while self.sessions.len() < workers.max(1) {
-            self.sessions.push(Mutex::new(models::session(&self.path, 1)?));
+    /// Read line crops with `threads` threads; results come back in the same
+    /// order. Empty crops read as empty text.
+    pub fn read_lines(&mut self, crops: &[Gray], threads: usize) -> Result<Vec<LineRead>> {
+        let threads = threads.max(1);
+        if threads != self.threads {
+            self.session = models::arena_session(&self.path, threads)?;
+            self.threads = threads;
         }
-        Ok(())
-    }
-
-    /// Read line crops; results come back in the same order. Empty crops
-    /// read as empty text.
-    pub fn read_lines(&mut self, crops: &[Gray], workers: usize) -> Result<Vec<LineRead>> {
         // RapidOCR sorts by width-to-height ratio (np.argsort) and batches in
         // that order; padding to the batch's widest line changes the scores,
         // so the same lines must share a batch.
         let mut order: Vec<usize> = (0..crops.len()).filter(|&i| crops[i].width > 0 && crops[i].height > 0).collect();
         let ratio = |i: usize| crops[i].width as f64 / crops[i].height as f64;
         order.sort_by(|&a, &b| ratio(a).total_cmp(&ratio(b)));
-        let batches: Vec<&[usize]> = order.chunks(BATCH).collect();
-        let workers = workers.clamp(1, batches.len().max(1));
-        self.ensure_workers(workers)?;
-        let next = AtomicUsize::new(0);
-        let results: Mutex<Vec<Option<LineRead>>> = Mutex::new(vec![None; crops.len()]);
-        let failure: Mutex<Option<Error>> = Mutex::new(None);
-        let classes = &self.classes;
-        let run = |session: &Mutex<Session>, idx: &[usize]| -> Result<()> {
+        let mut results: Vec<LineRead> = vec![(String::new(), 0.0, Vec::new()); crops.len()];
+        for idx in order.chunks(BATCH) {
             let max_ratio = idx.iter().map(|&i| ratio(i)).fold(MIN_RATIO, f64::max);
             let width = ((HEIGHT as f64 * max_ratio) as usize).clamp(1, MAX_WIDTH);
             let plane = HEIGHT * width;
@@ -117,53 +114,25 @@ impl Recognizer {
             }
             let tensor =
                 Tensor::from_array(([idx.len(), 3, HEIGHT, width], input)).map_err(|e| Error::Model(e.to_string()))?;
-            let mut s = session.lock().map_err(|_| Error::Model("recognizer poisoned".into()))?;
-            let out = s.run(ort::inputs![tensor]).map_err(|e| Error::Model(e.to_string()))?;
+            let out = self
+                .session
+                .run_with_options(ort::inputs![tensor], &self.shrink)
+                .map_err(|e| Error::Model(e.to_string()))?;
             let (shape, data) = out[0].try_extract_tensor::<f32>().map_err(|e| Error::Model(e.to_string()))?;
             // (batch, steps, classes) probabilities.
+            let classes = &self.classes;
             if shape.len() != 3 || shape[0] as usize != idx.len() || shape[2] as usize != classes.len() {
                 return Err(Error::Model(format!("recogniser output {shape:?}, {} classes", classes.len())));
             }
             let (steps, nc) = (shape[1] as usize, shape[2] as usize);
-            let read: Vec<(usize, LineRead)> = idx
-                .iter()
-                .enumerate()
-                .map(|(k, &i)| {
-                    let probs = &data[k * steps * nc..(k + 1) * steps * nc];
-                    // Crop pixels per time step.
-                    let step = width as f64 / steps as f64 * crops[i].width as f64 / resized[k] as f64;
-                    (i, decode(probs, steps, nc, classes, step, crops[i].width))
-                })
-                .collect();
-            drop(out);
-            drop(s);
-            let mut res = results.lock().map_err(|_| Error::Model("results poisoned".into()))?;
-            for (i, r) in read {
-                res[i] = Some(r);
+            for (k, &i) in idx.iter().enumerate() {
+                let probs = &data[k * steps * nc..(k + 1) * steps * nc];
+                // Crop pixels per time step.
+                let step = width as f64 / steps as f64 * crops[i].width as f64 / resized[k] as f64;
+                results[i] = decode(probs, steps, nc, classes, step, crops[i].width);
             }
-            Ok(())
-        };
-        std::thread::scope(|scope| {
-            for session in self.sessions.iter().take(workers) {
-                let (batches, next, failure, run) = (&batches, &next, &failure, &run);
-                scope.spawn(move || {
-                    loop {
-                        let j = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(idx) = batches.get(j) else { break };
-                        if let Err(e) = run(session, idx)
-                            && let Ok(mut f) = failure.lock()
-                        {
-                            f.get_or_insert(e);
-                        }
-                    }
-                });
-            }
-        });
-        if let Some(e) = failure.into_inner().ok().flatten() {
-            return Err(e);
         }
-        let empty = || (String::new(), 0.0, Vec::new());
-        Ok(results.into_inner().unwrap_or_default().into_iter().map(|r| r.unwrap_or_else(empty)).collect())
+        Ok(results)
     }
 }
 

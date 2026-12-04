@@ -97,7 +97,7 @@ pub const AUTO_COVER: f64 = 0.6;
 pub struct Latin {
     pub detector: Detector,
     pub recognizer: Recognizer,
-    /// Lines read at the same time.
+    /// Threads for reading lines.
     pub workers: usize,
 }
 

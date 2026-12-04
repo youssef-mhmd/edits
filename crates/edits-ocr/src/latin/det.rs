@@ -34,12 +34,13 @@ const SORT_Y_THRESHOLD: f32 = 10.0;
 
 pub struct Detector {
     session: Session,
+    shrink: ort::session::RunOptions,
 }
 
 impl Detector {
     /// The runtime must be loaded first (`models::init_runtime`).
     pub fn load(path: &Path, threads: usize) -> Result<Detector> {
-        Ok(Detector { session: models::session(path, threads)? })
+        Ok(Detector { session: models::arena_session(path, threads)?, shrink: models::shrink_after_run()? })
     }
 
     /// Text boxes in page pixels, top to bottom then left to right. Quads are
@@ -51,7 +52,10 @@ impl Detector {
         let small = resize_linear(gray, rw, rh);
         let input =
             Tensor::from_array(([1usize, 3, rh, rw], normalise(&small))).map_err(|e| Error::Model(e.to_string()))?;
-        let out = self.session.run(ort::inputs![input]).map_err(|e| Error::Model(e.to_string()))?;
+        let out = self
+            .session
+            .run_with_options(ort::inputs![input], &self.shrink)
+            .map_err(|e| Error::Model(e.to_string()))?;
         let (shape, data) = out[0].try_extract_tensor::<f32>().map_err(|e| Error::Model(e.to_string()))?;
         let (ph, pw) = (shape[shape.len() - 2] as usize, shape[shape.len() - 1] as usize);
         if ph * pw > data.len() || ph == 0 || pw == 0 {

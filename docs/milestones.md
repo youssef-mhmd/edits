@@ -366,7 +366,9 @@ English (Latin-script) OCR next to the Arabic OCR, with PaddleOCR PP-OCRv5 mobil
 - [x] Task 3: English recogniser and words
 - [x] Task 4: language option, direction per line, Auto
 - [x] Task 5: the app, the dialog and the agent tool
-- [x] Task 6: installer, benchmarks, docs
+- [ ] Task 6: installer, benchmarks, docs
+  - Open: English OCR misses PRD 7's 1.5 s per page. At 300 dpi on 4 threads it takes 1.88 s per page (Arabic 1.81 s) on 10 clean pages, and up to 4.5 s on dense pages; the cost is the recogniser model itself (as fast as RapidOCR). Checked with `edits-bench ocr-speed --threads 4`.
+  - Installer: 59.67 MB (59,666,063 bytes, decimal MB) against PRD 7's 60 MB cap, so 0.33 MB of headroom is left.
 
 Done when: English and mixed pages are recognised, Arabic results are unchanged (`cargo test -p edits-ocr`, `edits-bench ocr-parity`), and `edits-bench core` and `app` are unchanged.
 
