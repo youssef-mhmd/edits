@@ -72,7 +72,7 @@ impl Conn {
 pub async fn handle_line(line: &str, runner: &dyn Runner, conn: &Conn) -> Option<String> {
     let msg: Value = match serde_json::from_str(line) {
         Ok(v) => v,
-        Err(e) => return Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
+        Err(e) => return Some(error_line(Value::Null, -32700, &format!("parse error: {e}"))),
     };
     let id = msg.get("id").cloned();
     let method = msg["method"].as_str().unwrap_or("");
@@ -108,7 +108,7 @@ pub async fn handle_line(line: &str, runner: &dyn Runner, conn: &Conn) -> Option
             json!({ "tools": tools })
         }
         "tools/call" => call(&params, runner, conn).await,
-        _ => return Some(error(id, -32601, &format!("method not found: {method}"))),
+        _ => return Some(error_line(id, -32601, &format!("method not found: {method}"))),
     };
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
 }
@@ -153,7 +153,8 @@ fn tool_error(msg: &str) -> Value {
     json!({"content": [{"type": "text", "text": msg}], "isError": true})
 }
 
-fn error(id: Value, code: i64, msg: &str) -> String {
+/// A JSON-RPC error response.
+pub fn error_line(id: Value, code: i64, msg: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}}).to_string()
 }
 

@@ -5,6 +5,7 @@
   import TipsCard from "./TipsCard.svelte";
   import { fitRibbon } from "./ribbonfit";
   import { onMount, tick, untrack } from "svelte";
+  import { agentStart } from "./agent";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -1985,6 +1986,8 @@
         watchUpdates();
       }
       const v = s.file ? await open(null) : null;
+      // Agents may connect once the first page is up, so start-up never pays for it.
+      if (!s.bench) setTimeout(() => void agentStart().catch(() => {}), v ? 1000 : 2000);
       if (s.bench) {
         while (!windowReady) await new Promise((r) => requestAnimationFrame(r));
         if (v) await benchWithFile(s, windowReady, v, transport);

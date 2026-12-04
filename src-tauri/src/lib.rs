@@ -237,6 +237,7 @@ pub fn run() {
         .manage(ocr::OcrState::default())
         .manage(export::ExportState::default())
         .manage(writer::WriterState::default())
+        .manage(agent::host::AgentState::default())
         .manage(AppState { engine, args, initial, main_unix_ms, setup_unix_ms: setup_ms.clone() })
         .invoke_handler(tauri::generate_handler![
             startup,
@@ -330,6 +331,10 @@ pub fn run() {
             ocr::ocr_first,
             ocr::ocr_cancel,
             ocr::ocr_region,
+            agent::host::agent_start,
+            agent::host::agent_reply,
+            agent::host::agent_progress,
+            agent::host::agent_tabs,
         ])
         .setup(move |app| {
             *setup_ms_hook.lock().unwrap_or_else(|e| e.into_inner()) = unix_ms();

@@ -1,0 +1,444 @@
+//! The app's side of agent control: a named pipe that speaks MCP, one line
+//! per message, and the calls waiting on the front end.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::sync::oneshot;
+
+use super::rpc::{BoxFuture, CallCtx, Conn, Content, Progress, Runner, error_line, handle_line};
+
+/// `\\.\pipe\edits-agent-<user>`, or `EDITS_AGENT_PIPE`.
+pub fn pipe_name() -> String {
+    if let Ok(n) = std::env::var("EDITS_AGENT_PIPE")
+        && !n.is_empty()
+    {
+        return n;
+    }
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    let user: String = user.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    format!(r"\\.\pipe\edits-agent-{user}")
+}
+
+/// Calls sent to the front end and waiting for `agent_reply`.
+pub struct Front {
+    next: AtomicU64,
+    progress: std::sync::Mutex<HashMap<u64, Progress>>,
+    pending: std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
+    pub timeout: Duration,
+}
+
+impl Default for Front {
+    fn default() -> Self {
+        Self {
+            next: AtomicU64::new(1),
+            progress: Default::default(),
+            pending: Default::default(),
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+impl Front {
+    /// Sends `{id, tool, args}` through `emit` and waits for the reply.
+    /// A `long` call has no timeout and passes on progress.
+    pub async fn call(
+        &self,
+        emit: &(dyn Fn(Value) + Send + Sync),
+        tool: &str,
+        args: Value,
+        long: bool,
+        progress: Option<Progress>,
+    ) -> Result<Value, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.lock().insert(id, tx);
+        if let Some(p) = progress {
+            self.progress.lock().unwrap_or_else(|e| e.into_inner()).insert(id, p);
+        }
+        let r = self.wait(id, rx, emit, tool, args, long).await;
+        self.progress.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        r
+    }
+
+    async fn wait(
+        &self,
+        id: u64,
+        rx: oneshot::Receiver<Result<Value, String>>,
+        emit: &(dyn Fn(Value) + Send + Sync),
+        tool: &str,
+        args: Value,
+        long: bool,
+    ) -> Result<Value, String> {
+        emit(serde_json::json!({"id": id, "tool": tool, "args": args}));
+        let got = if long {
+            rx.await.ok()
+        } else {
+            match tokio::time::timeout(self.timeout, rx).await {
+                Ok(r) => r.ok(),
+                Err(_) => {
+                    self.lock().remove(&id);
+                    return Err(format!("timed out after {} s", self.timeout.as_secs_f32()));
+                }
+            }
+        };
+        got.unwrap_or_else(|| Err("edits dropped the call".into()))
+    }
+
+    pub fn reply(&self, id: u64, ok: bool, value: Value) {
+        if let Some(tx) = self.lock().remove(&id) {
+            let r = if ok {
+                Ok(value)
+            } else {
+                Err(value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()))
+            };
+            let _ = tx.send(r);
+        }
+    }
+
+    pub fn progress(&self, id: u64, done: u64, total: u64, message: &str) {
+        if let Some(p) = self.progress.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+            p.report(done, total, message);
+        }
+    }
+
+    /// Fails every waiting call (the window is going away).
+    pub fn fail_all(&self, why: &str) {
+        for (_, tx) in self.lock().drain() {
+            let _ = tx.send(Err(why.to_owned()));
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, oneshot::Sender<Result<Value, String>>>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Serves MCP on the pipe `name` until the process ends. `clients` is told
+/// the number of connections whenever it changes.
+pub async fn serve(
+    name: String,
+    runner: Arc<dyn Runner>,
+    clients: Arc<dyn Fn(usize) + Send + Sync>,
+) -> std::io::Result<()> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let count = Arc::new(AtomicUsize::new(0));
+    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+    loop {
+        server.connect().await?;
+        let conn = server;
+        server = ServerOptions::new().reject_remote_clients(true).create(&name)?;
+        let (runner, clients, count) = (runner.clone(), clients.clone(), count.clone());
+        tokio::spawn(async move {
+            clients(count.fetch_add(1, Ordering::SeqCst) + 1);
+            connection(conn, runner).await;
+            clients(count.fetch_sub(1, Ordering::SeqCst) - 1);
+        });
+    }
+}
+
+/// Reads requests until the client goes; each runs on its own task, so a
+/// long call (OCR) never holds up a quick one.
+async fn connection(pipe: tokio::net::windows::named_pipe::NamedPipeServer, runner: Arc<dyn Runner>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (read, mut write) = tokio::io::split(pipe);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        while let Some(mut line) = rx.recv().await {
+            line.push('\n');
+            if write.write_all(line.as_bytes()).await.is_err() || write.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    let conn = Arc::new(Conn::new(tx));
+    let mut lines = BufReader::new(read).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if line.trim().is_empty() {
+            continue;
+        }
+        // Notifications change the connection's state: handle them in order.
+        let is_request = serde_json::from_str::<Value>(&line).ok().is_some_and(|v| v.get("id").is_some());
+        if !is_request {
+            handle_line(&line, runner.as_ref(), &conn).await;
+            continue;
+        }
+        let (runner, conn) = (runner.clone(), conn.clone());
+        tokio::spawn(async move {
+            let id =
+                serde_json::from_str::<Value>(&line).ok().and_then(|v| v.get("id").cloned()).unwrap_or(Value::Null);
+            let out = conn.out.clone();
+            // On its own task, so a panic in a tool comes back as an error.
+            let run = tokio::spawn(async move { handle_line(&line, runner.as_ref(), &conn).await });
+            match run.await {
+                Ok(Some(reply)) => drop(out.send(reply)),
+                Ok(None) => {}
+                Err(e) => {
+                    log::error!("agent call failed: {e}");
+                    drop(out.send(error_line(id, -32603, "edits failed on this call")));
+                }
+            }
+        });
+    }
+    drop(conn);
+    let _ = writer.await;
+}
+
+/// A tab as the front end describes it, so Rust-side tools can find its document.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct TabRef {
+    pub tab: u32,
+    pub doc: Option<edits_core::DocId>,
+    pub path: String,
+    pub writer: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CallLog {
+    pub tool: &'static str,
+    pub ok: bool,
+    pub ms: f64,
+    pub at: f64,
+}
+
+/// The app's agent state (managed by Tauri).
+#[derive(Default)]
+pub struct AgentState {
+    pub front: Arc<Front>,
+    started: std::sync::atomic::AtomicBool,
+    pub tabs: std::sync::Mutex<Vec<TabRef>>,
+    pub log: std::sync::Mutex<std::collections::VecDeque<CallLog>>,
+    pub clients: AtomicUsize,
+}
+
+impl AgentState {
+    pub fn doc_of(&self, tab: u32) -> Result<edits_core::DocId, String> {
+        let tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
+        match tabs.iter().find(|t| t.tab == tab) {
+            None => Err(format!("no tab {tab}")),
+            Some(TabRef { doc: Some(d), .. }) => Ok(*d),
+            Some(_) => Err(format!("tab {tab} is not a PDF")),
+        }
+    }
+
+    fn record(&self, tool: &'static str, ok: bool, ms: f64) {
+        let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        log.push_back(CallLog { tool, ok, ms, at: crate::unix_ms() });
+        while log.len() > 50 {
+            log.pop_front();
+        }
+    }
+}
+
+/// Runs calls for the app: front-end tools as `agent-call` events, the rest here.
+struct AppRunner {
+    app: tauri::AppHandle,
+}
+
+impl Runner for AppRunner {
+    fn call<'a>(
+        &'a self,
+        tool: &'static super::tools::Tool,
+        mut args: Value,
+        ctx: CallCtx,
+    ) -> BoxFuture<'a, Result<Content, String>> {
+        use tauri::{Emitter, Manager};
+        Box::pin(async move {
+            let st = self.app.state::<AgentState>();
+            let t0 = std::time::Instant::now();
+            let r = match tool.route {
+                super::tools::Route::Front => {
+                    if let (Some(cwd), Some(o)) = (&ctx.cwd, args.as_object_mut()) {
+                        o.insert("_cwd".into(), Value::from(cwd.display().to_string()));
+                    }
+                    let app = self.app.clone();
+                    let emit = move |v: Value| drop(app.emit("agent-call", v));
+                    let progress = tool.long.then(|| ctx.progress.clone());
+                    st.front.call(&emit, tool.name, args, tool.long, progress).await.map(Content::Json)
+                }
+                super::tools::Route::Rust => super::direct::run(&self.app, tool, args, ctx).await,
+            };
+            st.record(tool.name, r.is_ok(), t0.elapsed().as_secs_f64() * 1000.0);
+            r
+        })
+    }
+}
+
+/// Opens the pipe, once. The front end calls it after the first page is
+/// shown, so start-up never pays for it.
+#[tauri::command]
+pub fn agent_start(app: tauri::AppHandle, state: tauri::State<'_, AgentState>) {
+    use std::sync::atomic::Ordering;
+    if state.started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let runner: Arc<dyn Runner> = Arc::new(AppRunner { app: app.clone() });
+    let clients: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(move |n| {
+        use tauri::{Emitter, Manager};
+        app.state::<AgentState>().clients.store(n, Ordering::SeqCst);
+        let _ = app.emit("agent-clients", n);
+    });
+    tauri::async_runtime::spawn(async move {
+        let name = pipe_name();
+        if let Err(e) = serve(name.clone(), runner, clients).await {
+            // Another edits window already serves agents (UI tests run beside the reader's app).
+            log::warn!("agent pipe {name}: {e}");
+        }
+    });
+}
+
+#[tauri::command]
+pub fn agent_reply(state: tauri::State<'_, AgentState>, id: u64, ok: bool, value: Value) {
+    state.front.reply(id, ok, value);
+}
+
+#[tauri::command]
+pub fn agent_progress(state: tauri::State<'_, AgentState>, id: u64, done: u64, total: u64, message: String) {
+    state.front.progress(id, done, total, &message);
+}
+
+#[tauri::command]
+pub fn agent_tabs(state: tauri::State<'_, AgentState>, tabs: Vec<TabRef>) {
+    *state.tabs.lock().unwrap_or_else(|e| e.into_inner()) = tabs;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::tools::Tool;
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+
+    struct Echo;
+    impl Runner for Echo {
+        fn call<'a>(&'a self, _t: &'static Tool, args: Value, ctx: CallCtx) -> BoxFuture<'a, Result<Content, String>> {
+            Box::pin(async move { Ok(Content::Json(json!({"args": args, "cwd": ctx.cwd}))) })
+        }
+    }
+
+    fn test_pipe() -> String {
+        static N: AtomicU64 = AtomicU64::new(0);
+        format!(
+            r"\\.\pipe\edits-agent-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+
+    /// Connects as a client (plain file I/O), sends lines, reads `n` replies.
+    fn client(name: &str, lines: &[Value], n: usize) -> Vec<Value> {
+        let mut f = None;
+        for _ in 0..100 {
+            match std::fs::OpenOptions::new().read(true).write(true).open(name) {
+                Ok(x) => {
+                    f = Some(x);
+                    break;
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        let mut f = f.expect("pipe never appeared");
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+        let mut r = BufReader::new(f);
+        (0..n)
+            .map(|_| {
+                let mut s = String::new();
+                r.read_line(&mut s).unwrap();
+                serde_json::from_str(&s).unwrap()
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_answers_initialize() {
+        let name = test_pipe();
+        let counts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let c2 = counts.clone();
+        tokio::spawn(serve(name.clone(), Arc::new(Echo), Arc::new(move |n| c2.lock().unwrap().push(n))));
+        let got = tokio::task::spawn_blocking(move || {
+            client(
+                &name,
+                &[
+                    json!({"jsonrpc": "2.0", "method": "edits/cwd", "params": {"cwd": "C:\\w"}}),
+                    json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+                    json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "status", "arguments": {"tab": 3}}}),
+                ],
+                2,
+            )
+        })
+        .await
+        .unwrap();
+        let init = got.iter().find(|v| v["id"] == 1).unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "edits");
+        let call = got.iter().find(|v| v["id"] == 2).unwrap();
+        let text: Value = serde_json::from_str(call["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text["cwd"], "C:\\w");
+        // Connected, then gone once the client's handle dropped.
+        for _ in 0..50 {
+            if counts.lock().unwrap().last() == Some(&0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(counts.lock().unwrap().first(), Some(&1));
+        assert_eq!(counts.lock().unwrap().last(), Some(&0));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_clients_at_once() {
+        let name = test_pipe();
+        tokio::spawn(serve(name.clone(), Arc::new(Echo), Arc::new(|_| {})));
+        let ping = json!({"jsonrpc": "2.0", "id": 9, "method": "ping"});
+        let (a, b) = (name.clone(), name.clone());
+        let (p1, p2) = (ping.clone(), ping);
+        let t1 = tokio::task::spawn_blocking(move || client(&a, &[p1], 1));
+        let t2 = tokio::task::spawn_blocking(move || client(&b, &[p2], 1));
+        assert_eq!(t1.await.unwrap()[0]["id"], 9);
+        assert_eq!(t2.await.unwrap()[0]["id"], 9);
+    }
+
+    #[tokio::test]
+    async fn front_call_gets_reply() {
+        let front = Arc::new(Front::default());
+        let f2 = front.clone();
+        let emit = move |v: Value| {
+            let f3 = f2.clone();
+            let id = v["id"].as_u64().unwrap();
+            assert_eq!(v["tool"], "status");
+            tokio::spawn(async move { f3.reply(id, true, json!({"ok": 1})) });
+        };
+        assert_eq!(front.call(&emit, "status", json!({"tab": 1}), false, None).await.unwrap(), json!({"ok": 1}));
+    }
+
+    #[tokio::test]
+    async fn front_error_reply_is_error() {
+        let front = Arc::new(Front::default());
+        let f2 = front.clone();
+        let emit = move |v: Value| {
+            let f3 = f2.clone();
+            let id = v["id"].as_u64().unwrap();
+            tokio::spawn(async move { f3.reply(id, false, json!("tab 4 was closed")) });
+        };
+        assert_eq!(front.call(&emit, "status", json!({}), false, None).await.unwrap_err(), "tab 4 was closed");
+    }
+
+    #[tokio::test]
+    async fn front_call_times_out() {
+        let front = Front { timeout: Duration::from_millis(50), ..Default::default() };
+        let e = front.call(&|_| {}, "status", json!({}), false, None).await.unwrap_err();
+        assert!(e.contains("timed out after"), "{e}");
+        assert!(front.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn pipe_name_is_per_user_and_safe() {
+        let n = pipe_name();
+        assert!(n.starts_with(r"\\.\pipe\edits-agent-"), "{n}");
+        assert!(n[r"\\.\pipe\".len()..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{n}");
+    }
+}
