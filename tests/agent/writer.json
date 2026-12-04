@@ -1,0 +1,23 @@
+[
+  {"call": "writer_new", "args": {}, "save": "w"},
+  {"call": "writer_get", "args": {"tab": "${w.tab}"}, "expect": {"json": {"doc": {"type": "doc"}}}},
+  {"call": "writer_set", "args": {"tab": "${w.tab}", "doc": {"type": "doc", "content": [
+    {"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "تقرير الوكيل"}]},
+    {"type": "paragraph", "content": [{"type": "text", "text": "This paragraph was written by an agent."}]},
+    {"type": "bullet_list", "content": [{"type": "list_item", "content": [{"type": "paragraph", "content": [{"type": "text", "marks": [{"type": "strong"}], "text": "First point"}]}]}]}
+  ]}}, "expect": {"json": {"dirty": true, "can_undo": true}}},
+  {"call": "writer_set", "args": {"tab": "${w.tab}", "doc": {"type": "doc", "content": [{"type": "blob"}]}}, "expect": {"error": "blob"}},
+  {"call": "writer_set", "args": {"tab": "${w.tab}", "doc": {"type": "doc", "content": [{"type": "text", "text": "loose"}]}}, "expect": {"error": "Invalid content"}},
+  {"call": "writer_get", "args": {"tab": "${w.tab}"}, "expect": {"json": {"$contains": "تقرير الوكيل"}}},
+  {"call": "writer_save", "args": {"tab": "${w.tab}"}, "expect": {"error": "path"}},
+  {"call": "writer_save", "args": {"tab": "${w.tab}", "path": "report"}, "expect": {"json": {"path": {"$contains": "report.edoc"}, "dirty": false}}},
+  {"call": "writer_export", "args": {"tab": "${w.tab}", "path": "report.pdf"}, "expect": {"json": {"path": {"$contains": "report.pdf"}}}},
+  {"call": "writer_export", "args": {"tab": "${w.tab}", "path": "report.pdf"}, "expect": {"error": "overwrite"}},
+  {"call": "page_text", "args": {"tab": "${w.tab}", "page": 1}, "expect": {"error": "not a PDF"}},
+  {"call": "open", "args": {"path": "report.pdf"}, "save": "p"},
+  {"call": "page_text", "args": {"tab": "${p.tab}", "page": 1}, "expect": {"json": {"$contains": "written by an agent"}}},
+  {"call": "page_text", "args": {"tab": "${p.tab}", "page": 1}, "expect": {"json": {"$contains": "الوكيل"}}},
+  {"call": "close", "args": {"tab": "${w.tab}"}},
+  {"call": "writer_open", "args": {"path": "report.edoc"}, "save": "w2"},
+  {"call": "writer_get", "args": {"tab": "${w2.tab}"}, "expect": {"json": {"$contains": "First point"}}}
+]

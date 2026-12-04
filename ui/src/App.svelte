@@ -1040,6 +1040,25 @@
       patchTab(id, { ocr: { run, done: 0, total: pages.length }, ocrOffered: true });
       return run;
     },
+    async openWriter(path) {
+      const w = await openWriter(path === null ? null : normalize(path));
+      const tab = w && tabs.find((x) => x.writer === w);
+      if (!tab) throw new AgentError(error || "the document could not be opened");
+      return tab.id;
+    },
+    async saveWriter(id, path) {
+      const w = tabs.find((x) => x.id === id)?.writer;
+      if (!w) throw new AgentError(`tab ${id} is not a written document`);
+      const p = normalize(path);
+      await writerSave(w.id, p, w.setup, w.content());
+      w.markSaved();
+      patchTab(id, { path: p, name: nameOf(p) });
+    },
+    async exportWriter(id, path) {
+      const w = tabs.find((x) => x.id === id)?.writer;
+      if (!w) throw new AgentError(`tab ${id} is not a written document`);
+      return writerExport(w.id, normalize(path), w.setup, w.content());
+    },
     ocrStop(id) {
       const tab = tabs.find((t) => t.id === id);
       if (tab?.ocr) stopOcr(tab);

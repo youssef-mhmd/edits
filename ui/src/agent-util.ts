@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { OcrOptions, Saved, Changed } from "./api";
 import { rectToFractions, toFractions } from "./agentgeom";
 import type { Viewer } from "./viewer";
+import type { Writer } from "./writer/writer";
 
 /** A message for the agent, passed on as it is. */
 export class AgentError extends Error {}
@@ -22,7 +23,7 @@ export interface AgentTab {
   path: string;
   name: string;
   viewer: Viewer | null;
-  writer: unknown;
+  writer: Writer | null;
   dirty: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -59,6 +60,12 @@ export interface AgentHost {
   /** Starts recognising `pages` (indexes) with the reader's OCR settings; returns the run. */
   ocrStart(id: number, pages: number[], options: Partial<OcrOptions>, skipText: boolean): Promise<number>;
   ocrStop(id: number): void;
+  /** Opens a `.edoc` (or a new document with null) in a writer tab; returns the tab id. */
+  openWriter(path: string | null): Promise<number>;
+  /** Saves a writer tab as `path` (.edoc). */
+  saveWriter(id: number, path: string): Promise<void>;
+  /** Lays out a writer tab and writes it as a PDF; returns the file. */
+  exportWriter(id: number, path: string): Promise<string>;
 }
 
 export function tabOf(h: AgentHost, args: Args): AgentTab {

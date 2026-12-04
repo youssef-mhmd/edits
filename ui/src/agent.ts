@@ -12,6 +12,7 @@ import { documentTools } from "./agent-docs";
 import { documentTabTools } from "./agent-document";
 import { formTools } from "./agent-forms";
 import { pageTools } from "./agent-pages";
+import { writerTools } from "./agent-writer";
 import { AgentError, type AgentHost, type Args, type Ctx, type Handler } from "./agent-util";
 
 export { AgentError, type AgentHost } from "./agent-util";
@@ -32,6 +33,7 @@ export async function agentStart(h: AgentHost): Promise<void> {
     ...formTools(h),
     ...contentTools(h),
     ...documentTabTools(h),
+    ...writerTools(h),
   };
   await listen<{ id: number; tool: string; args: Args }>("agent-call", (e) => {
     void run(handlers, e.payload.id, e.payload.tool, e.payload.args ?? {});

@@ -511,6 +511,19 @@ export class Writer {
     return this.view.state.doc.toJSON();
   }
 
+  /**
+   * Replaces the whole document with `json` (ProseMirror JSON), one undo
+   * step. Throws when it does not fit the schema.
+   */
+  setContent(json: unknown) {
+    const node = schema.nodeFromJSON(json);
+    node.check();
+    if (node.type !== schema.topNodeType)
+      throw new Error(`the top node must be "doc", not "${node.type.name}"`);
+    const st = this.view.state;
+    this.view.dispatch(st.tr.replaceWith(0, st.doc.content.size, node.content));
+  }
+
   /** Records the current state as saved. */
   markSaved() {
     this.savedDoc = this.view.state.doc;

@@ -654,6 +654,57 @@ static CATALOG: &[Tool] = &[
             OVERWRITE,
         ]
     ),
+    // Writing documents
+    tool!(
+        "writer_new",
+        Front,
+        false,
+        "Starts a new document to write (headings, paragraphs, lists, tables, pictures) in a writer tab.",
+        []
+    ),
+    tool!(
+        "writer_open",
+        Front,
+        false,
+        "Opens a written document (.edoc) in a writer tab.",
+        [("path", "string", true, "The .edoc file."),]
+    ),
+    tool!(
+        "writer_get",
+        Front,
+        false,
+        "A writer tab's document as ProseMirror JSON (nodes: doc, heading, paragraph, bullet_list, list_item, table...).",
+        [TAB]
+    ),
+    tool!(
+        "writer_set",
+        Front,
+        false,
+        "Replaces a writer tab's document (JSON as writer_get gives it). One undo step.",
+        [
+            TAB,
+            (
+                "doc",
+                "object",
+                true,
+                "{type: \"doc\", content: [{type: \"heading\", attrs: {level: 1}, content: [{type: \"text\", text}]}, ...]}."
+            ),
+        ]
+    ),
+    tool!(
+        "writer_save",
+        Front,
+        false,
+        "Saves a writer tab as .edoc.",
+        [TAB, ("path", "string", false, "The file (needed the first time)."), OVERWRITE,]
+    ),
+    tool!(
+        "writer_export",
+        Front,
+        true,
+        "Lays out a writer tab and writes it as a PDF.",
+        [TAB, ("path", "string", true, "The PDF file."), OVERWRITE,]
+    ),
 ];
 
 pub fn catalog() -> &'static [Tool] {
