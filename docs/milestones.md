@@ -361,12 +361,12 @@ Notes:
 English (Latin-script) OCR next to the Arabic OCR, with PaddleOCR PP-OCRv5 mobile ONNX models on the ONNX Runtime the app already uses. Plan: [superpowers/plans/2026-12-04-english-ocr.md](superpowers/plans/2026-12-04-english-ocr.md).
 
 - [x] Task 0: choose and pin the English model files in `fetch-ocr.ps1`, record the milestone *(RapidOCR's PP-OCRv5 mobile detector and English recogniser, Apache-2.0)*
-- [ ] Task 1: reference outputs from RapidOCR
-- [ ] Task 2: Paddle DB detector
-- [ ] Task 3: English recogniser and words
-- [ ] Task 4: language option, direction per line, Auto
-- [ ] Task 5: the app, the dialog and the agent tool
-- [ ] Task 6: installer, benchmarks, docs
+- [x] Task 1: reference outputs from RapidOCR
+- [x] Task 2: Paddle DB detector
+- [x] Task 3: English recogniser and words
+- [x] Task 4: language option, direction per line, Auto
+- [x] Task 5: the app, the dialog and the agent tool
+- [x] Task 6: installer, benchmarks, docs
 
 Done when: English and mixed pages are recognised, Arabic results are unchanged (`cargo test -p edits-ocr`, `edits-bench ocr-parity`), and `edits-bench core` and `app` are unchanged.
 

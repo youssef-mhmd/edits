@@ -315,6 +315,192 @@ pub fn batch(input: &Path, out: &Path, correct_words: bool) -> Res<bool> {
     Ok(true)
 }
 
+/// Character error rate limits of `ocr-en-check`, as fractions.
+const EN_CLEAN_LIMIT: f64 = 0.01;
+const EN_SCAN_LIMIT: f64 = 0.03;
+
+/// Axis-aligned bounds of four corners: x0, y0, x1, y1.
+fn bounds(pts: impl IntoIterator<Item = (f64, f64)>) -> [f64; 4] {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for (x, y) in pts {
+        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    }
+    b
+}
+
+fn iou(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let inter = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0) * (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
+    let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
+    let union = area(a) + area(b) - inter;
+    if union <= 0.0 { 0.0 } else { inter / union }
+}
+
+/// Character errors of a page's lines against reference lines: each
+/// reference line is paired with the unused line read whose box overlaps it
+/// most (IoU at least 0.5), so the order lines come in does not matter. A
+/// reference line with no partner counts all its characters; a line read
+/// with no partner counts all of its own (insertions).
+fn line_errors(page: &edits_ocr::Page, want: &[Value]) -> (usize, usize) {
+    let got: Vec<(&str, [f64; 4])> =
+        page.lines().map(|l| (l.text.as_str(), bounds(l.corners.iter().map(|p| (p[0] as f64, p[1] as f64))))).collect();
+    let mut used = vec![false; got.len()];
+    let (mut errors, mut chars) = (0, 0);
+    for line in want {
+        let text = line["text"].as_str().unwrap_or("");
+        chars += text.chars().count();
+        let r = bounds(quad(&line["corners"]));
+        let best = (0..got.len())
+            .filter(|&i| !used[i])
+            .map(|i| (i, iou(r, got[i].1)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|&(_, v)| v >= 0.5);
+        match best {
+            Some((i, _)) => {
+                used[i] = true;
+                errors += edit_distance(got[i].0, text);
+            }
+            None => errors += text.chars().count(),
+        }
+    }
+    errors += got.iter().zip(&used).filter(|(_, u)| !**u).map(|((t, _), _)| t.trim().chars().count()).sum::<usize>();
+    (errors, chars)
+}
+
+/// Seconds for one read of `gray`.
+fn timed(ocr: &mut Engine, gray: &Gray, language: Language) -> Res<(edits_ocr::Page, f64)> {
+    let clock = Instant::now();
+    let page = ocr.read(gray, &Options { language, ..Options::default() })?;
+    Ok((page, clock.elapsed().as_secs_f64()))
+}
+
+fn pngs(dir: &Path) -> Res<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// `ocr-en-check [TESTS] [IMAGES] [ARABIC]`: the English pipeline on every
+/// tests/ocr-en reference (RapidOCR's text, scripts/ocr-en-golden.py) with
+/// its CER and seconds per page, the Arabic pipeline's seconds on the same
+/// pages, and what Auto costs over Arabic on the Arabic pages in ARABIC
+/// (corpus/files/ocr). Fails when CER passes 1 % on the clean pages or 3 %
+/// on the scans and the turned page (names starting `scan-` or `rotated-`).
+pub fn en_check(tests: &Path, images: &Path, arabic: &Path) -> Res<bool> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(tests)
+        .map_err(|e| format!("{}: {e}", tests.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err(format!("no references in {}", tests.display()).into());
+    }
+    let mut ocr = engine()?;
+    if !ocr.paths().latin_available() {
+        return Err(format!(
+            "English OCR files missing in {} (run scripts/fetch-ocr.ps1)",
+            ocr.paths().models.display()
+        )
+        .into());
+    }
+    // Load both pipelines before anything is timed.
+    let warm = Gray::new(64, 64, 255);
+    for language in [Language::Arabic, Language::English, Language::Auto] {
+        ocr.read(&warm, &Options { language, ..Options::default() })?;
+    }
+
+    // (errors, chars, pages, English seconds, Arabic seconds) per group.
+    let mut groups = [(0usize, 0usize, 0usize, 0f64, 0f64); 2];
+    let mut ok = true;
+    println!(
+        "{:<24} {:<5} {:>5} {:>6} {:>6} {:>7} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "fixture", "kind", "lines", "chars", "errors", "CER %", "en s", "en det", "en rec", "ar s", "ar rec"
+    );
+    for f in &files {
+        let name = f.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        let img = images.join(format!("{name}.png"));
+        if !img.is_file() {
+            println!("{name}: image missing ({}); run scripts/ocr-en-fixtures.py", img.display());
+            continue;
+        }
+        let want: Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
+        let lines = want["lines"].as_array().cloned().unwrap_or_default();
+        let gray = load_png(&img)?;
+        let (page, en) = timed(&mut ocr, &gray, Language::English)?;
+        let (ar_page, ar) = timed(&mut ocr, &gray, Language::Arabic)?;
+        let (errors, chars) = line_errors(&page, &lines);
+        let scan = name.starts_with("scan-") || name.starts_with("rotated-");
+        let g = &mut groups[usize::from(scan)];
+        *g = (g.0 + errors, g.1 + chars, g.2 + 1, g.3 + en, g.4 + ar);
+        let cer = if chars == 0 { 0.0 } else { 100.0 * errors as f64 / chars as f64 };
+        println!(
+            "{name:<24} {:<5} {:>5} {chars:>6} {errors:>6} {cer:>7.3} {en:>8.2} {:>8.2} {:>8.2} {ar:>8.2} {:>8.2}",
+            if scan { "scan" } else { "clean" },
+            lines.len(),
+            page.timings.detect,
+            page.timings.recognize,
+            ar_page.timings.recognize
+        );
+        if chars == 0 && errors > 0 {
+            println!("  {name}: {errors} characters read on a page with no text");
+            ok = false;
+        }
+    }
+    println!();
+    for (k, (label, limit)) in [("clean pages", EN_CLEAN_LIMIT), ("scans and turned", EN_SCAN_LIMIT)].iter().enumerate()
+    {
+        let (errors, chars, pages, en, ar) = groups[k];
+        let cer = errors as f64 / chars.max(1) as f64;
+        let pass = cer <= *limit;
+        ok &= pass;
+        println!(
+            "{} {label}: {pages} pages, CER {:.3} % ({errors} of {chars}, limit {:.0} %); \
+             English {:.2} s per page, Arabic {:.2} s per page",
+            if pass { "PASS" } else { "FAIL" },
+            cer * 100.0,
+            limit * 100.0,
+            en / pages.max(1) as f64,
+            ar / pages.max(1) as f64
+        );
+    }
+    let (pages, en, ar) = (groups[0].2 + groups[1].2, groups[0].3 + groups[1].3, groups[0].4 + groups[1].4);
+    let (en, ar) = (en / pages.max(1) as f64, ar / pages.max(1) as f64);
+    println!(
+        "all {pages} pages: English {en:.2} s per page, Arabic {ar:.2} s per page ({:+.0} %){}",
+        100.0 * (en / ar.max(1e-9) - 1.0),
+        if en > ar { " -- English is slower than Arabic" } else { "" }
+    );
+
+    // Auto against Arabic on Arabic pages: the English re-reads' cost.
+    let ar_pages = if arabic.is_dir() { pngs(arabic)? } else { Vec::new() };
+    if ar_pages.is_empty() {
+        println!("Auto overhead: no Arabic pages in {}", arabic.display());
+    } else {
+        let (mut t_ar, mut t_auto, mut changed) = (0.0, 0.0, 0);
+        for p in &ar_pages {
+            let gray = load_png(p)?;
+            let (a, s) = timed(&mut ocr, &gray, Language::Arabic)?;
+            let (b, u) = timed(&mut ocr, &gray, Language::Auto)?;
+            t_ar += s;
+            t_auto += u;
+            changed += a.lines().zip(b.lines()).filter(|(x, y)| x.text != y.text).count();
+        }
+        let n = ar_pages.len() as f64;
+        println!(
+            "Auto on {} Arabic pages: Arabic {:.2} s per page, Auto {:.2} s per page ({:+.0} %); {changed} lines read differently",
+            ar_pages.len(),
+            t_ar / n,
+            t_auto / n,
+            100.0 * (t_auto / t_ar.max(1e-9) - 1.0)
+        );
+    }
+    Ok(ok)
+}
+
 /// Pixels per inch pages are read at (arabic-ocr's PDF_DPI).
 pub const PAGE_DPI: f32 = 300.0;
 

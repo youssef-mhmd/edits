@@ -44,7 +44,15 @@ Click a form field to fill it. For forms without fields, type anywhere with a te
 
 ## Recognise scanned text (OCR)
 
-When a page has no text, edits offers to recognise it. Recognition runs in the background, visible pages first, and can be stopped. Afterwards you can search, select and copy the text. It reads Arabic, Persian and Urdu, and the Latin letters and digits the model knows.
+When a page has no text, edits offers to recognise it. Recognition runs in the background, visible pages first, and can be stopped. Afterwards you can search, select and copy the text.
+
+Choose the **Language** before you start:
+
+- **Auto** (the default) reads Arabic, Persian and Urdu, and reads the lines that are in English as English. Words of English inside an Arabic sentence are still read as Arabic.
+- **Arabic** reads Arabic, Persian and Urdu only. It is a little faster than Auto.
+- **English** reads English and other text in Latin letters, with digits and punctuation.
+
+If the English models are not installed, the dialog says so and Arabic still works.
 
 ## Create
 

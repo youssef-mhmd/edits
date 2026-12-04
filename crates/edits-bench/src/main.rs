@@ -26,6 +26,7 @@
 //! edits-bench ocr-parity [TESTS] [IMAGES]       edits-ocr against arabic-ocr's stored output (tests/ocr)
 //! edits-bench ocr IN OUT [--correct-words]     OCR a PNG or a folder of PNGs into arabic-ocr JSON files
 //! edits-bench ocr-pdf SRC OUT [FIRST [LAST]]    searchable copy of SRC, its text read back and searched
+//! edits-bench ocr-en-check [TESTS] [IMAGES] [ARABIC]  English OCR: CER against tests/ocr-en, seconds per page next to Arabic
 //! edits-bench writer OUT_DIR [SECTIONS]         a report made with the document writer: .edoc, PDF, edit-to-preview timing
 //! ```
 
@@ -181,6 +182,11 @@ fn main() -> ExitCode {
         "ocr-parity" => ocr::parity(
             Path::new(args.first().map(String::as_str).unwrap_or("tests/ocr")),
             Path::new(args.get(1).map(String::as_str).unwrap_or("corpus/files/ocr")),
+        ),
+        "ocr-en-check" => ocr::en_check(
+            Path::new(args.first().map(String::as_str).unwrap_or("tests/ocr-en")),
+            Path::new(args.get(1).map(String::as_str).unwrap_or("corpus/files/ocr-en")),
+            Path::new(args.get(2).map(String::as_str).unwrap_or("corpus/files/ocr")),
         ),
         "ocr" => {
             let correct = take_flag(&mut args, "--correct-words");

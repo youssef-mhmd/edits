@@ -41,7 +41,11 @@
       "../vendor/ocr/onnxruntime.dll": "ocr/onnxruntime.dll",
       "../vendor/ocr/detector-v2.onnx": "ocr/detector-v2.onnx",
       "../vendor/ocr/recognizer-v6b-int8.onnx": "ocr/recognizer-v6b-int8.onnx",
+      "../vendor/ocr/latin-det-v5.onnx": "ocr/latin-det-v5.onnx",
+      "../vendor/ocr/latin-rec-v5-en.onnx": "ocr/latin-rec-v5-en.onnx",
+      "../vendor/ocr/latin-dict-en.txt": "ocr/latin-dict-en.txt",
       "../vendor/ocr/onnxruntime-LICENSE.txt": "licenses/onnxruntime.txt",
+      "../vendor/ocr/paddleocr-LICENSE.txt": "licenses/paddleocr.txt",
       "../vendor/ocr/onnxruntime-ThirdPartyNotices.txt": "licenses/onnxruntime-ThirdPartyNotices.txt",
       "../licenses/ocr-models.txt": "licenses/ocr-models.txt"
     },
