@@ -327,6 +327,34 @@ Notes:
 
 ---
 
+## M12: Agent control
+
+AI agents (Claude Code, Claude Desktop, any MCP client) use edits' features in the reader's running window, sharing its undo history and saves, through `edits.exe --mcp`. Design: [superpowers/specs/2026-12-04-agent-control-mcp-design.md](superpowers/specs/2026-12-04-agent-control-mcp-design.md); plan: [superpowers/plans/2026-12-04-agent-control-mcp.md](superpowers/plans/2026-12-04-agent-control-mcp.md).
+
+- [x] MCP over JSON-RPC: initialize, tools/list, tools/call, ping, progress *(unit tests in `agent::rpc`)*
+- [x] The bridge: `edits.exe --mcp` connects to the app's pipe, starts the app when none runs, reconnects after the app restarts *(unit tests in `agent::bridge`; `tests/agent/documents.json`)*
+- [x] The host in the app: per-user local pipe, calls on their own tasks, front-end calls with time limits and progress *(unit tests in `agent::host`)*
+- [x] Tool catalog and argument checks *(unit tests in `agent::tools`)*
+- [x] Documents: open, new, close, save, undo, redo, tabs, go to *(`tests/agent/documents.json`, `busy-call.json`, `closed-tab.json`, `open-protected.json`)*
+- [x] Reading: info, text, search, outline, links, page pictures, annotations, fields, paragraphs, objects, items, fonts, properties, hidden data, security, signatures *(`tests/agent/reading.json`)*
+- [x] Comments *(`tests/agent/comment.json`)*
+- [x] Pages, forms and signing *(`tests/agent/pages.json`, `forms.json`)*
+- [x] Editing content: paragraphs, scans, objects, links, bookmarks, page items *(`tests/agent/content.json`; `edits-bench damage-check`)*
+- [x] OCR and the Document tab: redact, protect, properties, clean, compress, export *(`tests/agent/document.json`, `ocr.json`)*
+- [x] Writing documents *(`tests/agent/writer.json`)*
+- [x] The reader stays in control: title-bar marker with recent calls and Disconnect, the setting *(`tests/ui/agent.json`, `design.json`)*
+- [x] Robustness: every tool with random arguments, no hang and no panic *(`scripts/agent-fuzz.mjs`)*
+
+Done when: an agent can do through MCP everything the ribbon does, the reader sees it and can undo it, and `edits-bench core` and `app` are unchanged.
+
+Notes:
+- 69 tools (2026-12-04). Reading tools run in Rust on the engine; the rest run in the window through the ribbon's own functions, so the reader sees every change and Ctrl Z takes it back. Paths are relative to the agent's folder; files are replaced only with `overwrite`. Tests: 12 scenarios in `tests/agent` and `tests/ui/agent.json` pass; `agent-fuzz` (69 tools x 30 random calls, seed 7) answers every call with no panic; `tests/close.ps1` passes twice, with a new "agent connected" case. `damage-check` unchanged (618 edits, none outside the edit). fmt, clippy, `cargo test --workspace`, `cargo deny check licenses`, lint and check pass.
+- Bugs found on the way: after applying redactions (or any whole-file rewrite) search still found the removed words, from the engine's text index and the viewer's text cache (`reload_with_password` drops the index now); a NUL in a password or file name panicked inside pdfium-render and ended the render thread (opening refuses it now); the viewer's viewport changes cancelled page renders an agent was waiting for. `tests/close.ps1` now gives the app its own WebView2 folder (with the reader's edits open, "search running" could not reach the debugging port).
+- Benchmarks against the branch's base (M11 stage 1 with the same uncommitted M11 files), interleaved on the same machine with the installed edits open. `edits-bench app` on latin-text-2000p, three sets of 5: cold start 491, 483, 482 vs 482, 476, 484 ms; first page 639, 636, 635 vs 640, 637, 645 ms (both over the 600 ms target on this machine today); scroll p95 7.1 vs 7.1 ms; sharp p95 19.6, 23.0, 21.6 vs 22.4, 22.0, 22.7 ms; zoom p95 55.7, 47.6, 54.3 vs 56.1, 55.9, 52.8 ms; memory above the no-file start 295, 285, 282 vs 301, 297, 292 MB. `edits-bench core`, two runs each: latin first sharp 45.7, 50.5 vs 47.8, 48.2 ms, zoom p95 18.1, 18.9 vs 18.8, 17.2 ms; vector-heavy first sharp 268.6, 259.2 vs 266.6, 257.0 ms, zoom p95 63.3, 70.9 vs 70.7, 70.1 ms. No regression. The agent server never starts in bench mode and otherwise starts 1 s after the first page.
+- Deferred: an owner-only security descriptor on the pipe (on a shared machine another user could create the pipe name first); link and bookmark targets on rotated pages or pages with an offset MediaBox; page setup of written documents.
+
+---
+
 ## After 1.0
 
 See PRD section 6. First in line: macOS (Apple Silicon) and Linux builds.

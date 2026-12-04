@@ -42,7 +42,11 @@ target/release/edits-bench fields FILE       # a document's form fields as edits
 target/release/edits-bench object FILE NUM   # one object as edits' reader sees it (decrypted)
 node scripts/ui-drive.mjs FILE tests/ui/navigation.json OUTDIR   # drive the real app, log state, take screenshots
 powershell -File tests/close.ps1             # closing the window ends the app (no file, file, indexing, searching)
+node scripts/agent-drive.mjs tests/agent/reading.json OUTDIR   # drive the app as an AI agent over MCP (edits.exe --mcp)
+node scripts/agent-fuzz.mjs OUTDIR [CALLS] [SEED]               # every agent tool with random arguments: no hang, no panic
 ```
+
+AI agents (Claude Code, Claude Desktop) control the running app over MCP: `claude mcp add edits -- "C:\Program Files\edits\edits.exe" --mcp`. See [docs/user-guide.md](docs/user-guide.md).
 
 ## Layout
 

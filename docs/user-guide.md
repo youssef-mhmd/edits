@@ -73,6 +73,30 @@ Text does not flow from one page to the next.
 
 Protect, apply redactions, remove hidden data and compress save the file straight away.
 
+## Let an AI agent use edits
+
+An AI agent, such as Claude Code or Claude Desktop, can use edits for you: open files, read them, comment, fill forms, organise pages, edit text, recognise scans, protect, redact and write documents. It works in the edits window you see. Its changes go into the same undo history as yours, so Ctrl Z takes back anything it did. Nothing is saved unless you or the agent saves.
+
+To connect Claude Code, run this once:
+
+```
+claude mcp add edits -- "C:\Program Files\edits\edits.exe" --mcp
+```
+
+For Claude Desktop, add this to its `claude_desktop_config.json` (Settings, Developer, Edit Config) and restart it:
+
+```json
+{
+  "mcpServers": {
+    "edits": { "command": "C:\\Program Files\\edits\\edits.exe", "args": ["--mcp"] }
+  }
+}
+```
+
+If edits is not running, the agent starts it. While an agent is connected, **Agent connected** shows in the title bar. Click it to see what the agent did last, or to disconnect it. To stop agents altogether, turn off **Let AI agents control edits** in Settings. Only programs on your own computer, signed in as you, can connect.
+
+While you are typing in a paragraph or text box, the agent's text edits are turned away, and it tries again once you finish. Replacing a file, such as saving over one that exists, needs the agent to ask for it.
+
 ## Save and undo
 
 Ctrl S saves; Ctrl Shift S saves under a new name. Ctrl Z undoes and Ctrl Y redoes every change since the file was opened. If edits closes unexpectedly, it offers your unsaved changes the next time you open the file.
