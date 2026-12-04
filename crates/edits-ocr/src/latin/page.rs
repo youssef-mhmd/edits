@@ -20,10 +20,12 @@ use super::rec::{LineRead, Recognizer, words};
 ///
 /// The English reading then replaces the line when (`english_wins`):
 /// - its confidence beats the Arabic one by more than `AUTO_MARGIN`, and
-/// - if the Arabic reading has Arabic script (letters or Arabic-Indic
-///   digits): it has a Latin letter, its confidence is at least `AUTO_FLOOR`,
-///   and it has at least `AUTO_COVER` times as many characters (spaces aside)
-///   as the Arabic one.
+/// - if the Arabic reading has Arabic-Indic digits but no Arabic letter
+///   (a page number, "- ۷ -"): never, since the English reader cannot read
+///   those glyphs ("۷" alone was read "V" at 0.995, cover 1.0);
+/// - if the Arabic reading has Arabic letters: it has a Latin letter, its
+///   confidence is at least `AUTO_FLOOR`, and it has at least `AUTO_COVER`
+///   times as many characters (spaces aside) as the Arabic one.
 ///
 /// This is not a calibration of one confidence against the other. Each is
 /// its recogniser's mean character probability, compared as it is, and the
@@ -139,6 +141,12 @@ pub fn english_wins(line: &Line, raw: &str, text: &str, confidence: f64) -> bool
     }
     if !has_arabic_script(raw) {
         return true;
+    }
+    // Arabic-Indic digits with no Arabic letter (a page number, "- ۷ -"):
+    // the Arabic reader has no Latin letters, so the line is digits and
+    // punctuation the English reader cannot read, and any reading is wrong.
+    if !has_arabic_letter(raw) {
+        return false;
     }
     let count = |t: &str| t.chars().filter(|c| !c.is_whitespace()).count() as f64;
     text.chars().any(|c| c.is_ascii_alphabetic()) && confidence >= AUTO_FLOOR && count(text) >= AUTO_COVER * count(raw)
@@ -272,6 +280,16 @@ mod tests {
         // The English reader cannot read them; "91" would undo the Digits
         // option and break search for the printed digits.
         assert!(!english_wins(&line("\u{06F9}\u{06F1}", 0.85), "\u{06F9}\u{06F1}", "91", 0.99));
+    }
+
+    #[test]
+    fn lone_arabic_indic_digit_is_never_read_as_a_letter() {
+        // A page number alone: "V" covers it fully and has a Latin letter,
+        // but the English reader cannot read the glyph.
+        for raw in ["\u{06F7}", "\u{0667}", "- \u{06F7} -", "\u{06F1}\u{06F2}/\u{06F7}", "\u{06F7}."] {
+            assert!(!english_wins(&line(raw, 0.80), raw, "V", 0.995), "{raw}");
+            assert!(!english_wins(&line(raw, 0.80), raw, "Vs", 0.995), "{raw}");
+        }
     }
 
     /// A page as the Arabic reader orders it: `reading_order` on the boxes,
