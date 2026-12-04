@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::content::layout::FieldBox;
 use crate::model::{Annot, AnnotId};
 use crate::pdf::object::encode_text;
 use crate::pdf::{Dict, FileSource, Obj, PdfError, PdfFile, Ref, write};
@@ -270,6 +271,9 @@ pub struct Session {
     ocr_run: Option<(u64, u64)>,
     /// Form fields as read from the base file (read when first asked for).
     fields: Option<Vec<crate::forms::Field>>,
+    /// The fields' widget boxes by base page, for grouping text (read when
+    /// first asked for).
+    field_boxes_cache: std::sync::OnceLock<HashMap<u32, Vec<FieldBox>>>,
     /// Values given to fields, with their history.
     field_values: BTreeMap<Ref, fields::FieldEntry>,
     /// Annotations and form fields are drawn into the pages.
@@ -330,6 +334,7 @@ impl Session {
             redraw: BTreeSet::new(),
             ocr_run: None,
             fields: None,
+            field_boxes_cache: std::sync::OnceLock::new(),
             field_values: BTreeMap::new(),
             flattened: false,
             layout_changed: false,
@@ -714,6 +719,7 @@ impl Session {
         }
         let len = self.append_to(target)?;
         self.base = open_base(target, self.password.as_bytes())?;
+        self.field_boxes_cache = std::sync::OnceLock::new();
         self.path = target.to_path_buf();
         for (id, e) in &mut self.entries {
             if e.alive {

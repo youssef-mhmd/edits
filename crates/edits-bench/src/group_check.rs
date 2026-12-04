@@ -1,16 +1,19 @@
 //! `edits-bench group-check [DIR]`: paragraph grouping against hand-marked
-//! pages (`tests/groups/*.json`, see its README). A marked block is exact
-//! when one paragraph found on the page has exactly its lines. Fails when a
+//! pages (`tests/groups/*.json`, see its README), grouped with the form's
+//! field boxes. A marked block is exact when one paragraph found on the
+//! page has exactly its lines. Fails when a
 //! folder of documents is under 97% exact, when all documents together are,
 //! forms under their floor, or a found paragraph crosses a column or takes in
-//! a heading (an over-join). `edits-bench group-mark FILE PAGE OUT` writes a page's
+//! a heading (an over-join), or grouping a page of `fuzzed` panics.
+//! `edits-bench group-mark FILE PAGE OUT` writes a page's
 //! grouping as a starting point (OUT.json) and draws it (OUT.png).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use edits_edit::content::layout::{Layout, layout};
+use edits_edit::content::layout::{Layout, layout_with};
 use edits_edit::content::page_content;
+use edits_edit::forms::field_boxes;
 use edits_edit::pdf::{FileSource, PdfFile};
 use serde::{Deserialize, Serialize};
 
@@ -19,9 +22,9 @@ use crate::check::password_for;
 
 /// Below this share of exact blocks in a folder of documents, the check fails.
 const GOOD: f64 = 0.97;
-/// Forms: labels and checkbox options without rules look like table rows
-/// until fields are read; until then this floor only catches regressions.
-const FORMS_FLOOR: f64 = 0.87;
+/// Forms: grouping reads the fields' boxes, but titles, headers and table
+/// heads drawn without them still miss; this floor catches regressions.
+const FORMS_FLOOR: f64 = 0.94;
 
 /// Below this share of exact blocks over all pages, the check fails.
 const OVERALL: f64 = 0.97;
@@ -146,7 +149,6 @@ pub fn score(found: &Found, golden: &Golden) -> Result<Score, Stale> {
     let (mut crossing, mut headings) = (0, 0);
     for members in joined.values() {
         let mut blocks: Vec<usize> = members.iter().map(|m| m.0).collect();
-        blocks.dedup();
         blocks.sort_unstable();
         blocks.dedup();
         if blocks.len() < 2 {
@@ -184,7 +186,44 @@ fn page_layout(corpus: &Path, file: &str, page: u32) -> Res<Layout> {
     let pw = password_for(&path).unwrap_or_default();
     let f = PdfFile::open_with_password(FileSource::open(&path)?, pw.as_bytes()).map_err(|e| e.to_string())?;
     let c = page_content(&f, page).map_err(|e| e.to_string())?;
-    Ok(layout(&c))
+    Ok(layout_with(&c, &field_boxes(&f, page)))
+}
+
+/// Groups every page of the damaged files in `corpus`/fuzzed with their
+/// field boxes: pages read and whether any panicked.
+fn fuzzed(corpus: &Path) -> Res<(usize, bool)> {
+    let dir = corpus.join("fuzzed");
+    let mut files: Vec<_> = match std::fs::read_dir(&dir) {
+        Ok(d) => {
+            d.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "pdf")).collect()
+        }
+        Err(_) => return Ok((0, false)),
+    };
+    files.sort();
+    let (mut pages, mut panicked) = (0, false);
+    for path in files {
+        let res = std::panic::catch_unwind(|| {
+            let Ok(src) = FileSource::open(&path) else { return 0 };
+            let Ok(f) = PdfFile::open(src) else { return 0 };
+            let n = f.pages().map(|p| p.len() as u32).unwrap_or(0);
+            let mut read = 0;
+            for p in 0..n {
+                if let Ok(c) = page_content(&f, p) {
+                    let _ = layout_with(&c, &field_boxes(&f, p));
+                    read += 1;
+                }
+            }
+            read
+        });
+        match res {
+            Ok(n) => pages += n,
+            Err(_) => {
+                println!("fuzzed: {} panicked", path.display());
+                panicked = true;
+            }
+        }
+    }
+    Ok((pages, panicked))
 }
 
 /// Scores every marked page in `tests/groups` against the corpus in `corpus`.
@@ -233,7 +272,13 @@ pub fn run(corpus: &Path) -> Res<bool> {
     println!("blocks exact: {exact}/{total} ({:.1}%), stale pages: {stale}", share * 100.0);
     println!("overall: {exact}/{total} ({:.1}%, gate {:.0}%)", share * 100.0, OVERALL * 100.0);
     println!("over-joins: {crossing} cross a column, {headings} take in a heading");
-    Ok(passes(&folders, (exact, total), crossing, headings) && stale == 0)
+    let (pages, panicked) = fuzzed(corpus)?;
+    if panicked {
+        println!("fuzzed: {pages} pages, a panic");
+    } else {
+        println!("fuzzed: {pages} pages, no panic");
+    }
+    Ok(passes(&folders, (exact, total), crossing, headings) && stale == 0 && !panicked)
 }
 
 /// Writes page `page` (from 0) of `file`'s grouping as `out`.json, in the
@@ -306,7 +351,7 @@ mod tests {
     #[test]
     fn the_overall_share_is_gated() {
         let scores: BTreeMap<String, (usize, usize)> =
-            [("word".to_string(), (100, 100)), ("forms".to_string(), (88, 100))].into();
+            [("word".to_string(), (100, 100)), ("forms".to_string(), (94, 100))].into();
         assert!(!passes(&scores, (188, 200), 0, 0));
         assert!(passes(&scores, (194, 200), 0, 0));
         assert!(!passes(&scores, (194, 200), 1, 0));
@@ -316,13 +361,13 @@ mod tests {
     #[test]
     fn each_folder_is_gated_on_its_own() {
         let scores = |v: &[(&str, usize, usize)]| v.iter().map(|&(k, e, t)| (k.to_string(), (e, t))).collect();
-        assert!(passes(&scores(&[("word", 97, 100), ("forms", 88, 100)]), (194, 200), 0, 0));
+        assert!(passes(&scores(&[("word", 97, 100), ("forms", 94, 100)]), (194, 200), 0, 0));
         assert!(
             !passes(&scores(&[("word", 96, 100), ("forms", 100, 100)]), (194, 200), 0, 0),
             "a document folder under 97%"
         );
         assert!(
-            !passes(&scores(&[("word", 100, 100), ("forms", 86, 100)]), (194, 200), 0, 0),
+            !passes(&scores(&[("word", 100, 100), ("forms", 93, 100)]), (194, 200), 0, 0),
             "forms under their floor"
         );
     }

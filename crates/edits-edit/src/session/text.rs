@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::pages::{Out, PageSrc};
 use super::{EditError, Session, deflate, font_objects};
-use crate::content::layout::{GlyphRef, Layout, layout};
+use crate::content::layout::{FieldBox, GlyphRef, Layout, layout_with};
 use crate::content::{Element, PageContent, StreamId, page_content, rewrite::rewrite_page_with};
 use crate::pdf::{Dict, Obj, Ref};
 use crate::textedit::breaks::{OwnLine, local_lines, own_layout};
@@ -319,16 +319,35 @@ impl Session {
 
     /// The page's layout with the reader's splits and joins applied.
     fn grouped(&self, index: u32, c: &PageContent) -> Layout {
-        self.grouped_by(self.order().get(index as usize).and_then(|s| s.groups), c)
+        let slot = self.order().get(index as usize);
+        let base = match slot.map(|s| &s.src) {
+            Some(PageSrc::Base(n)) => Some(*n),
+            _ => None,
+        };
+        self.grouped_by(slot.and_then(|s| s.groups), base, c)
     }
 
-    /// The page's layout with the splits and joins of list `groups` applied.
-    fn grouped_by(&self, groups: Option<u32>, c: &PageContent) -> Layout {
-        let mut lay = layout(c);
+    /// The page's layout with the splits and joins of list `groups` applied,
+    /// grouped with the fields of base page `base`.
+    fn grouped_by(&self, groups: Option<u32>, base: Option<u32>, c: &PageContent) -> Layout {
+        let fields = base.map(|n| self.page_fields(n)).unwrap_or_default();
+        let mut lay = layout_with(c, &fields);
         if let Some(ov) = groups.and_then(|k| self.group_lists.get(k as usize)) {
             group::apply(c, &mut lay, ov);
         }
         lay
+    }
+
+    /// The widget boxes of the form's fields on base page `base_page`, read
+    /// from the base file once.
+    fn page_fields(&self, base_page: u32) -> Vec<FieldBox> {
+        self.field_boxes_cache
+            .get_or_init(|| {
+                crate::forms::read_fields(&self.base).map(|f| crate::forms::boxes_by_page(&f)).unwrap_or_default()
+            })
+            .get(&base_page)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The page's layout, its paragraph ids that have a text edit, and the
@@ -548,7 +567,7 @@ impl Session {
                     // grows no further on a side where other text or a
                     // border stops it, and wraps below instead.
                     let stopped = extra > 0.0 && e.lines.len() == 1 && {
-                        let lay = grouped.get_or_insert_with(|| self.grouped_by(gk, &c));
+                        let lay = grouped.get_or_insert_with(|| self.grouped_by(gk, Some(n), &c));
                         let stops = e.lines[0]
                             .glyphs
                             .first()
@@ -1111,10 +1130,45 @@ mod tests {
     }
 
     #[test]
+    fn paragraphs_on_a_form_read_its_fields() {
+        // Two stacked options, each after its check box: the boxes are the
+        // form's widgets (added as an update), not drawn.
+        let src = b"BT /F1 10 Tf 84 700 Td (Corporation for profit) Tj ET BT /F1 10 Tf 84 688 Td (Personal service corporation) Tj ET";
+        let mut pdf = pdf_with(src, HELV);
+        let prev = String::from_utf8_lossy(&pdf).rfind("startxref").map(|k| {
+            let s = String::from_utf8_lossy(&pdf[k + 10..]).into_owned();
+            s.split_whitespace().next().unwrap().parse::<usize>().unwrap()
+        });
+        let objs = [
+            (1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] >> >>".to_string()),
+            (6, "<< /Type /Annot /Subtype /Widget /T (a) /FT /Btn /Rect [72 699 80 707] /P 3 0 R >>".to_string()),
+            (7, "<< /Type /Annot /Subtype /Widget /T (b) /FT /Btn /Rect [72 687 80 695] /P 3 0 R >>".to_string()),
+        ];
+        let mut offs = Vec::new();
+        for (n, o) in &objs {
+            offs.push((n, pdf.len()));
+            pdf.extend_from_slice(format!("{n} 0 obj\n{o}\nendobj\n").as_bytes());
+        }
+        let x = pdf.len();
+        let mut xref = String::from("xref\n1 1\n");
+        xref += &format!("{:010} 00000 n \n6 2\n", offs[0].1);
+        for (_, o) in &offs[1..] {
+            xref += &format!("{o:010} 00000 n \n");
+        }
+        xref += &format!("trailer\n<< /Size 8 /Root 1 0 R /Prev {} >>\nstartxref\n{x}\n%%EOF\n", prev.unwrap());
+        pdf.extend_from_slice(xref.as_bytes());
+        let s = crate::Session::open(&temp("form-options.pdf", &pdf)).unwrap();
+        assert_eq!(texts(&s), ["Corporation for profit", "Personal service corporation"]);
+        // Without the fields the two lines are one paragraph.
+        let plain = session_of("form-options-plain.pdf", src);
+        assert_eq!(texts(&plain).len(), 1);
+    }
+
+    #[test]
     fn overrides_for_missing_lines_are_ignored() {
         let f = PdfFile::open(FileSource::open(&temp("missing.pdf", &pdf_with(FOUR, HELV))).unwrap()).unwrap();
         let c = page_content(&f, 0).unwrap();
-        let mut lay = layout(&c);
+        let mut lay = crate::content::layout::layout(&c);
         let before = lay.paragraphs.iter().map(|p| p.lines.clone()).collect::<Vec<_>>();
         crate::textedit::group::apply(
             &c,

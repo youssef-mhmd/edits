@@ -70,6 +70,15 @@ pub struct Paragraph {
     pub unsure: Vec<usize>,
 }
 
+/// A form field's widget box on the page, for telling labels from fields.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldBox {
+    /// Left, bottom, right, top in user space.
+    pub rect: [f32; 4],
+    /// A check box or radio button.
+    pub check: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Layout {
     pub lines: Vec<Line>,
@@ -287,6 +296,12 @@ pub(crate) fn reading_order(units: &[String]) -> String {
 
 /// Groups a page's text into lines and paragraphs.
 pub fn layout(content: &PageContent) -> Layout {
+    layout_with(content, &[])
+}
+
+/// Groups a page's text into lines and paragraphs, with the boxes of the
+/// form's fields on the page telling labels apart.
+pub fn layout_with(content: &PageContent, fields: &[FieldBox]) -> Layout {
     // Glyphs by direction (whole degrees) and visibility.
     let mut groups: std::collections::BTreeMap<(i32, bool), (Vec<G>, [f32; 2])> = Default::default();
     for (el, e) in content.elements.iter().enumerate() {
@@ -403,7 +418,8 @@ pub fn layout(content: &PageContent) -> Layout {
         let rules: &[[f32; 3]] = if angle == 0 { &rules } else { &[] };
         let marks: &[[f32; 4]] = if angle == 0 { &marks } else { &[] };
         let walls: &[[f32; 3]] = if angle == 0 { &walls } else { &[] };
-        out.paragraphs.extend(paragraphs(&out.lines, &lines, Borders { rules, walls, marks }));
+        let fields: &[FieldBox] = if angle == 0 { fields } else { &[] };
+        out.paragraphs.extend(paragraphs(&out.lines, &lines, Borders { rules, walls, marks, fields }));
     }
     out.walls = walls;
     out
@@ -797,12 +813,109 @@ fn bulleted(l: &Line, marks: &[[f32; 4]]) -> bool {
     })
 }
 
+/// Two fonts are styles of one typeface: "Arial-BoldMT" and "ArialMT",
+/// "ABCDEF+Times-Italic" and "Times-Roman".
+fn same_family(a: &str, b: &str) -> bool {
+    let family = |f: &str| {
+        let f = f.split_once('+').filter(|(tag, _)| tag.len() == 6).map_or(f, |(_, rest)| rest);
+        f.split(['-', ',']).next().unwrap_or(f).to_string()
+    };
+    let (a, b) = (family(a), family(b));
+    !a.is_empty() && !b.is_empty() && (a.starts_with(&b) || b.starts_with(&a))
+}
+
+/// Check boxes before a line by at most this (in em) make it an option.
+const TICK_GAP: f32 = 2.0;
+/// A line's caption field has its top at most this far (in em) below it.
+const CAPTION_GAP: f32 = 1.5;
+/// A label that wraps lies over its field's width widened by this (in em).
+const CAPTION_WIDEN: f32 = 0.5;
+
+/// How far two spans overlap (negative when apart).
+fn span_overlap(a0: f32, a1: f32, b0: f32, b1: f32) -> f32 {
+    a1.min(b1) - a0.max(b0)
+}
+
+/// True if a form's check box sits just before the line's start (after its
+/// end for right to left), or inside it, at text height: an option to
+/// tick, or a question answered by ticking ("... bonds? [ ] Yes").
+fn ticked(l: &Line, fields: &[FieldBox]) -> bool {
+    let em = l.size.max(1.0);
+    let b = l.bbox;
+    fields.iter().filter(|f| f.check).any(|f| {
+        let r = f.rect;
+        let before = if l.rtl { r[0] - b[2] } else { b[0] - r[2] };
+        let inside = r[0] >= b[0] && r[2] <= b[2];
+        span_overlap(r[1], r[3], b[1], b[3]) >= 0.5 * (b[3] - b[1])
+            && (inside || (-0.2 * em..=TICK_GAP * em).contains(&before))
+    })
+}
+
+/// The field a line names: the nearest text field below it (its top
+/// within `CAPTION_GAP` em of the line's bottom), under the line, with no
+/// other line between them.
+fn caption(lines: &[Line], ids: &[usize], i: usize, fields: &[FieldBox]) -> Option<usize> {
+    let l = &lines[i];
+    let em = l.size.max(1.0);
+    let b = l.bbox;
+    fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !f.check)
+        .filter_map(|(k, f)| {
+            let r = f.rect;
+            let d = b[1] - r[3];
+            let between = ids.iter().any(|&j| {
+                let m = &lines[j];
+                j != i
+                    && m.baseline < l.baseline
+                    && m.bbox[3] > r[3]
+                    && span_overlap(m.bbox[0], m.bbox[2], r[0], r[2]) > 0.0
+                    && span_overlap(m.bbox[0], m.bbox[2], b[0], b[2]) > 0.0
+            });
+            ((-0.25 * em..=CAPTION_GAP * em).contains(&d) && span_overlap(r[0], r[2], b[0], b[2]) > 0.0 && !between)
+                .then_some((k, d))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(k, _)| k)
+}
+
+/// A text field lies in the space between two lines, under both.
+fn field_between(upper: &Line, lower: &Line, fields: &[FieldBox]) -> bool {
+    fields.iter().filter(|f| !f.check).any(|f| {
+        let r = f.rect;
+        let mid = (r[1] + r[3]) / 2.0;
+        mid < upper.bbox[1]
+            && mid > lower.bbox[3]
+            && span_overlap(r[0], r[2], upper.bbox[0], upper.bbox[2]) > 0.0
+            && span_overlap(r[0], r[2], lower.bbox[0], lower.bbox[2]) > 0.0
+    })
+}
+
+/// A text field lies over the line, as over a blank to fill in ("Social
+/// Security Number? ____"): the line ends its block.
+fn filled_in(l: &Line, fields: &[FieldBox]) -> bool {
+    let b = l.bbox;
+    fields.iter().filter(|f| !f.check).any(|f| {
+        let r = f.rect;
+        span_overlap(r[1], r[3], b[1], b[3]) >= 0.5 * (b[3] - b[1]) && span_overlap(r[0], r[2], b[0], b[2]) > 0.0
+    })
+}
+
+/// The line goes on from the one above rather than starting anew: its
+/// first letter is not a capital ("(see instructions)").
+fn goes_on(text: &str) -> bool {
+    text.chars().find(|c| c.is_alphabetic()).is_none_or(|c| !c.is_uppercase())
+}
+
 /// What the page draws that tells blocks apart: horizontal rules
-/// [x0, x1, y], vertical borders [x, y0, y1] and drawn bullets.
+/// [x0, x1, y], vertical borders [x, y0, y1], drawn bullets and the form's
+/// field boxes.
 struct Borders<'a> {
     rules: &'a [[f32; 3]],
     walls: &'a [[f32; 3]],
     marks: &'a [[f32; 4]],
+    fields: &'a [FieldBox],
 }
 
 /// How wide a centred line around `centre` could be on the page: as far
@@ -838,7 +951,7 @@ fn room(lines: &[Line], ids: &[usize], skip: &[usize], walls: &[[f32; 3]], centr
 }
 
 fn paragraphs(lines: &[Line], ids: &[usize], borders: Borders) -> Vec<Paragraph> {
-    let Borders { rules, walls, marks } = borders;
+    let Borders { rules, walls, marks, fields } = borders;
     let original = lines;
     let mirrored: Vec<Line> = lines.iter().map(from_start).collect();
     let lines = &mirrored[..];
@@ -891,12 +1004,18 @@ fn paragraphs(lines: &[Line], ids: &[usize], borders: Borders) -> Vec<Paragraph>
                 })
         })
         .collect();
+    // The form's fields: options with a check box, the field each line
+    // names, and lines with a field over them.
+    let ticks: Vec<bool> = (0..lines.len()).map(|i| on_page[i] && ticked(&original[i], fields)).collect();
+    let captions: Vec<Option<usize>> =
+        (0..lines.len()).map(|i| if on_page[i] { caption(original, ids, i, fields) } else { None }).collect();
+    let filled: Vec<bool> = (0..lines.len()).map(|i| on_page[i] && filled_in(&original[i], fields)).collect();
     // Each paragraph's lines, and where joining a line was unsure.
     let mut paras: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
     for &i in &order {
         let l = &lines[i];
         let mut best: Option<(usize, f32, bool)> = None;
-        let item = starts_item(&l.text) || bulleted(&original[i], marks) || field[i];
+        let item = starts_item(&l.text) || bulleted(&original[i], marks) || field[i] || ticks[i];
         // A dash may go on with the sentence above rather than start an item.
         let dash = item && l.text.starts_with(['\u{2014}', '\u{2013}']);
         if !item || dash {
@@ -914,9 +1033,15 @@ fn paragraphs(lines: &[Line], ids: &[usize], borders: Borders) -> Vec<Paragraph>
                     continue;
                 }
                 // A whole line in another font below a shorter line on its own:
-                // a heading in the body's size.
+                // a heading in the body's size. Or centred under it in
+                // another typeface (not the bold of the same one): an
+                // author's affiliation and e-mail.
+                let centred_under = ((l.start + l.end) - (last.start + last.end)).abs() / 2.0 < 1.0 * em
+                    && (l.start - last.start).abs() > 0.5 * em
+                    && (l.end - last.end).abs() > 0.5 * em
+                    && !same_family(&l.font, &last.font);
                 if para.len() == 1
-                    && last.end - last.start < l.end - l.start - 2.0 * em
+                    && (last.end - last.start < l.end - l.start - 2.0 * em || centred_under)
                     && !l.font.is_empty()
                     && !last.font.is_empty()
                     && l.font != last.font
@@ -930,9 +1055,31 @@ fn paragraphs(lines: &[Line], ids: &[usize], borders: Borders) -> Vec<Paragraph>
                 if cell[i] && cell[*para.last().unwrap()] && !l.text.starts_with(char::is_lowercase) {
                     continue;
                 }
-                if ruled_between(&original[*para.last().unwrap()], &original[i], rules) {
+                let above = *para.last().unwrap();
+                if ruled_between(&original[above], &original[i], rules) {
                     continue;
                 }
+                // A field between the lines, or over the line above, parts them.
+                if field_between(&original[above], &original[i], fields) || filled[above] {
+                    continue;
+                }
+                // A line naming a field does not join a line above that names
+                // another (a heading over a caption), unless it goes on from
+                // it over the field: a label that wraps. Such a label is one
+                // block however its lines line up.
+                let wraps = match captions[i] {
+                    Some(k) if captions[above] != Some(k) => {
+                        let r = fields[k].rect;
+                        let (b, a) = (original[i].bbox, original[above].bbox);
+                        let w = CAPTION_WIDEN * em;
+                        if !goes_on(&l.text) || span_overlap(a[0], a[2], r[0] - w, r[2] + w) <= 0.0 {
+                            continue;
+                        }
+                        let start = if original[i].rtl { b[2] } else { b[0] };
+                        start >= a[0] - w && start <= a[2] + w
+                    }
+                    _ => false,
+                };
                 // A list item's lines start at or after its marker.
                 let first = &lines[para[0]];
                 if starts_item(&first.text) && l.start < first.start - 0.5 * em {
@@ -962,7 +1109,7 @@ fn paragraphs(lines: &[Line], ids: &[usize], borders: Borders) -> Vec<Paragraph>
                     let per_char = (last.end - last.start) / last.text.chars().count().max(1) as f32;
                     label > 0 && label <= 3 && (l.start - last.start - per_char * (label as f32 + 1.0)).abs() < 1.0 * em
                 };
-                if overlap <= 0.0 || !(starts || indented_first || centres || ends || hanging) {
+                if overlap <= 0.0 || !(starts || indented_first || centres || ends || hanging || wraps) {
                     continue;
                 }
                 unsure |= !(starts || indented_first || hanging);
@@ -1115,8 +1262,60 @@ mod tests {
     use crate::pdf::PdfFile;
 
     fn lay(src: &[u8]) -> Layout {
+        lay_with(src, &[])
+    }
+
+    /// As `lay`, with the form's field boxes.
+    fn lay_with(src: &[u8], fields: &[FieldBox]) -> Layout {
         let f = PdfFile::open(pdf_with(src, HELV)).unwrap();
-        layout(&page_content(&f, 0).unwrap())
+        layout_with(&page_content(&f, 0).unwrap(), fields)
+    }
+
+    fn text_field(rect: [f32; 4]) -> FieldBox {
+        FieldBox { rect, check: false }
+    }
+
+    fn check_box(rect: [f32; 4]) -> FieldBox {
+        FieldBox { rect, check: true }
+    }
+
+    #[test]
+    fn check_box_options_are_blocks_of_their_own() {
+        // Stacked options as a tax form has them, each after its box.
+        let src = b"BT /F1 10 Tf 84 700 Td (Corporation \\(enter form number\\)) Tj ET \
+                    BT /F1 10 Tf 84 688 Td (Personal service corporation) Tj ET";
+        assert_eq!(lay(src).paragraphs.len(), 1, "without the fields");
+        let boxes = [check_box([72.0, 699.0, 80.0, 707.0]), check_box([72.0, 687.0, 80.0, 695.0])];
+        let l = lay_with(src, &boxes);
+        assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_field_between_two_lines_parts_them() {
+        // Lines 24 pt apart at 14 pt (within the body's leading), with a
+        // text field in the space between them.
+        let src = b"BT /F1 14 Tf 72 696 Td (Name of the business owner) Tj ET \
+                    BT /F1 14 Tf 72 672 Td (Address of the business here) Tj ET";
+        assert_eq!(lay(src).paragraphs.len(), 1, "without the fields");
+        let l = lay_with(src, &[text_field([70.0, 680.0, 300.0, 692.0])]);
+        assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_caption_above_a_field_stands_apart_from_the_heading_above() {
+        let src = b"BT /F1 10 Tf 72 700 Td (Present Physical Address) Tj ET \
+                    BT /F1 10 Tf 72 688 Td (Street Number and Name) Tj ET";
+        assert_eq!(lay(src).paragraphs.len(), 1, "without the fields");
+        let l = lay_with(src, &[text_field([72.0, 670.0, 300.0, 684.0])]);
+        assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_label_that_wraps_above_one_field_stays_one_block() {
+        let src = b"BT /F1 10 Tf 72 700 Td (Name of applicant \\(legal name\\)) Tj ET \
+                    BT /F1 10 Tf 72 690 Td (\\(see instructions\\)) Tj ET";
+        let l = lay_with(src, &[text_field([72.0, 670.0, 400.0, 686.0])]);
+        assert_eq!(l.paragraphs.len(), 1, "{:?}", firsts(&l));
     }
 
     /// As `lay`, with Helvetica Bold as F2.
@@ -1138,6 +1337,37 @@ mod tests {
         );
         assert_eq!(l.lines[0].font, "Helvetica-Bold");
         assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_centred_line_in_another_font_stands_apart() {
+        // An author's affiliation and e-mail on a paper's title page
+        // (geometry from a real paper): centred one under the other, the
+        // e-mail in a typewriter face and a little wider. Two blocks.
+        // F1 Helvetica, F2 Helvetica-Bold, F3 Courier.
+        let bold = HELV.replace("/Helvetica ", "/Helvetica-Bold ");
+        let cour = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>";
+        let lay3 = |src: &[u8]| {
+            let f = PdfFile::open(pdf_with_fonts(src, &[HELV, &bold, cour])).unwrap();
+            layout(&page_content(&f, 0).unwrap())
+        };
+        let width = |f: &str, s: &str| {
+            let l = lay3(format!("BT /{f} 10 Tf 100 700 Td ({s}) Tj ET").as_bytes()).lines[0].clone();
+            l.end - l.start
+        };
+        let line =
+            |f: &str, s: &str, y: f32| format!("BT /{f} 10 Tf {} {y} Td ({s}) Tj ET ", 168.7 - width(f, s) / 2.0);
+        let src = line("F1", "Google Research", 488.4) + &line("F3", "llion@google.com", 477.5);
+        let l = lay3(src.as_bytes());
+        assert_eq!(l.lines[1].font, "Courier");
+        assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
+        // Centred lines in one font stay one block.
+        let src = line("F1", "Google Research", 488.4) + &line("F1", "Mountain View, CA", 477.5);
+        assert_eq!(lay3(src.as_bytes()).paragraphs.len(), 1);
+        // So does a bold heading over a note in the same face (a table's
+        // header cell: "ISSUE DATE" over "(Exact date or a").
+        let src = line("F2", "ISSUE DATE", 488.4) + &line("F1", "(Exact date or a", 477.5);
+        assert_eq!(lay3(src.as_bytes()).paragraphs.len(), 1);
     }
 
     #[test]

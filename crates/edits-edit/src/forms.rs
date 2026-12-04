@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::content::layout::FieldBox;
 use crate::pdf::object::decode_text;
 use crate::pdf::{Dict, Obj, PdfError, PdfFile, Ref, Source};
 
@@ -142,6 +143,29 @@ pub fn read_fields<S: Source>(f: &PdfFile<S>) -> Result<Vec<Field>, PdfError> {
         walk(f, r, &base, &page_of, &pages, &mut seen, &mut out, 0)?;
     }
     Ok(out)
+}
+
+/// The boxes of the fields' widgets on page `page` (from 0), for grouping
+/// the page's text: labels are told apart from the fields they name. Boxes
+/// that are not finite or under 1 pt across are left out; a form that
+/// cannot be read gives none.
+pub fn field_boxes<S: Source>(f: &PdfFile<S>, page: u32) -> Vec<FieldBox> {
+    read_fields(f).map(|fields| boxes_by_page(&fields).remove(&page).unwrap_or_default()).unwrap_or_default()
+}
+
+/// The widget boxes of `fields`, by page.
+pub fn boxes_by_page(fields: &[Field]) -> HashMap<u32, Vec<FieldBox>> {
+    let mut out: HashMap<u32, Vec<FieldBox>> = HashMap::new();
+    for f in fields {
+        let check = matches!(f.kind, FieldKind::Check | FieldKind::Radio);
+        for w in &f.widgets {
+            let r = w.rect;
+            if r.iter().all(|v| v.is_finite()) && r[2] - r[0] >= 1.0 && r[3] - r[1] >= 1.0 {
+                out.entry(w.page).or_default().push(FieldBox { rect: r, check });
+            }
+        }
+    }
+    out
 }
 
 fn str_bytes<S: Source>(f: &PdfFile<S>, o: &Obj) -> Option<Vec<u8>> {
@@ -437,6 +461,39 @@ pub(crate) mod tests {
         assert_eq!(fields[3].value, FieldValue::Choice(vec!["ALX".into()]));
         assert!(fields[4].multi_select);
         assert_eq!(fields[4].value, FieldValue::Choice(vec!["Arabic".into(), "French".into()]));
+    }
+
+    /// `form_pdf` with each widget's /Rect numbers changed by `edit`, padded
+    /// with spaces to their old length so the cross-reference table holds.
+    fn form_with_rects(edit: impl Fn(&[&str]) -> String) -> Vec<u8> {
+        let src = String::from_utf8(form_pdf()).unwrap();
+        let mut out = String::new();
+        let mut rest = src.as_str();
+        while let Some(at) = rest.find("/Rect [") {
+            let end = at + rest[at..].find(']').unwrap() + 1;
+            let nums: Vec<&str> = rest[at + 7..end - 1].split_whitespace().collect();
+            let new = edit(&nums);
+            assert!(new.len() <= end - at);
+            out += &rest[..at];
+            out += &format!("{new:<w$}", w = end - at);
+            rest = &rest[end..];
+        }
+        out += rest;
+        out.into_bytes()
+    }
+
+    #[test]
+    fn field_boxes_of_a_broken_form_are_empty() {
+        let f = PdfFile::open(form_pdf()).unwrap();
+        let boxes = field_boxes(&f, 0);
+        assert_eq!(boxes.len(), 6);
+        assert_eq!(boxes[0], FieldBox { rect: [10.0, 350.0, 200.0, 370.0], check: false });
+        assert!(boxes[1].check && boxes[2].check && !boxes[4].check);
+        assert!(field_boxes(&f, 1).is_empty(), "no such page");
+        let no_rect = PdfFile::open(form_with_rects(|_| String::new())).unwrap();
+        assert!(field_boxes(&no_rect, 0).is_empty());
+        let three = PdfFile::open(form_with_rects(|n| format!("/Rect [{} {} {}]", n[0], n[1], n[2]))).unwrap();
+        assert!(field_boxes(&three, 0).is_empty());
     }
 
     #[test]
