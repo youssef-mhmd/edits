@@ -1,6 +1,6 @@
 # Hand-marked paragraphs
 
-Each file marks the blocks a reader would edit as one, on one page of a corpus file. `edits-bench group-check` compares edits' paragraph grouping with them. It fails when fewer than 97% of blocks are found exactly, or when a page is stale.
+Each file marks the blocks a reader would edit as one, on one page of a corpus file. `edits-bench group-check` compares edits' paragraph grouping with them. It fails when fewer than 97% of all blocks are found exactly (the overall gate), when a folder of documents is under 97% (forms have a lower floor), when a page is stale, or when a paragraph is an over-join of either kind below.
 
 ## Format
 
@@ -12,6 +12,9 @@ Each file marks the blocks a reader would edit as one, on one page of a corpus f
 - `file` is under `corpus/files`. `page` counts from 0.
 - A block is a list of its lines' text in reading order, first line first, as `Line::logical` gives it.
 - A block is exact when one paragraph on the page has exactly its lines.
+- An over-join is a found paragraph with lines of two or more marked blocks. Each is counted once per kind, and any over-join fails the check:
+  - it crosses a column when two of its lines from different blocks do not overlap along x;
+  - it takes in a heading when one block it touches has a single line that is at least 1.1 times the median size of the other lines, or is in a font none of the other lines use.
 - A page is stale when one of its lines is no longer on the page, because the file or the reader changed. Mark it again.
 
 ## What a block is
