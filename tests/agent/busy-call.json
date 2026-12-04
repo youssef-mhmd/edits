@@ -1,0 +1,8 @@
+[
+  {"call": "open", "args": {"path": "${repo}/corpus/files/real/dummy.pdf"}, "save": "a"},
+  {"ui": {"eval": "[...document.querySelectorAll('button.big')].find((b) => b.title.startsWith('Protect with')).click()", "wait": 500}},
+  {"ui": {"log": "document.querySelectorAll('dialog[open], .dialog, [role=dialog]').length"}},
+  {"call": "status", "args": {"tab": "${a.tab}"}, "timeout": 35000},
+  {"call": "undo", "args": {"tab": "${a.tab}"}, "expect": {"error": "nothing to undo"}, "timeout": 35000},
+  {"call": "go_to", "args": {"tab": "${a.tab}", "page": 1}, "timeout": 35000}
+]

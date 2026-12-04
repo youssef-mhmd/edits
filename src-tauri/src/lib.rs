@@ -337,6 +337,7 @@ pub fn run() {
             agent::host::agent_reply,
             agent::host::agent_progress,
             agent::host::agent_tabs,
+            agent::host::agent_file_exists,
         ])
         .setup(move |app| {
             *setup_ms_hook.lock().unwrap_or_else(|e| e.into_inner()) = unix_ms();

@@ -5,7 +5,7 @@
   import TipsCard from "./TipsCard.svelte";
   import { fitRibbon } from "./ribbonfit";
   import { onMount, tick, untrack } from "svelte";
-  import { agentStart } from "./agent";
+  import { AgentError, agentStart, syncTabs, type AgentHost } from "./agent";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -595,6 +595,23 @@
       const info = await openDoc(path, pw);
       pwPrompt = null;
       password = "";
+      return (await addPdfTab(realPath, info)).v;
+    } catch (e) {
+      if (needsPassword(e)) {
+        pwPrompt = { path, wrong: pw !== null };
+        password = "";
+        await tick();
+        pwField?.focus();
+      } else {
+        error = `${nameOf(realPath)}: ${e}`;
+      }
+      return null;
+    }
+  }
+
+  /** Shows an opened PDF in a new tab and makes it the active one. */
+  async function addPdfTab(realPath: string, info: DocInfo): Promise<{ id: number; v: Viewer }> {
+    {
       const id = nextId++;
       // Deactivate the visible tab while it is still visible, so it records
       // where the reader was before it is hidden.
@@ -632,17 +649,7 @@
       void loadOutline(info.doc)
         .then((o) => patchTab(id, { outline: o }))
         .catch(() => patchTab(id, { outline: [] }));
-      return v;
-    } catch (e) {
-      if (needsPassword(e)) {
-        pwPrompt = { path, wrong: pw !== null };
-        password = "";
-        await tick();
-        pwField?.focus();
-      } else {
-        error = `${nameOf(realPath)}: ${e}`;
-      }
-      return null;
+      return { id, v };
     }
   }
 
@@ -926,6 +933,84 @@
     if (items) v?.items.reload(c.pages);
     if (tabId === activeId && comments !== null) void loadComments();
   }
+
+  /** Runs `fn` after the edits already asked for; its result or error is passed on. */
+  function queued<T>(fn: () => Promise<T>): Promise<T> {
+    const p = editQueue.then(fn);
+    editQueue = p.then(
+      () => {},
+      () => {},
+    );
+    return p;
+  }
+
+  /** What agents act through (M12, `agent.ts`): the ribbon's own paths, throwing instead of showing errors. */
+  const agentHost: AgentHost = {
+    tabs: () => tabs,
+    activeId: () => activeId,
+    async openTab(path, pw) {
+      const realPath = normalize(path);
+      const existing = tabs.find((t) => samePath(t.path, realPath));
+      if (existing) {
+        await activate(existing.id);
+        return existing.id;
+      }
+      let info: DocInfo;
+      try {
+        info = await openDoc(realPath, pw);
+      } catch (e) {
+        if (needsPassword(e))
+          throw new AgentError(pw === null ? "the file needs a password: pass `password`" : "wrong password");
+        throw new AgentError(`${realPath}: ${e}`);
+      }
+      return (await addPdfTab(realPath, info)).id;
+    },
+    async newDocument(path, size, pages, margins) {
+      const out = await newDocument(normalize(path), size, pages, margins);
+      return agentHost.openTab(out, null);
+    },
+    async closeTab(id, discard) {
+      const tab = tabs.find((t) => t.id === id);
+      if (!tab) throw new AgentError(`no tab ${id}`);
+      if (tab.dirty && discard) {
+        if (tab.viewer) await recoveryDiscard(tab.viewer.info.doc).catch(() => {});
+        patchTab(id, { dirty: false });
+      }
+      await closeTab(id);
+    },
+    async saveTab(id, path) {
+      const r = await queued(async () => {
+        const tab = tabs.find((t) => t.id === id);
+        if (!tab?.viewer) throw new AgentError(`tab ${id} was closed`);
+        return saveDoc(tab.viewer.info.doc, path === null ? null : normalize(path));
+      });
+      patchTab(id, {
+        path: r.path,
+        name: nameOf(r.path),
+        dirty: r.status.dirty,
+        canUndo: r.status.can_undo,
+        canRedo: r.status.can_redo,
+      });
+    },
+    activate: (id) => activate(id),
+    edit: (id, fn) =>
+      queued(async () => {
+        const tab = tabs.find((t) => t.id === id);
+        if (!tab?.viewer) throw new AgentError(`tab ${id} was closed`);
+        const c = await fn(tab.viewer.info.doc);
+        changed(id, c);
+        return c;
+      }),
+    afterHistory(id) {
+      tabs.find((t) => t.id === id)?.viewer?.reloadFields();
+      reloadOutline(id);
+    },
+  };
+  // Rust-side agent tools find a tab's document through this list.
+  $effect(() => {
+    void tabs;
+    untrack(() => syncTabs());
+  });
 
   /**
    * Runs an edit of tab `tabId` after the ones before it, so they reach the
@@ -1987,7 +2072,7 @@
       }
       const v = s.file ? await open(null) : null;
       // Agents may connect once the first page is up, so start-up never pays for it.
-      if (!s.bench) setTimeout(() => void agentStart().catch(() => {}), v ? 1000 : 2000);
+      if (!s.bench) setTimeout(() => void agentStart(agentHost).catch(() => {}), v ? 1000 : 2000);
       if (s.bench) {
         while (!windowReady) await new Promise((r) => requestAnimationFrame(r));
         if (v) await benchWithFile(s, windowReady, v, transport);

@@ -306,6 +306,12 @@ pub fn agent_progress(state: tauri::State<'_, AgentState>, id: u64, done: u64, t
     state.front.progress(id, done, total, &message);
 }
 
+/// Whether a file exists (agents must say `overwrite` to replace one).
+#[tauri::command]
+pub fn agent_file_exists(path: String) -> bool {
+    std::path::Path::new(&path).exists()
+}
+
 #[tauri::command]
 pub fn agent_tabs(state: tauri::State<'_, AgentState>, tabs: Vec<TabRef>) {
     *state.tabs.lock().unwrap_or_else(|e| e.into_inner()) = tabs;

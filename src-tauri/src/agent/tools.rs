@@ -81,10 +81,14 @@ static CATALOG: &[Tool] = &[
         "new_document",
         Front,
         false,
-        "Creates a new blank PDF in a new tab.",
+        "Creates a new PDF of blank pages at path and opens it in a new tab.",
         [
-            ("size", "enum:a4|letter|a5|legal", false, "Page size (default A4)."),
-            ("pages", "integer", false, "Number of pages (default 1)."),
+            ("path", "string", true, "Where to save the new file."),
+            ("size", "enum:a4|a5|a3|letter|legal", false, "Page size (default a4)."),
+            ("landscape", "boolean", false, "Pages wider than tall."),
+            ("pages", "integer", false, "Number of pages, 1 to 500 (default 1)."),
+            ("margin_mm", "number", false, "Margins in millimetres (default 20)."),
+            ("overwrite", "boolean", false, "Allow replacing an existing file."),
         ]
     ),
     tool!(

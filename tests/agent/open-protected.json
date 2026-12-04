@@ -1,0 +1,9 @@
+[
+  {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/encrypted-aes256-user-edits.pdf"},
+   "expect": {"error": "password"}},
+  {"ui": {"log": "!!document.querySelector('dialog[open], .dialog')"}},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/encrypted-aes256-user-edits.pdf", "password": "wrong"},
+   "expect": {"error": "wrong password"}},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/encrypted-aes256-user-edits.pdf", "password": "edits"},
+   "expect": {"json": {"pages": {"$min": 1}}}}
+]
