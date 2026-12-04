@@ -20,27 +20,38 @@ export { AgentError, type AgentHost } from "./agent-util";
 // ---- plumbing ----
 
 let started = false;
+let listening = false;
 let host: AgentHost | null = null;
 let lastTabs = "";
 
-/** Opens the agent pipe and starts taking calls. Called once the first page is shown. */
+/** Opens the agent pipe and starts taking calls. Called once the first page is shown, and when the setting is turned on. */
 export async function agentStart(h: AgentHost): Promise<void> {
   host = h;
-  const handlers = {
-    ...documentTools(h),
-    ...commentTools(h),
-    ...pageTools(h),
-    ...formTools(h),
-    ...contentTools(h),
-    ...documentTabTools(h),
-    ...writerTools(h),
-  };
-  await listen<{ id: number; tool: string; args: Args }>("agent-call", (e) => {
-    void run(handlers, e.payload.id, e.payload.tool, e.payload.args ?? {});
-  });
+  if (!listening) {
+    listening = true;
+    const handlers = {
+      ...documentTools(h),
+      ...commentTools(h),
+      ...pageTools(h),
+      ...formTools(h),
+      ...contentTools(h),
+      ...documentTabTools(h),
+      ...writerTools(h),
+    };
+    await listen<{ id: number; tool: string; args: Args }>("agent-call", (e) => {
+      void run(handlers, e.payload.id, e.payload.tool, e.payload.args ?? {});
+    });
+  }
   await invoke("agent_start");
   started = true;
+  lastTabs = "";
   syncTabs();
+}
+
+/** Stops taking calls: every agent is disconnected (the setting was turned off). */
+export async function agentStop(): Promise<void> {
+  started = false;
+  await invoke("agent_stop");
 }
 
 async function run(handlers: Record<string, Handler>, id: number, tool: string, args: Args) {

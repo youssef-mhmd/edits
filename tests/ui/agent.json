@@ -1,0 +1,32 @@
+[
+  {"wait": 3500},
+  {"log": "!!document.querySelector('.agent-btn')", "expect": false},
+  {"mcp": [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "ui-test", "version": "1"}}},
+    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_tabs", "arguments": {}}}
+  ]},
+  {"wait": 2500},
+  {"mcpLog": true, "expect": "\"id\":2"},
+  {"log": "!!document.querySelector('.agent-btn')", "expect": true},
+  {"log": "document.querySelector('.agent-btn').getAttribute('aria-label')", "expect": "Agent connected"},
+  {"click": ".agent-btn", "wait": 400},
+  {"log": "[...document.querySelectorAll('.agent .calls .tool')].map((e) => e.textContent).includes('list_tabs')", "expect": true, "shot": "agent-marker"},
+  {"click": ".agent .disconnect", "wait": 800},
+  {"log": "!!document.querySelector('.agent-btn')", "expect": false},
+  {"mcp": [{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_tabs", "arguments": {}}}]},
+  {"wait": 2500},
+  {"mcpLog": true, "expect": "\"id\":3,\"jsonrpc\":\"2.0\",\"result\""},
+  {"log": "!!document.querySelector('.agent-btn')", "expect": true},
+  {"key": ",", "code": "Comma", "vk": 188, "ctrl": true, "wait": 600},
+  {"click": ".agents-switch", "wait": 800},
+  {"log": "!!document.querySelector('.agent-btn')", "expect": false},
+  {"mcp": [{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "list_tabs", "arguments": {}}}]},
+  {"wait": 6500},
+  {"mcpLog": true, "expect": "not accepting agents"},
+  {"click": ".agents-switch", "wait": 1500},
+  {"mcp": [{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "list_tabs", "arguments": {}}}]},
+  {"wait": 2500},
+  {"mcpLog": true, "expect": "\"id\":5,\"jsonrpc\":\"2.0\",\"result\""},
+  {"mcpClose": true}
+]

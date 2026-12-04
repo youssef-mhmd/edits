@@ -123,24 +123,53 @@ impl Front {
     }
 }
 
-/// Serves MCP on the pipe `name` until the process ends. `clients` is told
+/// What the reader asks of the server: drop every connection (each change
+/// of `disconnects`), or stop serving.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ctl {
+    pub disconnects: u64,
+    pub stopped: bool,
+}
+
+/// Waits for the next change; never, once the sender is gone.
+async fn changed(rx: &mut tokio::sync::watch::Receiver<Ctl>) -> Ctl {
+    if rx.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+    *rx.borrow_and_update()
+}
+
+/// Serves MCP on the pipe `name` until `ctl` says stop. `clients` is told
 /// the number of connections whenever it changes.
 pub async fn serve(
     name: String,
     runner: Arc<dyn Runner>,
     clients: Arc<dyn Fn(usize) + Send + Sync>,
+    ctl: tokio::sync::watch::Receiver<Ctl>,
 ) -> std::io::Result<()> {
     use tokio::net::windows::named_pipe::ServerOptions;
     let count = Arc::new(AtomicUsize::new(0));
     let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+    let mut watch = ctl.clone();
+    if ctl.borrow().stopped {
+        return Ok(());
+    }
     loop {
-        server.connect().await?;
+        tokio::select! {
+            r = server.connect() => r?,
+            c = changed(&mut watch) => {
+                if c.stopped {
+                    return Ok(());
+                }
+                continue;
+            }
+        }
         let conn = server;
         server = ServerOptions::new().reject_remote_clients(true).create(&name)?;
-        let (runner, clients, count) = (runner.clone(), clients.clone(), count.clone());
+        let (runner, clients, count, ctl) = (runner.clone(), clients.clone(), count.clone(), ctl.clone());
         tokio::spawn(async move {
             clients(count.fetch_add(1, Ordering::SeqCst) + 1);
-            connection(conn, runner).await;
+            connection(conn, runner, ctl).await;
             clients(count.fetch_sub(1, Ordering::SeqCst) - 1);
         });
     }
@@ -148,7 +177,11 @@ pub async fn serve(
 
 /// Reads requests until the client goes; each runs on its own task, so a
 /// long call (OCR) never holds up a quick one.
-async fn connection(pipe: tokio::net::windows::named_pipe::NamedPipeServer, runner: Arc<dyn Runner>) {
+async fn connection(
+    pipe: tokio::net::windows::named_pipe::NamedPipeServer,
+    runner: Arc<dyn Runner>,
+    mut ctl: tokio::sync::watch::Receiver<Ctl>,
+) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (read, mut write) = tokio::io::split(pipe);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -162,7 +195,20 @@ async fn connection(pipe: tokio::net::windows::named_pipe::NamedPipeServer, runn
     });
     let conn = Arc::new(Conn::new(tx));
     let mut lines = BufReader::new(read).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    ctl.mark_unchanged();
+    let mut kicked = false;
+    loop {
+        let line = tokio::select! {
+            l = lines.next_line() => match l {
+                Ok(Some(l)) => l,
+                _ => break,
+            },
+            // The reader disconnected agents, or turned them off.
+            _ = changed(&mut ctl) => {
+                kicked = true;
+                break;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -188,6 +234,11 @@ async fn connection(pipe: tokio::net::windows::named_pipe::NamedPipeServer, runn
                 }
             }
         });
+    }
+    if kicked {
+        // Calls still running answer to nobody.
+        writer.abort();
+        return;
     }
     drop(conn);
     let _ = writer.await;
@@ -221,6 +272,8 @@ pub struct AgentState {
     /// Page pictures agents are waiting for: (doc, page, width, height).
     /// The viewer's viewport changes must not cancel them.
     renders: std::sync::Mutex<Vec<(edits_core::DocId, u32, u32, u32)>>,
+    /// Disconnects and stops the server.
+    ctl: tokio::sync::watch::Sender<Ctl>,
 }
 
 /// Keeps an agent's render known until dropped.
@@ -303,12 +356,15 @@ impl Runner for AppRunner {
 
 /// Opens the pipe, once. The front end calls it after the first page is
 /// shown, so start-up never pays for it.
+/// Starts serving agents (the setting is on). Again after `agent_stop`, it serves again.
 #[tauri::command]
 pub fn agent_start(app: tauri::AppHandle, state: tauri::State<'_, AgentState>) {
     use std::sync::atomic::Ordering;
     if state.started.swap(true, Ordering::SeqCst) {
         return;
     }
+    state.ctl.send_modify(|c| c.stopped = false);
+    let ctl = state.ctl.subscribe();
     let runner: Arc<dyn Runner> = Arc::new(AppRunner { app: app.clone() });
     let clients: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(move |n| {
         use tauri::{Emitter, Manager};
@@ -317,11 +373,36 @@ pub fn agent_start(app: tauri::AppHandle, state: tauri::State<'_, AgentState>) {
     });
     tauri::async_runtime::spawn(async move {
         let name = pipe_name();
-        if let Err(e) = serve(name.clone(), runner, clients).await {
+        if let Err(e) = serve(name.clone(), runner, clients, ctl).await {
             // Another edits window already serves agents (UI tests run beside the reader's app).
             log::warn!("agent pipe {name}: {e}");
         }
     });
+}
+
+/// Stops serving agents (the setting was turned off): every connection ends.
+#[tauri::command]
+pub fn agent_stop(state: tauri::State<'_, AgentState>) {
+    state.ctl.send_modify(|c| {
+        c.stopped = true;
+        c.disconnects += 1;
+    });
+    state.front.fail_all("the reader turned agent control off");
+    state.started.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Ends every agent connection; an agent's next call connects again.
+#[tauri::command]
+pub fn agent_disconnect(state: tauri::State<'_, AgentState>) {
+    state.ctl.send_modify(|c| c.disconnects += 1);
+    state.front.fail_all("the reader disconnected the agent");
+}
+
+/// The last calls agents made, newest last (at most 20).
+#[tauri::command]
+pub fn agent_log(state: tauri::State<'_, AgentState>) -> Vec<CallLog> {
+    let log = state.log.lock().unwrap_or_else(|e| e.into_inner());
+    log.iter().skip(log.len().saturating_sub(20)).cloned().collect()
 }
 
 #[tauri::command]
@@ -357,6 +438,11 @@ mod tests {
         fn call<'a>(&'a self, _t: &'static Tool, args: Value, ctx: CallCtx) -> BoxFuture<'a, Result<Content, String>> {
             Box::pin(async move { Ok(Content::Json(json!({"args": args, "cwd": ctx.cwd}))) })
         }
+    }
+
+    /// Control that never changes.
+    fn quiet() -> tokio::sync::watch::Receiver<Ctl> {
+        tokio::sync::watch::channel(Ctl::default()).1
     }
 
     fn test_pipe() -> String {
@@ -399,7 +485,7 @@ mod tests {
         let name = test_pipe();
         let counts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let c2 = counts.clone();
-        tokio::spawn(serve(name.clone(), Arc::new(Echo), Arc::new(move |n| c2.lock().unwrap().push(n))));
+        tokio::spawn(serve(name.clone(), Arc::new(Echo), Arc::new(move |n| c2.lock().unwrap().push(n)), quiet()));
         let got = tokio::task::spawn_blocking(move || {
             client(
                 &name,
@@ -430,9 +516,53 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn disconnect_ends_connections_and_stop_closes_the_pipe() {
+        let name = test_pipe();
+        let (ctl, rx) = tokio::sync::watch::channel(Ctl::default());
+        let counts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let c2 = counts.clone();
+        let server =
+            tokio::spawn(serve(name.clone(), Arc::new(Echo), Arc::new(move |n| c2.lock().unwrap().push(n)), rx));
+        let n2 = name.clone();
+        let client = tokio::task::spawn_blocking(move || {
+            let mut f = None;
+            for _ in 0..100 {
+                if let Ok(x) = std::fs::OpenOptions::new().read(true).write(true).open(&n2) {
+                    f = Some(x);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut f = f.expect("pipe never appeared");
+            writeln!(f, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).unwrap();
+            let mut r = BufReader::new(f);
+            let mut s = String::new();
+            r.read_line(&mut s).unwrap();
+            // The next read ends when the app drops the connection.
+            let mut rest = String::new();
+            let n = r.read_line(&mut rest).unwrap_or(0);
+            (s, n)
+        });
+        for _ in 0..100 {
+            if counts.lock().unwrap().contains(&1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        ctl.send_modify(|c| c.disconnects += 1);
+        let (first, after) =
+            tokio::time::timeout(Duration::from_secs(5), client).await.expect("still connected").unwrap();
+        assert!(first.contains("\"id\":1"), "{first}");
+        assert_eq!(after, 0);
+        ctl.send_modify(|c| c.stopped = true);
+        tokio::time::timeout(Duration::from_secs(5), server).await.expect("still serving").unwrap().unwrap();
+        assert!(std::fs::OpenOptions::new().read(true).write(true).open(&name).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn two_clients_at_once() {
         let name = test_pipe();
-        tokio::spawn(serve(name.clone(), Arc::new(Echo), Arc::new(|_| {})));
+        tokio::spawn(serve(name.clone(), Arc::new(Echo), Arc::new(|_| {}), quiet()));
         let ping = json!({"jsonrpc": "2.0", "id": 9, "method": "ping"});
         let (a, b) = (name.clone(), name.clone());
         let (p1, p2) = (ping.clone(), ping);

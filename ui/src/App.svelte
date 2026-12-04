@@ -2,10 +2,11 @@
   import EmptyState from "./EmptyState.svelte";
   import CommandPalette, { type Extra } from "./CommandPalette.svelte";
   import SelectionBar from "./SelectionBar.svelte";
+  import AgentMarker from "./AgentMarker.svelte";
   import TipsCard from "./TipsCard.svelte";
   import { fitRibbon } from "./ribbonfit";
   import { onMount, tick, untrack } from "svelte";
-  import { AgentError, agentStart, syncTabs, type AgentHost } from "./agent";
+  import { AgentError, agentStart, agentStop, syncTabs, type AgentHost } from "./agent";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -430,6 +431,8 @@
     updateSettings({ ribbonSingle });
   }
   let checkUpdates = $state(true);
+  /** AI agents may control the app (Settings). */
+  let agentsOn = $state(true);
   let update: Update | null = $state.raw(null);
   let updatePct = $state(-1); // -1 until installing
   // Back and forward point the other way in a right-to-left interface.
@@ -2119,6 +2122,7 @@
         theme = settings().theme;
         language = settings().language;
         checkUpdates = settings().checkUpdates;
+        agentsOn = settings().agents !== false;
         author = settings().author;
         if (Array.isArray(settings().markupColor)) markupColor = settings().markupColor;
         ocrOptions = settings().ocr;
@@ -2132,7 +2136,13 @@
       }
       const v = s.file ? await open(null) : null;
       // Agents may connect once the first page is up, so start-up never pays for it.
-      if (!s.bench) setTimeout(() => void agentStart(agentHost).catch(() => {}), v ? 1000 : 2000);
+      if (!s.bench)
+        setTimeout(
+          () => {
+            if (agentsOn) void agentStart(agentHost).catch(() => {});
+          },
+          v ? 1000 : 2000,
+        );
       if (s.bench) {
         while (!windowReady) await new Promise((r) => requestAnimationFrame(r));
         if (v) await benchWithFile(s, windowReady, v, transport);
@@ -2290,6 +2300,7 @@
         {/if}
       </div>
       <span class="drag" data-tauri-drag-region></span>
+      <AgentMarker />
       <button
         class="title-btn"
         onclick={() => (settingsOpen = true)}
@@ -3266,6 +3277,12 @@
           {theme}
           {language}
           {checkUpdates}
+          agents={agentsOn}
+          onagents={(on) => {
+            agentsOn = on;
+            updateSettings({ agents: on });
+            void (on ? agentStart(agentHost) : agentStop()).catch((e) => (error = String(e)));
+          }}
           {author}
           {defaultAuthor}
           onauthor={(a) => {
