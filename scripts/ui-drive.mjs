@@ -150,7 +150,12 @@ for (const s of steps) {
   }
   if (s.mcpLog) {
     console.log("agent replies =>", mcpOut.join("\n"));
-    if (s.expect) check(`agent replies hold ${s.expect}`, mcpOut.some((l) => l.includes(s.expect)), mcpOut);
+    if (s.expect)
+      check(
+        `agent replies hold ${s.expect}`,
+        mcpOut.some((l) => l.includes(s.expect)),
+        mcpOut,
+      );
   }
   if (s.shot) {
     const r = await send("Page.captureScreenshot", { format: "png" });

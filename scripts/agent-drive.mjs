@@ -157,12 +157,14 @@ function fillTyped(v) {
     return fill(v);
   }
   if (Array.isArray(v)) return v.map(fillTyped);
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fillTyped(x)]));
+  if (v && typeof v === "object")
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fillTyped(x)]));
   return v;
 }
 function subset(want, got, path = "") {
   if (want === null || typeof want !== "object") {
-    if (want !== got) throw new Error(`${path || "value"}: want ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+    if (want !== got)
+      throw new Error(`${path || "value"}: want ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
     return;
   }
   const ops = Object.keys(want).every((k) => k.startsWith("$"));
@@ -203,7 +205,8 @@ try {
     if (s.file) {
       const f = resolve(out, fill(s.file));
       const text = readFileSync(f, "utf8");
-      if (s.contains && !text.includes(fill(s.contains))) throw new Error(`${label} ${f} does not contain "${s.contains}"`);
+      if (s.contains && !text.includes(fill(s.contains)))
+        throw new Error(`${label} ${f} does not contain "${s.contains}"`);
       say(label, "file", f, "ok", `${text.length} chars`);
     }
     if (s.ui) {
@@ -237,14 +240,24 @@ try {
         value = { image: pngSize(item.data) };
         if (s.shot) writeFileSync(`${logDir}/${s.shot}.png`, Buffer.from(item.data, "base64"));
       }
-      say(label, s.call, JSON.stringify(args).slice(0, 160), res.isError ? "ERROR" : "ok", `${ms} ms`, "=>",
-        JSON.stringify(value).slice(0, 400));
+      say(
+        label,
+        s.call,
+        JSON.stringify(args).slice(0, 160),
+        res.isError ? "ERROR" : "ok",
+        `${ms} ms`,
+        "=>",
+        JSON.stringify(value).slice(0, 400),
+      );
       const ex = s.expect ?? { ok: true };
       const wantOk = ex.ok ?? !ex.error;
       if (wantOk && res.isError) throw new Error(`${label} ${s.call}: ${value}`);
-      if (!wantOk && !res.isError) throw new Error(`${label} ${s.call}: expected an error, got ${JSON.stringify(value)}`);
+      if (!wantOk && !res.isError)
+        throw new Error(`${label} ${s.call}: expected an error, got ${JSON.stringify(value)}`);
       if (ex.error && !String(value).toLowerCase().includes(ex.error.toLowerCase()))
-        throw new Error(`${label} ${s.call}: error ${JSON.stringify(value)} lacks ${JSON.stringify(ex.error)}`);
+        throw new Error(
+          `${label} ${s.call}: error ${JSON.stringify(value)} lacks ${JSON.stringify(ex.error)}`,
+        );
       if (ex.json) subset(fillTyped(ex.json), value, `${label} ${s.call}`);
       if (ex.image) {
         if (!value?.image) throw new Error(`${label} ${s.call}: no image`);
@@ -254,7 +267,8 @@ try {
       if (s.progress && (progress.get(token) ?? 0) < s.progress)
         throw new Error(`${label} ${s.call}: ${progress.get(token) ?? 0} progress notifications`);
       if (s.save) saved[s.save] = value;
-      if (process.env.AGENT_DUMP) writeFileSync(`${logDir}/step${n + 1}.json`, JSON.stringify(value, null, 1));
+      if (process.env.AGENT_DUMP)
+        writeFileSync(`${logDir}/step${n + 1}.json`, JSON.stringify(value, null, 1));
     }
   }
 } catch (e) {
