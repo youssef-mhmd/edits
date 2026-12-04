@@ -41,7 +41,7 @@ pub fn bridge_if_requested() -> bool {
     true
 }
 
-const NOT_ACCEPTING: &str = "edits is not accepting agents: turn on Settings > Let AI agents control edits";
+const NOT_ACCEPTING: &str = "edits is open but not accepting agents: turn on Settings > Let AI agents control edits. An edits from before agent support (M12) cannot accept them: update it, or close it so this one can start";
 
 /// Connects to the app's pipe, starting the app if it is not running.
 async fn connect_app() -> io::Result<Box<dyn Stream>> {
@@ -68,11 +68,16 @@ async fn connect_app() -> io::Result<Box<dyn Stream>> {
     }
 }
 
-/// Whether this edits (same executable) is running as an app: not a render
-/// worker, not another bridge.
+/// Whether `exe` with `cmd` is an edits app: any copy (single-instance hands
+/// a new start to whichever is open), not a render worker or another bridge.
+fn is_edits_app(exe: &std::path::Path, cmd: &[std::ffi::OsString]) -> bool {
+    exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("edits.exe"))
+        && !cmd.iter().any(|a| a == "--mcp" || a.to_string_lossy().starts_with("--edits-render-worker"))
+}
+
+/// Whether an edits app is running for this user.
 fn app_running() -> bool {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let Ok(me) = std::env::current_exe() else { return false };
     let Ok(mut sys) = System::new() else { return false };
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
@@ -80,11 +85,7 @@ fn app_running() -> bool {
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always).with_cmd(UpdateKind::Always),
     );
     let mine = sysinfo::get_current_pid().ok();
-    sys.processes().iter().any(|(pid, p)| {
-        Some(*pid) != mine
-            && p.exe().is_some_and(|e| e == me)
-            && !p.cmd().iter().any(|a| a == "--mcp" || a.to_string_lossy().starts_with("--edits-render-worker"))
-    })
+    sys.processes().iter().any(|(pid, p)| Some(*pid) != mine && p.exe().is_some_and(|e| is_edits_app(e, p.cmd())))
 }
 
 /// Starts the app on its own, with no console and none of our stdio.
@@ -327,6 +328,18 @@ mod tests {
         assert!(r["error"]["message"].as_str().unwrap().contains("not accepting agents"));
         drop(client_in);
         task.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn any_edits_app_counts_as_running() {
+        let args = |a: &[&str]| a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        // The installed copy counts too: single-instance hands a new start to it.
+        let installed = std::path::Path::new(r"C:\Users\u\AppData\Local\edits\edits.exe");
+        assert!(is_edits_app(installed, &args(&["edits.exe", "a.pdf"])));
+        assert!(is_edits_app(std::path::Path::new(r"D:\x\EDITS.EXE"), &args(&["edits.exe"])));
+        assert!(!is_edits_app(installed, &args(&["edits.exe", "--mcp"])));
+        assert!(!is_edits_app(installed, &args(&["edits.exe", "--edits-render-worker", "3"])));
+        assert!(!is_edits_app(std::path::Path::new(r"C:\x\notedits.exe"), &args(&["notedits.exe"])));
     }
 
     #[test]
