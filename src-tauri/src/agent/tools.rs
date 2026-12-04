@@ -206,6 +206,64 @@ static CATALOG: &[Tool] = &[
     ),
     tool!("security", Rust, false, "How the document is protected now.", [TAB]),
     tool!("signatures", Rust, false, "How many signatures the reader has saved (for sign).", []),
+    // Comment
+    tool!(
+        "annotate",
+        Front,
+        false,
+        "Adds a comment or markup. Markup and notes can name text with match instead of boxes.",
+        [
+            TAB,
+            PAGE,
+            (
+                "kind",
+                "enum:highlight|underline|strikeout|squiggly|note|freetext|square|circle|line|ink|stamp",
+                true,
+                "What to add."
+            ),
+            ("match", "string", false, "Text on the page to mark (or to put the comment by)."),
+            ("occurrence", "integer", false, "Which match, from 1 (default 1)."),
+            ("all", "boolean", false, "Every match on the page."),
+            ("rects", "array<array<number>>", false, "Markup boxes [x0, y0, x1, y1] in points, one per line."),
+            ("rect", "array<number>", false, "The box [x0, y0, x1, y1] in points (note: its top left)."),
+            ("line", "array<number>", false, "A line's ends [x1, y1, x2, y2] in points."),
+            ("ink", "array<array<array<number>>>", false, "Freehand strokes: lists of [x, y] points."),
+            ("color", "array<number>", false, "[r, g, b], each 0 to 1."),
+            ("fill", "array<number>", false, "Fill [r, g, b] for shapes and text boxes."),
+            ("opacity", "number", false, "0 to 1."),
+            ("width", "number", false, "Line width in points."),
+            ("arrow", "boolean", false, "An arrow head on a line."),
+            ("contents", "string", false, "The note's or text box's text."),
+            ("font_size", "number", false, "Text size in points."),
+            ("label", "string", false, "A stamp's word (default APPROVED)."),
+            ("image_path", "string", false, "A picture stamp: PNG or JPEG file."),
+        ]
+    ),
+    tool!(
+        "annotation_update",
+        Front,
+        false,
+        "Moves, resizes or restyles a comment (ids from annotations).",
+        [
+            TAB,
+            ("id", "integer", true, "Annotation id."),
+            ("move", "array<number>", false, "Move by [dx, dy] points."),
+            ("rect", "array<number>", false, "New box [x0, y0, x1, y1] in points."),
+            ("color", "array<number>", false, "[r, g, b], each 0 to 1."),
+            ("fill", "array<number>", false, "Fill [r, g, b]."),
+            ("width", "number", false, "Line width in points."),
+            ("opacity", "number", false, "0 to 1."),
+            ("contents", "string", false, "New text."),
+            ("font_size", "number", false, "Text size in points."),
+        ]
+    ),
+    tool!(
+        "annotation_remove",
+        Front,
+        false,
+        "Deletes a comment (ids from annotations).",
+        [TAB, ("id", "integer", true, "Annotation id.")]
+    ),
 ];
 
 pub fn catalog() -> &'static [Tool] {

@@ -6,7 +6,7 @@
 //
 // steps:
 //   {call: "tool", args: {...}, expect: {ok?: bool, error?: "text", json?: {...subset}, image?: {maxWidth}},
-//    save?: "name", progress?: n (at least n progress notifications)}
+//    save?: "name", progress?: n (at least n progress notifications), shot?: "file" (page_image saved)}
 //   {ui: {eval | click | log: "js"}}   acts on the window over DevTools
 //   {wait: ms}
 //   {launch: true}   restart the app (the bridge must reconnect)
@@ -226,7 +226,10 @@ try {
           // plain text
         }
       }
-      if (item.type === "image") value = { image: pngSize(item.data) };
+      if (item.type === "image") {
+        value = { image: pngSize(item.data) };
+        if (s.shot) writeFileSync(`${logDir}/${s.shot}.png`, Buffer.from(item.data, "base64"));
+      }
       say(label, s.call, JSON.stringify(args).slice(0, 160), res.isError ? "ERROR" : "ok", `${ms} ms`, "=>",
         JSON.stringify(value).slice(0, 400));
       const ex = s.expect ?? { ok: true };

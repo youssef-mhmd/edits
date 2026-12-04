@@ -1005,6 +1005,8 @@
       tabs.find((t) => t.id === id)?.viewer?.reloadFields();
       reloadOutline(id);
     },
+    author: () => author || defaultAuthor,
+    colors: () => ({ markup: markupColor, draw: drawColor }),
   };
   // Rust-side agent tools find a tab's document through this list.
   $effect(() => {

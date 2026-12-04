@@ -302,17 +302,44 @@ pub fn lines(text: &str, boxes: &[f32], size: PageSize) -> Vec<Value> {
 
 /// The boxes (one per line) of characters `start..end`, in points.
 pub fn range_boxes(boxes: &[f32], text: &str, start: usize, end: usize, size: PageSize) -> Vec<[f64; 4]> {
+    range_fractions(boxes, text, start, end).into_iter().map(|r| points(r, size)).collect()
+}
+
+/// The boxes (one per line) of characters `start..end`, as page fractions.
+pub fn range_fractions(boxes: &[f32], text: &str, start: usize, end: usize) -> Vec<[f32; 4]> {
     let mut out = Vec::new();
     let mut acc = None;
     for (i, c) in text.chars().enumerate().skip(start).take(end.saturating_sub(start)) {
         if c == '\n' {
-            out.extend(acc.take().map(|r| points(r, size)));
+            out.extend(acc.take());
         } else {
             take_box(&mut acc, boxes, i);
         }
     }
-    out.extend(acc.map(|r| points(r, size)));
+    out.extend(acc);
     out
+}
+
+/// Where `query` is on `page`: each match's boxes (one per line), as page
+/// fractions, in reading order. For agents that name text instead of
+/// drawing boxes (annotate, redact).
+#[tauri::command]
+pub async fn agent_find(
+    state: tauri::State<'_, crate::AppState>,
+    doc: edits_core::DocId,
+    page: u32,
+    query: String,
+) -> Result<Vec<Vec<[f32; 4]>>, String> {
+    let engine = state.engine.clone();
+    blocking(move || {
+        let hits = engine
+            .search_pages(doc, vec![page], query, edits_core::SearchOptions::default(), PRIORITY)
+            .map_err(|e| e.to_string())?;
+        let Some((_, ranges)) = hits.into_iter().next() else { return Ok(Vec::new()) };
+        let t = engine.page_text(doc, page, PRIORITY).map_err(|e| e.to_string())?;
+        Ok(ranges.into_iter().map(|[a, b]| range_fractions(&t.boxes, &t.text, a as usize, b as usize)).collect())
+    })
+    .await
 }
 
 #[cfg(test)]
