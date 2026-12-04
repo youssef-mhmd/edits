@@ -207,3 +207,194 @@ fn long_strip_with_text_does_not_fail() {
     }
     eprintln!("strip: {} boxes", found.len());
 }
+
+/// The English recogniser, or None (with a note) when onnxruntime, the model
+/// or the dictionary is missing.
+fn recognizer() -> Option<latin::Recognizer> {
+    let paths = edits_ocr::Paths::beside_exe();
+    let model = paths.models.join(edits_ocr::LATIN_RECOGNIZER);
+    let dict = paths.models.join(edits_ocr::LATIN_DICT);
+    if !paths.runtime.is_file() || !model.is_file() || !dict.is_file() {
+        eprintln!("skipped: no onnxruntime, {} or {} (run scripts/fetch-ocr.ps1)", model.display(), dict.display());
+        return None;
+    }
+    models::init_runtime(&paths.runtime).expect("runtime");
+    Some(latin::Recognizer::load(&model, &dict).expect("load"))
+}
+
+/// Levenshtein distance in characters.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// Fixtures made from corpus/files/synthetic PDFs (not scans, not turned):
+/// their text must be read exactly as RapidOCR reads it.
+const CLEAN_SYNTHETIC: &[&str] = &["synthetic-latin"];
+
+#[test]
+fn latin_text_matches_rapidocr() {
+    let (Some(mut det), Some(mut rec)) = (detector(), recognizer()) else { return };
+    let mut refs: Vec<PathBuf> = std::fs::read_dir(root().join("tests/ocr-en"))
+        .expect("tests/ocr-en")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    refs.sort();
+    let mut failures = Vec::new();
+    let (mut errors, mut chars, mut ran) = (0usize, 0usize, 0);
+    eprintln!(
+        "{:<24} {:>5} {:>6} {:>6} {:>7} {:>9} {:>9}",
+        "fixture", "lines", "chars", "errors", "CER %", "dscore", "dscore=r"
+    );
+    for json in &refs {
+        let name = json.file_stem().expect("stem").to_string_lossy().into_owned();
+        let png = root().join("corpus/files/ocr-en").join(format!("{name}.png"));
+        if !png.is_file() {
+            eprintln!("skipped {name}: no {}", png.display());
+            continue;
+        }
+        ran += 1;
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(json).expect("read")).expect("json");
+        let gray = load_gray(&png);
+        let crops: Vec<latin::Crop> =
+            det.detect(&gray).expect("detect").iter().map(|d| latin::crop(&gray, &d.quad)).collect();
+        let images: Vec<Gray> = crops.iter().map(|c| c.image.clone()).collect();
+        let read = rec.read_lines(&images, 4).expect("read");
+        assert_eq!(read.len(), crops.len(), "{name}");
+        // RapidOCR drops lines whose text is empty after strip().
+        // A line whose width-to-height ratio equals another's may sit in
+        // another batch than RapidOCR's (numpy's argsort is not stable, and
+        // its order of equals depends on the CPU's SIMD sort), which changes
+        // its padding and so its score a little.
+        let ratio = |c: &latin::Crop| c.image.width as f64 / c.image.height as f64;
+        let tied: Vec<bool> = crops
+            .iter()
+            .enumerate()
+            .map(|(i, a)| crops.iter().enumerate().any(|(j, b)| i != j && ratio(a) == ratio(b)))
+            .collect();
+        let kept: Vec<_> = read.into_iter().zip(tied).filter(|((t, _, _), _)| !t.trim().is_empty()).collect();
+        let lines = doc["lines"].as_array().expect("lines");
+        if kept.len() != lines.len() {
+            failures.push(format!("{name}: {} lines read, RapidOCR has {}", kept.len(), lines.len()));
+        }
+        let (mut e, mut n, mut dmax, mut dtied) = (0usize, 0usize, 0f64, 0f64);
+        for (k, line) in lines.iter().enumerate() {
+            let want = line["text"].as_str().expect("text");
+            n += want.chars().count();
+            let Some(((got, score, ranges), tied)) = kept.get(k) else {
+                e += want.chars().count();
+                continue;
+            };
+            assert_eq!(ranges.len(), got.chars().count(), "{name}: one range per character");
+            let d = edit_distance(got, want);
+            if d > 0 {
+                eprintln!("  {name} line {k}: {got:?} vs {want:?}");
+            }
+            e += d;
+            let ds = (score - line["score"].as_f64().expect("score")).abs();
+            if *tied {
+                dtied = dtied.max(ds);
+            } else {
+                dmax = dmax.max(ds);
+            }
+        }
+        let cer = if n == 0 { 0.0 } else { e as f64 / n as f64 * 100.0 };
+        eprintln!("{name:<24} {:>5} {n:>6} {e:>6} {cer:>7.3} {dmax:>9.5} {dtied:>9.4}", lines.len());
+        if CLEAN_SYNTHETIC.contains(&name.as_str()) && e > 0 {
+            failures.push(format!("{name}: {e} character errors on a clean page"));
+        }
+        // Scores are stored to 4 places; RapidOCR rounds them to 5.
+        if dmax > 0.0001 {
+            failures.push(format!("{name}: a line's score differs from RapidOCR's by {dmax:.5}"));
+        }
+        if dtied > 0.03 {
+            failures.push(format!("{name}: a tied line's score differs from RapidOCR's by {dtied:.4}"));
+        }
+        errors += e;
+        chars += n;
+    }
+    let cer = errors as f64 / chars.max(1) as f64;
+    eprintln!("{ran} fixtures, CER {:.3} % ({errors} of {chars})", cer * 100.0);
+    if cer > 0.01 {
+        failures.push(format!("CER {:.3} % over all fixtures", cer * 100.0));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn dictionary_has_blank_and_space() {
+    let dict = edits_ocr::Paths::beside_exe().models.join(edits_ocr::LATIN_DICT);
+    if !dict.is_file() {
+        eprintln!("skipped: no {}", dict.display());
+        return;
+    }
+    let classes = latin::rec::classes(&dict).expect("dictionary");
+    assert_eq!(classes[0], latin::rec::BLANK, "class 0 is the CTC blank");
+    assert_eq!(classes.last().map(String::as_str), Some(" "), "the last class is a space");
+    // 436 characters in the file, plus the blank and the space.
+    assert_eq!(classes.len(), 438);
+    assert!(classes[1..classes.len() - 1].iter().all(|c| c.chars().count() == 1));
+}
+
+#[test]
+fn words_lie_on_their_line() {
+    let (Some(mut det), Some(mut rec)) = (detector(), recognizer()) else { return };
+    let png = root().join("corpus/files/ocr-en/synthetic-latin.png");
+    if !png.is_file() {
+        eprintln!("skipped: no {}", png.display());
+        return;
+    }
+    let gray = load_gray(&png);
+    let found = det.detect(&gray).expect("detect");
+    let crops: Vec<latin::Crop> = found.iter().map(|d| latin::crop(&gray, &d.quad)).collect();
+    let images: Vec<Gray> = crops.iter().map(|c| c.image.clone()).collect();
+    let read = rec.read_lines(&images, 2).expect("read");
+    let mut seen = 0;
+    for ((crop, d), (text, conf, ranges)) in crops.iter().zip(&found).zip(&read) {
+        let words = latin::words(text, *conf, ranges, crop);
+        let want: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
+        let got: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(got, want, "{text:?}");
+        let line = bounds(&d.quad.map(|[x, y]| [x as f64, y as f64]));
+        let mut last_x = f64::MIN;
+        for w in &words {
+            let b = bounds(&w.corners.map(|[x, y]| [x as f64, y as f64]));
+            assert!(
+                b[0] >= line[0] - 1.0 && b[1] >= line[1] - 1.0 && b[2] <= line[2] + 1.0 && b[3] <= line[3] + 1.0,
+                "{:?} {b:?} outside {line:?}",
+                w.text
+            );
+            assert!(b[2] > b[0] && b[3] > b[1], "{:?} is empty: {b:?}", w.text);
+            // Left to right, not overlapping.
+            assert!(b[0] >= last_x - 0.5, "{:?} starts before the word before it ends", w.text);
+            last_x = b[2];
+            assert_eq!(w.confidence, *conf);
+            seen += 1;
+        }
+    }
+    assert!(seen > 100, "{seen} words");
+}
+
+#[test]
+fn odd_crops_do_not_fail() {
+    let Some(mut rec) = recognizer() else { return };
+    let crops = [
+        Gray::new(0, 0, 255),
+        Gray::new(1, 1, 0),
+        Gray::new(5000, 20, 255),
+        Gray::new(20, 5000, 0),
+        Gray::new(10, 0, 0),
+    ];
+    let read = rec.read_lines(&crops, 2).expect("read");
+    assert_eq!(read.len(), crops.len());
+    assert!(rec.read_lines(&[], 2).expect("none").is_empty());
+}

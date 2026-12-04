@@ -49,6 +49,9 @@ pub const LEXICON: &str = "lexicon.tsv.gz";
 pub const RUNTIME_DLL: &str = "onnxruntime.dll";
 /// PP-OCRv5 mobile text detector (English OCR).
 pub const LATIN_DETECTOR: &str = "latin-det-v5.onnx";
+/// PP-OCRv5 mobile English line recogniser and its character list.
+pub const LATIN_RECOGNIZER: &str = "latin-rec-v5-en.onnx";
+pub const LATIN_DICT: &str = "latin-dict-en.txt";
 
 /// Where the runtime and the models are.
 #[derive(Clone, Debug)]
