@@ -218,8 +218,9 @@ type Block = (edits_text::Layout, f32, f32, f32, [f32; 3]);
 type BlockRef<'a> = (&'a edits_text::Layout, f32, f32, f32, [f32; 3]);
 
 /// A page's content edits: its dictionary in `Out::objects`, its base page,
-/// its text edits and its object edits (indexes into the session's lists).
-pub(super) type ContentEdits = (usize, u32, Option<u32>, Option<u32>);
+/// its text edits, its object edits and its splits and joins (indexes into
+/// the session's lists).
+pub(super) type ContentEdits = (usize, u32, Option<u32>, Option<u32>, Option<u32>);
 
 impl ParaStyle {
     pub(super) fn text_style(&self) -> edits_text::Style {
@@ -318,9 +319,13 @@ impl Session {
 
     /// The page's layout with the reader's splits and joins applied.
     fn grouped(&self, index: u32, c: &PageContent) -> Layout {
+        self.grouped_by(self.order().get(index as usize).and_then(|s| s.groups), c)
+    }
+
+    /// The page's layout with the splits and joins of list `groups` applied.
+    fn grouped_by(&self, groups: Option<u32>, c: &PageContent) -> Layout {
         let mut lay = layout(c);
-        let slot = self.order().get(index as usize);
-        if let Some(ov) = slot.and_then(|s| s.groups).and_then(|k| self.group_lists.get(k as usize)) {
+        if let Some(ov) = groups.and_then(|k| self.group_lists.get(k as usize)) {
             group::apply(c, &mut lay, ov);
         }
         lay
@@ -466,7 +471,7 @@ impl Session {
     pub(super) fn draw_content_edits(&self, pages: &[ContentEdits], out: &mut Out) -> Result<(), EditError> {
         use std::fmt::Write as _;
         let mut texts: Vec<(usize, Vec<Block>, String, String)> = Vec::new();
-        for &(at, n, tk, ok) in pages {
+        for &(at, n, tk, ok, gk) in pages {
             let edits = tk.and_then(|k| self.text_lists.get(k as usize)).cloned().unwrap_or_default();
             let objects = ok.and_then(|k| self.object_lists.get(k as usize)).cloned().unwrap_or_default();
             if edits.is_empty() && objects.is_empty() {
@@ -492,6 +497,9 @@ impl Session {
             // Rectangles covering corrected lines of a scan (drawn first).
             let mut cover = String::new();
             let mut own_fonts = OwnFonts::new(&c);
+            // The page's layout, read once and only if a one-line block
+            // needs its reach.
+            let mut grouped: Option<Layout> = None;
             for e in edits.iter() {
                 // On a scan every line is written again, over its cover.
                 let restyled = e.restyled() || e.scan.is_some();
@@ -517,7 +525,45 @@ impl Session {
                     .filter(|_| same_face && !e.style.rtl && e.scan.is_none())
                     .and_then(|k| own_fonts.get(&self.base, k))
                     .filter(|o| o.sets(&e.text));
-                let width = e.style.width.max(1.0);
+                // The file's own lines must fit again in the installed face,
+                // which may set wider than the file's: grown on the side the
+                // text is not lined up on.
+                let (x, width) = {
+                    let mut width = e.style.width.max(1.0);
+                    if own.is_none() {
+                        let style = e.style.text_style();
+                        for (k, o) in e.lines.iter().enumerate() {
+                            let natural = edits_text::layout_with(o.text.trim(), &style, 0.0).width;
+                            width = width.max(natural + if k == 0 { e.style.indent } else { 0.0 });
+                        }
+                    }
+                    let extra = width - e.style.width.max(1.0);
+                    // Which page sides that growth would pass (left, right).
+                    let grows = match e.style.align.as_str() {
+                        "right" => [true, false],
+                        "center" => [true, true],
+                        _ => [false, true],
+                    };
+                    // A one-line block's box already runs to its reach: it
+                    // grows no further on a side where other text or a
+                    // border stops it, and wraps below instead.
+                    let stopped = extra > 0.0 && e.lines.len() == 1 && {
+                        let lay = grouped.get_or_insert_with(|| self.grouped_by(gk, &c));
+                        let stops = e.lines[0]
+                            .glyphs
+                            .first()
+                            .and_then(|&k| group::line_of(&c, lay, k))
+                            .map_or([true; 2], |i| crate::textedit::read::reach(lay, &lay.lines[i]).stopped);
+                        (grows[0] && stops[0]) || (grows[1] && stops[1])
+                    };
+                    let (width, extra) = if stopped { (e.style.width.max(1.0), 0.0) } else { (width, extra) };
+                    let x = match e.style.align.as_str() {
+                        "right" => e.style.x - extra,
+                        "center" => e.style.x - extra / 2.0,
+                        _ => e.style.x,
+                    };
+                    (x, width)
+                };
                 // A change inside one line keeps the file's line breaks (and
                 // so every other line), when that line still fits.
                 let fixed = if restyled { None } else { local_lines(e) };
@@ -584,7 +630,7 @@ impl Session {
                         for &k in &changed {
                             let one = edits_text::Layout { lines: vec![lay.lines[k].clone()], ..lay.clone() };
                             let top = baseline(k) + one.first_baseline();
-                            blocks.push((one, e.style.x, top, width, e.style.color));
+                            blocks.push((one, x, top, width, e.style.color));
                         }
                     }
                     _ => {}
@@ -820,6 +866,90 @@ mod tests {
         s.undo().unwrap();
         let q = s.paragraphs(0).unwrap().into_iter().find(|q| q.id == p.id).unwrap();
         assert!(!q.edited && q.text == p.text);
+    }
+
+    /// The baselines the page's text sits on, top first.
+    fn baselines_of(path: &std::path::Path) -> Vec<f32> {
+        let mut ys: Vec<f32> = glyphs_of(path).iter().filter(|g| !g.0.trim().is_empty()).map(|g| g.2).collect();
+        ys.sort_by(|a, b| b.total_cmp(a));
+        ys.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        ys
+    }
+
+    #[test]
+    fn a_title_grows_into_the_room_beside_it() {
+        // A slide: a short title over a long line. The title gets longer;
+        // there is room beside it, so it stays one line.
+        let src = b"BT /F1 30 Tf 72 700 Td (What is Agent?) Tj ET \
+            BT /F1 16 Tf 72 640 Td (An agent is anything that can be viewed as an entity that perceives) Tj ET";
+        let path = temp("text-title.pdf", &pdf_with(src, HELV));
+        for (name, text) in [("own", "What is an Agent?"), ("installed", "What is an Agent \u{2192}")] {
+            let mut s = crate::Session::open(&path).unwrap();
+            let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with("What")).unwrap();
+            s.set_paragraph_text(0, &p.id, text).unwrap();
+            let out = path.with_file_name(format!("text-title-{name}.pdf"));
+            s.save(&out).unwrap();
+            assert_eq!(baselines_of(&out), vec![700.0, 640.0], "{name}: the title stays on one line");
+        }
+    }
+
+    #[test]
+    fn a_label_grows_only_to_its_wall() {
+        // A form row: "Name:" in the first of two boxes side by side, other
+        // text in the second. The label grows up to the boxes' shared side,
+        // and wraps below rather than running over it.
+        let src = b"70 690 180 20 re S 250 690 180 20 re S \
+            BT /F1 10 Tf 72 695 Td (Name:) Tj ET BT /F1 10 Tf 300 695 Td (Other text) Tj ET";
+        let path = temp("text-label.pdf", &pdf_with(src, HELV));
+        let other = |gs: &[(String, f32, f32)]| gs.iter().filter(|g| g.1 >= 300.0).cloned().collect::<Vec<_>>();
+        let before = other(&glyphs_of(&path));
+        let long = "Name and surname of the applicant";
+        for (name, text) in [("own", long.to_string()), ("installed", format!("{long} \u{2192}"))] {
+            let mut s = crate::Session::open(&path).unwrap();
+            let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with("Name:")).unwrap();
+            s.set_paragraph_text(0, &p.id, &text).unwrap();
+            let out = path.with_file_name(format!("text-label-{name}.pdf"));
+            s.save(&out).unwrap();
+            let after = glyphs_of(&out);
+            let block: Vec<_> = after.iter().filter(|g| g.1 < 300.0 && !g.0.trim().is_empty()).collect();
+            assert!(!block.is_empty(), "{name}: the label is drawn");
+            assert!(block.iter().all(|g| g.1 < 250.0), "{name}: the label stays inside its box: {block:?}");
+            assert_eq!(other(&after), before, "{name}: the other text is unchanged");
+        }
+        // A label that nearly fills its box, set again in a wider face: the
+        // box would widen to keep it on one line, but not past the wall.
+        let src = b"70 690 180 20 re S 250 690 180 20 re S \
+            BT /F1 10 Tf 72 695 Td (Name and surname of the applicant:) Tj ET \
+            BT /F1 10 Tf 300 695 Td (Other text) Tj ET";
+        let path = temp("text-label-wide.pdf", &pdf_with(src, HELV));
+        let before = other(&glyphs_of(&path));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with("Name")).unwrap();
+        let patch = StylePatch { family: Some("Verdana".into()), ..Default::default() };
+        s.set_paragraph(0, &p.id, None, Some(&patch)).unwrap();
+        let out = path.with_file_name("text-label-wide-saved.pdf");
+        s.save(&out).unwrap();
+        let after = glyphs_of(&out);
+        let block: Vec<_> = after.iter().filter(|g| g.1 < 300.0 && !g.0.trim().is_empty()).collect();
+        assert!(!block.is_empty(), "wider face: the label is drawn");
+        assert!(block.iter().all(|g| g.1 < 250.0), "wider face: the label stays inside its box: {block:?}");
+        assert_eq!(other(&after), before, "wider face: the other text is unchanged");
+    }
+
+    #[test]
+    fn a_word_set_in_a_wider_font_is_not_broken() {
+        // One word, the widest text on its page: set again in a bold
+        // installed face (wider than the file's), it must not lose its
+        // last letter to a line of its own.
+        let src = b"BT /F1 16 Tf 72 700 Td (Environment) Tj ET";
+        let path = temp("text-word.pdf", &pdf_with(src, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let patch = StylePatch { bold: Some(true), ..Default::default() };
+        s.set_paragraph(0, &p.id, None, Some(&patch)).unwrap();
+        let out = path.with_file_name("text-word-saved.pdf");
+        s.save(&out).unwrap();
+        assert_eq!(baselines_of(&out), vec![700.0], "one line");
     }
 
     #[test]

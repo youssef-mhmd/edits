@@ -86,6 +86,51 @@ pub(crate) fn forced_breaks(lines: &[&crate::content::layout::Line], align: Alig
     out
 }
 
+/// How far a line may run on each side, in page x.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Reach {
+    pub(crate) left: f32,
+    pub(crate) right: f32,
+    /// Other text or a border limits the left side (0) or the right (1);
+    /// otherwise the side runs to the edge of the page's text.
+    pub(crate) stopped: [bool; 2],
+}
+
+/// How far a line may run on each side (page x): to the edges of the
+/// page's text, stopped by other text on its height (half an em short) or a
+/// border (a fifth of an em short).
+pub(crate) fn reach(lay: &Layout, line: &crate::content::layout::Line) -> Reach {
+    let visible = || lay.lines.iter().filter(|m| !m.invisible);
+    let mut left = visible().map(|m| m.start).fold(line.start, f32::min);
+    let mut right = visible().map(|m| m.end).fold(line.end, f32::max);
+    let mut stopped = [false; 2];
+    let (bottom, top) = (line.bbox[1], line.bbox[3]);
+    for m in visible() {
+        if std::ptr::eq(m, line) || m.bbox[1] >= top || m.bbox[3] <= bottom {
+            continue;
+        }
+        if m.end <= line.start {
+            left = left.max(m.end + 0.5 * line.size);
+            stopped[0] = true;
+        } else if m.start >= line.end {
+            right = right.min(m.start - 0.5 * line.size);
+            stopped[1] = true;
+        }
+    }
+    for w in &lay.walls {
+        if w[1] < top && w[2] > bottom {
+            if w[0] <= line.start {
+                left = left.max(w[0] + 0.2 * line.size);
+                stopped[0] = true;
+            } else if w[0] >= line.end {
+                right = right.min(w[0] - 0.2 * line.size);
+                stopped[1] = true;
+            }
+        }
+    }
+    Reach { left: left.min(line.start), right: right.max(line.end), stopped }
+}
+
 /// A picture lies under `bbox` (its middle is on one): the page is a scan.
 pub(crate) fn over_picture(c: &PageContent, bbox: [f32; 4]) -> bool {
     let (x, y) = ((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0);
@@ -193,6 +238,23 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
             }
             _ => (x.min(first.start), right - x.min(first.start)),
         };
+        // One line (a title, a label, a cell) may grow into the room beside
+        // it, as far as the page's text goes or the nearest text or border.
+        let (x, width) = if lines.len() == 1 && !first.invisible {
+            let Reach { left: l, right: r, .. } = reach(lay, full[0]);
+            let (l, r) = if rtl { (-r, -l) } else { (l, r) };
+            match align {
+                Align::Center => {
+                    let centre = x + width / 2.0;
+                    let half = (centre - l).min(r - centre).max(width / 2.0);
+                    (centre - half, 2.0 * half)
+                }
+                Align::Right => (l.min(x), x + width - l.min(x)),
+                _ => (x, (r - x).max(width)),
+            }
+        } else {
+            (x, width)
+        };
         let indent = if align == Align::Center || lines.len() == 1 { 0.0 } else { first.start - x };
         let x = if rtl { -(x + width) } else { x };
         let style = ParaStyle {
@@ -257,4 +319,29 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
         out.push((para, orig));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::layout::layout;
+    use crate::content::page_content;
+    use crate::content::tests::{HELV, pdf_with};
+    use crate::pdf::PdfFile;
+
+    #[test]
+    fn reach_stops_at_text_and_walls() {
+        // A form row: two boxes side by side, a label in the first and
+        // other text in the second.
+        let src = b"70 690 180 20 re S 250 690 180 20 re S \
+            BT /F1 10 Tf 72 695 Td (Name:) Tj ET BT /F1 10 Tf 300 695 Td (Other text) Tj ET";
+        let f = PdfFile::open(pdf_with(src, HELV)).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        let lay = layout(&c);
+        let line = lay.lines.iter().find(|l| l.text.starts_with("Name:")).unwrap();
+        let r = reach(&lay, line);
+        assert!((r.right - 248.0).abs() < 0.5, "the wall at 250, less 0.2 em: {}", r.right);
+        assert_eq!(r.stopped, [false, true]);
+        assert_eq!(r.left, line.start);
+    }
 }

@@ -864,9 +864,11 @@ pub fn damage_check(dir: &Path, out_dir: Option<&Path>) -> Res<bool> {
                     }
                     let text = p.text.replacen(word, &rev, 1);
                     s.set_paragraph_text(page, &p.id, &text).ok()?;
-                    // A line more at most, below.
+                    // A line more at most, below; a line may also run into
+                    // the room beside it (its box: x and width).
                     let b = p.bbox;
-                    return Some(("text".into(), vec![[b[0], b[1] - p.style.spacing, b[2], b[3]]]));
+                    let (x, w) = (p.style.x, p.style.width);
+                    return Some(("text".into(), vec![[b[0].min(x), b[1] - p.style.spacing, b[2].max(x + w), b[3]]]));
                 }
                 None
             }));

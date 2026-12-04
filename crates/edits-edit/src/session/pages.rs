@@ -958,7 +958,7 @@ impl Session {
                 && (s.text.is_some() || s.objects.is_some())
                 && let PageSrc::Base(n) = s.src
             {
-                edited.push((out.objects.len(), n, s.text, s.objects));
+                edited.push((out.objects.len(), n, s.text, s.objects, s.groups));
             }
             if structural && let Some(k) = s.ocr {
                 recognised.push((out.objects.len(), k));

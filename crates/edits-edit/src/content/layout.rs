@@ -74,6 +74,8 @@ pub struct Paragraph {
 pub struct Layout {
     pub lines: Vec<Line>,
     pub paragraphs: Vec<Paragraph>,
+    /// Upright borders that cut lines (x, bottom, top): table cell sides.
+    pub walls: Vec<[f32; 3]>,
 }
 
 /// One glyph as grouping sees it.
@@ -403,6 +405,7 @@ pub fn layout(content: &PageContent) -> Layout {
         let walls: &[[f32; 3]] = if angle == 0 { &walls } else { &[] };
         out.paragraphs.extend(paragraphs(&out.lines, &lines, Borders { rules, walls, marks }));
     }
+    out.walls = walls;
     out
 }
 
