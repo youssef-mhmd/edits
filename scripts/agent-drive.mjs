@@ -247,6 +247,7 @@ try {
       if (s.progress && (progress.get(token) ?? 0) < s.progress)
         throw new Error(`${label} ${s.call}: ${progress.get(token) ?? 0} progress notifications`);
       if (s.save) saved[s.save] = value;
+      if (process.env.AGENT_DUMP) writeFileSync(`${logDir}/step${n + 1}.json`, JSON.stringify(value, null, 1));
     }
   }
 } catch (e) {

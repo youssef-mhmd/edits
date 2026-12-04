@@ -22,7 +22,7 @@ pub struct Tool {
 }
 
 /// One argument: name, type, required, description. Types: `integer`,
-/// `number`, `string`, `boolean`, `object`, `array<T>`, `enum:a|b|c`.
+/// `number`, `string`, `boolean`, `object`, `array<T>`, `enum:a|b|c`, `any`.
 type Arg = (&'static str, &'static str, bool, &'static str);
 
 /// The JSON schema of a tool's arguments.
@@ -44,6 +44,9 @@ fn type_schema(ty: &str) -> Value {
     if let Some(inner) = ty.strip_prefix("array<").and_then(|t| t.strip_suffix('>')) {
         return json!({"type": "array", "items": type_schema(inner)});
     }
+    if ty == "any" {
+        return json!({});
+    }
     if let Some(list) = ty.strip_prefix("enum:") {
         return json!({"type": "string", "enum": list.split('|').collect::<Vec<_>>()});
     }
@@ -52,6 +55,10 @@ fn type_schema(ty: &str) -> Value {
 
 const TAB: Arg = ("tab", "integer", true, "Tab id, from open or list_tabs.");
 const PAGE: Arg = ("page", "integer", true, "Page number, from 1.");
+const PAGES: Arg = ("pages", "array<integer>", true, "Page numbers, from 1.");
+const AT: Arg =
+    ("at", "integer", false, "Where they go: 1 before the first page, page count + 1 (default) after the last.");
+const OVERWRITE: Arg = ("overwrite", "boolean", false, "Allow replacing existing files.");
 
 macro_rules! tool {
     ($name:literal, $route:ident, $long:literal, $desc:literal, [$($arg:expr),* $(,)?]) => {
@@ -263,6 +270,155 @@ static CATALOG: &[Tool] = &[
         false,
         "Deletes a comment (ids from annotations).",
         [TAB, ("id", "integer", true, "Annotation id.")]
+    ),
+    // Pages
+    tool!(
+        "pages_move",
+        Front,
+        false,
+        "Moves pages to a new place.",
+        [TAB, PAGES, ("before", "integer", true, "Put them before this page (page count + 1 for the end)."),]
+    ),
+    tool!(
+        "pages_rotate",
+        Front,
+        false,
+        "Turns pages clockwise (all pages when pages is left out).",
+        [
+            TAB,
+            ("pages", "array<integer>", false, "Page numbers, from 1."),
+            ("degrees", "integer", true, "90, 180, 270 or -90."),
+        ]
+    ),
+    tool!("pages_delete", Front, false, "Deletes pages.", [TAB, PAGES]),
+    tool!("pages_duplicate", Front, false, "Copies pages; each copy follows its page.", [TAB, PAGES]),
+    tool!(
+        "pages_insert_blank",
+        Front,
+        false,
+        "Inserts blank pages (sized like the page beside them unless size is given).",
+        [
+            TAB,
+            AT,
+            ("count", "integer", false, "How many (default 1)."),
+            ("size", "enum:a4|a5|a3|letter|legal", false, "Page size."),
+            ("landscape", "boolean", false, "Wider than tall."),
+        ]
+    ),
+    tool!(
+        "pages_insert_pdf",
+        Front,
+        false,
+        "Inserts pages from another PDF.",
+        [
+            TAB,
+            AT,
+            ("path", "string", true, "The PDF to take pages from."),
+            ("pages", "array<integer>", false, "Its pages to take, from 1 (default all)."),
+        ]
+    ),
+    tool!(
+        "pages_insert_images",
+        Front,
+        false,
+        "Inserts pictures (PNG, JPEG) as pages.",
+        [TAB, AT, ("paths", "array<string>", true, "Picture files."),]
+    ),
+    tool!(
+        "pages_crop",
+        Front,
+        false,
+        "Crops pages to a box, or removes the crop (box null or remove true).",
+        [
+            TAB,
+            ("pages", "array<integer>", false, "Page numbers, from 1 (default all)."),
+            ("box", "array<number>", false, "What to keep: [x0, y0, x1, y1] in points."),
+            ("remove", "boolean", false, "Remove the crop instead."),
+        ]
+    ),
+    tool!(
+        "header_footer",
+        Front,
+        false,
+        "Adds page numbers, headers, footers or a watermark; {n} and {total} are filled in.",
+        [
+            TAB,
+            ("pages", "array<integer>", false, "Page numbers, from 1 (default all)."),
+            ("header", "array<string>", false, "[left, centre, right] text."),
+            ("footer", "array<string>", false, "[left, centre, right] text, e.g. [\"\", \"{n} / {total}\", \"\"]."),
+            ("watermark", "string", false, "Text across the page."),
+            ("size", "number", false, "Text size in points (default 10)."),
+            ("color", "array<number>", false, "[r, g, b], each 0 to 1."),
+            ("margin", "number", false, "Distance from the page edge in points (default 24)."),
+            ("offset", "integer", false, "Added to page numbers."),
+            ("arabic_digits", "boolean", false, "Number pages with Arabic-Indic digits."),
+            ("remove", "boolean", false, "Remove headers, footers and watermarks added by edits."),
+        ]
+    ),
+    tool!(
+        "pages_extract",
+        Front,
+        false,
+        "Writes some pages to a new PDF.",
+        [TAB, PAGES, ("path", "string", true, "The new file."), OVERWRITE,]
+    ),
+    tool!(
+        "split",
+        Front,
+        false,
+        "Splits a document into files in a folder, every n pages or by ranges.",
+        [
+            TAB,
+            ("folder", "string", true, "Where the files go."),
+            ("every", "integer", false, "Pages per file."),
+            ("ranges", "array<array<integer>>", false, "Each file's page numbers, from 1."),
+            OVERWRITE,
+        ]
+    ),
+    tool!(
+        "merge",
+        Front,
+        false,
+        "Joins PDFs into one new file.",
+        [("paths", "array<string>", true, "The PDFs, in order."), ("path", "string", true, "The new file."), OVERWRITE,]
+    ),
+    tool!(
+        "images_to_pdf",
+        Front,
+        false,
+        "Makes a PDF of pictures, one per page.",
+        [
+            ("paths", "array<string>", true, "PNG or JPEG files, in order."),
+            ("path", "string", true, "The new file."),
+            ("size", "enum:fit|a4|a5|a3|letter|legal", false, "Page size (fit: each page the shape of its picture)."),
+            OVERWRITE,
+        ]
+    ),
+    // Forms and signing
+    tool!(
+        "field_set",
+        Front,
+        false,
+        "Fills in a form field (names from fields). Text, true/false for check boxes, a choice.",
+        [
+            TAB,
+            ("field", "string", true, "The field's name."),
+            ("value", "any", true, "Text; true or false; a radio state; a choice or list of choices."),
+        ]
+    ),
+    tool!("flatten", Front, false, "Makes form fields and comments part of the pages (no longer editable).", [TAB]),
+    tool!(
+        "sign",
+        Front,
+        false,
+        "Places a signature: a saved one (signatures) or a PNG.",
+        [
+            TAB,
+            PAGE,
+            ("rect", "array<number>", true, "Where: [x0, y0, x1, y1] in points."),
+            ("signature", "integer", false, "Saved signature number, from 1 (default 1)."),
+            ("png_path", "string", false, "Or a PNG file of the signature."),
+        ]
     ),
 ];
 

@@ -8,6 +8,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { commentTools } from "./agent-comment";
 import { documentTools } from "./agent-docs";
+import { formTools } from "./agent-forms";
+import { pageTools } from "./agent-pages";
 import { AgentError, type AgentHost, type Args, type Ctx, type Handler } from "./agent-util";
 
 export { AgentError, type AgentHost } from "./agent-util";
@@ -21,7 +23,7 @@ let lastTabs = "";
 /** Opens the agent pipe and starts taking calls. Called once the first page is shown. */
 export async function agentStart(h: AgentHost): Promise<void> {
   host = h;
-  const handlers = { ...documentTools(h), ...commentTools(h) };
+  const handlers = { ...documentTools(h), ...commentTools(h), ...pageTools(h), ...formTools(h) };
   await listen<{ id: number; tool: string; args: Args }>("agent-call", (e) => {
     void run(handlers, e.payload.id, e.payload.tool, e.payload.args ?? {});
   });
