@@ -31,7 +31,7 @@ pub fn init_runtime(dll: &Path) -> Result<()> {
         .map_err(Error::Runtime)
 }
 
-fn session(path: &Path, threads: usize) -> Result<Session> {
+pub(crate) fn session(path: &Path, threads: usize) -> Result<Session> {
     let err = |e: &dyn std::fmt::Display| Error::Model(format!("{}: {e}", path.display()));
     // No memory arena: pages and lines all differ in size, so an arena keeps
     // growing (arabic-ocr measured 600+ MB after 20 pages); about 2% slower.

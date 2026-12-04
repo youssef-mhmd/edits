@@ -21,6 +21,7 @@ pub mod ctc;
 pub mod detect;
 pub mod image;
 pub mod json;
+pub mod latin;
 pub mod layout;
 pub mod models;
 pub mod pipeline;
@@ -46,6 +47,8 @@ pub const DETECTOR: &str = "detector-v2.onnx";
 pub const RECOGNIZER: &str = "recognizer-v6b-int8.onnx";
 pub const LEXICON: &str = "lexicon.tsv.gz";
 pub const RUNTIME_DLL: &str = "onnxruntime.dll";
+/// PP-OCRv5 mobile text detector (English OCR).
+pub const LATIN_DETECTOR: &str = "latin-det-v5.onnx";
 
 /// Where the runtime and the models are.
 #[derive(Clone, Debug)]

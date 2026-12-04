@@ -113,7 +113,7 @@ pub fn boxes_from_prob(prob: &[f32], stride: usize, page: &PreparedPage) -> Vec<
 /// One 8-connected region of core pixels: its pixels' rows, with the leftmost
 /// and rightmost pixel of each row (enough for the convex hull), and its
 /// bounding box.
-struct Region {
+pub(crate) struct Region {
     rows: Vec<(usize, usize, usize)>, // (y, x_min, x_max)
     x0: usize,
     y0: usize,
@@ -158,7 +158,7 @@ pub fn map_to_boxes(
     out
 }
 
-fn regions(mask: &[bool], w: usize, h: usize) -> Vec<Region> {
+pub(crate) fn regions(mask: &[bool], w: usize, h: usize) -> Vec<Region> {
     let mut seen = vec![false; w * h];
     let mut out = Vec::new();
     let mut stack = Vec::new();
@@ -292,7 +292,7 @@ fn horizontal_rect(r: &Region) -> RotRect {
 /// The convex hull as cv2.convexHull(contour, clockwise=False) returns it:
 /// clockwise on screen (y down), starting at the vertex after the contour's
 /// first point (the region's top-left pixel) and ending at that point.
-fn opencv_hull(r: &Region) -> Vec<[f32; 2]> {
+pub(crate) fn opencv_hull(r: &Region) -> Vec<[f32; 2]> {
     let mut pts: Vec<(i64, i64)> = Vec::with_capacity(r.rows.len() * 2);
     for &(y, a, b) in &r.rows {
         pts.push((a as i64, y as i64));
@@ -320,7 +320,7 @@ fn opencv_hull(r: &Region) -> Vec<[f32; 2]> {
 }
 
 /// Andrew's monotone chain on integer points; collinear points dropped.
-fn convex_hull(mut pts: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+pub(crate) fn convex_hull(mut pts: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
     pts.sort_unstable();
     pts.dedup();
     if pts.len() < 3 {
@@ -349,7 +349,7 @@ fn convex_hull(mut pts: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
 
 /// OpenCV's minAreaRect (rotating calipers, float32): centre x, y, width,
 /// height, angle in degrees in [-90, 0).
-fn min_area_rect(points: &[[f32; 2]]) -> [f32; 5] {
+pub(crate) fn min_area_rect(points: &[[f32; 2]]) -> [f32; 5] {
     let n = points.len();
     if n == 0 {
         return [0.0, 0.0, 0.0, 0.0, -90.0];
