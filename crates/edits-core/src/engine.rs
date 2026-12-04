@@ -735,15 +735,20 @@ impl Engine {
         self.reopen(doc, path, Some(None), None)
     }
 
-    /// `reload`, for a file now opened with `password` (protection added,
-    /// changed or removed: None).
+    /// `reload`, for a file written anew (protected, redacted, cleaned,
+    /// compressed) and opened with `password` (None: no protection). Its
+    /// text may have changed, so the text index is dropped.
     pub fn reload_with_password(
         &self,
         doc: DocId,
         path: Option<PathBuf>,
         password: Option<String>,
     ) -> Result<(), EngineError> {
-        self.reopen(doc, path, Some(None), Some(password))
+        self.reopen(doc, path, Some(None), Some(password))?;
+        self.call(doc, CONTROL_PRIORITY, |od| {
+            od.texts.iter_mut().for_each(|t| *t = None);
+            Ok(())
+        })
     }
 
     fn reopen(

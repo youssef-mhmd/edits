@@ -12,6 +12,7 @@
 //   {launch: true}   restart the app (the bridge must reconnect)
 //   {kill: true}     end the app
 //   {copy: [src, dst]} copy a file (dst relative to the output folder)
+//   {file: path, contains?: "text"} a file (relative to the output folder) exists and holds the text
 import { spawn } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -199,6 +200,12 @@ try {
     if (s.kill) kill();
     if (s.copy) copyFileSync(resolve(repo, fill(s.copy[0])), resolve(out, fill(s.copy[1])));
     if (s.launch) await launch();
+    if (s.file) {
+      const f = resolve(out, fill(s.file));
+      const text = readFileSync(f, "utf8");
+      if (s.contains && !text.includes(fill(s.contains))) throw new Error(`${label} ${f} does not contain "${s.contains}"`);
+      say(label, "file", f, "ok", `${text.length} chars`);
+    }
     if (s.ui) {
       if (s.ui.eval) await evaluate(fill(s.ui.eval));
       if (s.ui.click) await evaluate(`document.querySelector(${JSON.stringify(s.ui.click)}).click()`);

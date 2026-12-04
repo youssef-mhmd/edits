@@ -397,6 +397,21 @@ fn index_and_search() {
     assert_eq!(hits, vec![(0, vec![[6, 18]])]);
 }
 
+#[test]
+fn file_written_anew_is_searched_anew() {
+    use edits_core::SearchOptions;
+    let engine = Engine::start().unwrap();
+    let path = make_text_pdf("rewritten.pdf");
+    let doc = engine.open(&path, None).unwrap().doc;
+    assert_eq!(engine.search_pages(doc, vec![0], "hello".into(), SearchOptions::default(), 0).unwrap().len(), 1);
+    // Redaction, cleaning and protecting write the whole file again: its text may differ.
+    let other = make_pdf("rewritten-blank.pdf", &[(300, 200)]);
+    let target = path.with_file_name("rewritten-out.pdf");
+    std::fs::copy(&other, &target).unwrap();
+    engine.reload_with_password(doc, Some(target), None).unwrap();
+    assert!(engine.search_pages(doc, vec![0], "hello".into(), SearchOptions::default(), 0).unwrap().is_empty());
+}
+
 // ---------------------------------------------------------------- workers
 
 /// A page with very many small vector paths: slow for PDFium to draw.

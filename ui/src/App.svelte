@@ -1007,6 +1007,43 @@
     },
     author: () => author || defaultAuthor,
     colors: () => ({ markup: markupColor, draw: drawColor }),
+    rewrite: (id, fn) =>
+      queued(async () => {
+        const tab = tabs.find((t) => t.id === id);
+        const v = tab?.viewer;
+        if (!v) throw new AgentError(`tab ${id} was closed`);
+        const r = await fn(v.info.doc);
+        patchTab(id, {
+          path: r.path,
+          name: nameOf(r.path),
+          dirty: r.status.dirty,
+          canUndo: r.status.can_undo,
+          canRedo: r.status.can_redo,
+        });
+        const all = [...Array(v.pageCount).keys()];
+        v.invalidatePages(all);
+        v.forgetText(all);
+        v.reloadAnnots(all);
+        v.items.reload(all);
+        v.reloadFields();
+        reloadOutline(id);
+        if (comments !== null) void loadComments();
+        return r;
+      }),
+    ocrInstalled: () => ocrInstalled,
+    async ocrStart(id, pages, options, skipText) {
+      const tab = tabs.find((t) => t.id === id);
+      const v = tab?.viewer;
+      if (!tab || !v) throw new AgentError(`tab ${id} was closed`);
+      if (tab.ocr) throw new AgentError("text recognition is already running in this tab; see ocr_status");
+      const run = await ocrStart(v.info.doc, pages, v.shownPages(), { ...ocrOptions, ...options }, skipText);
+      patchTab(id, { ocr: { run, done: 0, total: pages.length }, ocrOffered: true });
+      return run;
+    },
+    ocrStop(id) {
+      const tab = tabs.find((t) => t.id === id);
+      if (tab?.ocr) stopOcr(tab);
+    },
   };
   // Rust-side agent tools find a tab's document through this list.
   $effect(() => {
@@ -1528,6 +1565,7 @@
         });
         const all = [...Array(v.pageCount).keys()];
         v.invalidatePages(all);
+        v.forgetText(all);
         v.reloadAnnots(all);
         v.items.reload(all);
         notice = { text: message(r), path: null };
@@ -1602,6 +1640,7 @@
         });
         const all = [...Array(v.pageCount).keys()];
         v.invalidatePages(all);
+        v.forgetText(all);
         v.reloadAnnots(all);
         v.items.reload(all);
         if (tool === "redact") setTool("select");

@@ -543,6 +543,117 @@ static CATALOG: &[Tool] = &[
         "Replaces a page's whole item list (as items gives it, rects in points). One undo step.",
         [TAB, PAGE, ("items", "array<object>", true, "The items: {id, rect, group, kind}; id 0 for new ones."),]
     ),
+    // Text recognition
+    tool!(
+        "ocr",
+        Front,
+        true,
+        "Recognises text on scanned pages (Arabic and English) and adds it as a searchable layer. Reports progress.",
+        [
+            TAB,
+            ("pages", "array<integer>", false, "Page numbers, from 1 (default all)."),
+            ("skip_text", "boolean", false, "Leave pages that already have text (default true)."),
+            ("diacritics", "boolean", false, "Keep diacritics."),
+            ("digits", "enum:keep|western|arabic", false, "How digits are written."),
+        ]
+    ),
+    tool!("ocr_status", Front, false, "Whether text recognition is running in a tab, and how far it is.", [TAB]),
+    tool!("ocr_cancel", Front, false, "Stops text recognition in a tab (pages done so far stay).", [TAB]),
+    // Document
+    tool!(
+        "redact",
+        Front,
+        true,
+        "Marks text or areas for redaction, and/or applies the marks (removes what is under them and saves).",
+        [
+            TAB,
+            ("mark", "object", false, "{page, match, all?, occurrence?} or {page, rect: [x0, y0, x1, y1]} in points."),
+            ("apply", "boolean", false, "Apply every mark: the content under them is removed and the file saved."),
+            ("path", "string", false, "Save to this file instead of over the open one."),
+            OVERWRITE,
+        ]
+    ),
+    tool!(
+        "protect",
+        Front,
+        true,
+        "Sets passwords and permissions (and saves), or removes protection.",
+        [
+            TAB,
+            ("user_password", "string", false, "Needed to open the file."),
+            ("owner_password", "string", false, "Needed to change permissions (default: the user password)."),
+            (
+                "permissions",
+                "object",
+                false,
+                "{print, print_high, modify, copy, annotate, fill, assemble}: true or false (default all true)."
+            ),
+            ("remove", "boolean", false, "Remove protection instead."),
+            ("path", "string", false, "Save to this file instead of over the open one."),
+            OVERWRITE,
+        ]
+    ),
+    tool!(
+        "properties_set",
+        Front,
+        false,
+        "Sets the document's title, author, subject or keywords (an undo step).",
+        [
+            TAB,
+            ("title", "string", false, "Title."),
+            ("author", "string", false, "Author."),
+            ("subject", "string", false, "Subject."),
+            ("keywords", "string", false, "Keywords."),
+        ]
+    ),
+    tool!(
+        "clean",
+        Front,
+        true,
+        "Removes hidden data (see hidden_data) and saves.",
+        [
+            TAB,
+            ("metadata", "boolean", false, "Remove metadata (default true)."),
+            ("attachments", "boolean", false, "Remove attached files (default true)."),
+            ("scripts", "boolean", false, "Remove scripts (default true)."),
+            ("comments", "boolean", false, "Remove comments (default false)."),
+            ("path", "string", false, "Save to this file instead of over the open one."),
+            OVERWRITE,
+        ]
+    ),
+    tool!(
+        "compress",
+        Front,
+        true,
+        "Makes the file smaller and saves.",
+        [
+            TAB,
+            (
+                "level",
+                "enum:lossless|balanced|small",
+                false,
+                "How hard (default balanced; small lowers picture quality)."
+            ),
+            ("path", "string", false, "Save to this file instead of over the open one."),
+            OVERWRITE,
+        ]
+    ),
+    tool!(
+        "export",
+        Front,
+        true,
+        "Writes pages as PNG or JPEG pictures to a folder, or the text to a .txt file.",
+        [
+            TAB,
+            ("format", "enum:png|jpeg|txt", true, "What to write."),
+            ("pages", "array<integer>", false, "Page numbers, from 1 (default all)."),
+            ("dpi", "number", false, "Pictures: resolution (default 150)."),
+            ("quality", "integer", false, "JPEG quality 1 to 100 (default 90)."),
+            ("folder", "string", false, "Pictures: the folder (files are named <name>-<page>)."),
+            ("path", "string", false, "Text: the file."),
+            OVERWRITE,
+        ]
+    ),
 ];
 
 pub fn catalog() -> &'static [Tool] {

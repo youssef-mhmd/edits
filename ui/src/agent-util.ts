@@ -3,7 +3,7 @@
  * gives handlers, and checks for agents' arguments.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { Changed } from "./api";
+import type { OcrOptions, Saved, Changed } from "./api";
 import { rectToFractions, toFractions } from "./agentgeom";
 import type { Viewer } from "./viewer";
 
@@ -26,6 +26,8 @@ export interface AgentTab {
   dirty: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  /** A text recognition run in progress. */
+  ocr?: { run: number; done: number; total: number } | null;
 }
 
 /** What App.svelte gives the handlers. Every method throws on failure. */
@@ -47,6 +49,16 @@ export interface AgentHost {
   author(): string;
   /** The ribbon's current colours (0 to 1). */
   colors(): { markup: number[]; draw: number[] };
+  /**
+   * Saves the document written anew by `fn` (protect, redact, clean,
+   * compress), after the edits before it, and shows it again from the saved file.
+   */
+  rewrite<R extends Saved>(id: number, fn: (doc: number) => Promise<R>): Promise<R>;
+  /** Whether the OCR models are installed. */
+  ocrInstalled(): boolean;
+  /** Starts recognising `pages` (indexes) with the reader's OCR settings; returns the run. */
+  ocrStart(id: number, pages: number[], options: Partial<OcrOptions>, skipText: boolean): Promise<number>;
+  ocrStop(id: number): void;
 }
 
 export function tabOf(h: AgentHost, args: Args): AgentTab {

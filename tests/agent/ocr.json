@@ -1,0 +1,10 @@
+[
+  {"copy": ["corpus/files/real/scan_original.pdf", "scan.pdf"]},
+  {"call": "open", "args": {"path": "scan.pdf"}, "save": "a"},
+  {"call": "ocr_status", "args": {"tab": "${a.tab}"}, "expect": {"json": {"running": false}}},
+  {"call": "ocr", "args": {"tab": "${a.tab}", "pages": [1]}, "progress": 1, "timeout": 300000, "expect": {"json": {"pages_done": 1, "dirty": true}}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"json": {"lines": {"$contains": "\"text\""}}}},
+  {"call": "ocr_status", "args": {"tab": "${a.tab}"}, "expect": {"json": {"running": false}}},
+  {"call": "undo", "args": {"tab": "${a.tab}"}},
+  {"call": "ocr_cancel", "args": {"tab": "${a.tab}"}, "expect": {"json": {"running": false}}}
+]

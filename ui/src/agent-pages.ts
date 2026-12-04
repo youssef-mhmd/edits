@@ -41,7 +41,7 @@ const SIZES: Record<string, [number, number]> = {
 };
 
 /** Page numbers from 1 in `args[key]` (all pages when absent and `all`), as sorted indexes. */
-function pagesArg(v: Viewer, a: Args, key = "pages", all = false): number[] {
+export function pagesArg(v: Viewer, a: Args, key = "pages", all = false): number[] {
   const p = a[key];
   if (p === undefined && all) return [...Array(v.pageCount).keys()];
   if (!Array.isArray(p) || !p.length)
