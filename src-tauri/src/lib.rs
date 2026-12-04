@@ -339,6 +339,7 @@ pub fn run() {
             items::new_document,
             items::doc_margins,
             ocr::ocr_available,
+            ocr::ocr_english_available,
             ocr::ocr_start,
             ocr::ocr_first,
             ocr::ocr_cancel,

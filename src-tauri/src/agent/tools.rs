@@ -554,13 +554,19 @@ static CATALOG: &[Tool] = &[
         "ocr",
         Front,
         true,
-        "Recognises text on scanned pages (Arabic and English) and adds it as a searchable layer. Reports progress.",
+        "Recognises text on scanned pages (Arabic, English) and adds it as a searchable layer. Says which language it read.",
         [
             TAB,
             ("pages", "array<integer>", false, "Page numbers, from 1 (default all)."),
             ("skip_text", "boolean", false, "Leave pages that already have text (default true)."),
             ("diacritics", "boolean", false, "Keep diacritics."),
             ("digits", "enum:keep|western|arabic", false, "How digits are written."),
+            (
+                "language",
+                "enum:auto|arabic|english",
+                false,
+                "auto (default): Arabic, and whole lines in English; arabic or english: that script only."
+            ),
         ]
     ),
     tool!("ocr_status", Front, false, "Whether text recognition is running in a tab, and how far it is.", [TAB]),
@@ -802,5 +808,13 @@ mod tests {
         assert!(check_args(t, &serde_json::json!({"tab": 1, "page": 2.5})).unwrap_err().contains("page"));
         assert!(check_args(t, &serde_json::json!({"tab": 1, "page": 2, "y": "x"})).unwrap_err().contains("y"));
         assert!(check_args(t, &serde_json::json!([1])).is_err());
+    }
+
+    #[test]
+    fn ocr_language_names_the_choices() {
+        let t = find("ocr").unwrap();
+        assert!(check_args(t, &serde_json::json!({"tab": 1, "language": "english"})).is_ok());
+        let e = check_args(t, &serde_json::json!({"tab": 1, "language": "klingon"})).unwrap_err();
+        assert!(e.contains("auto, arabic, english"), "{e}");
     }
 }

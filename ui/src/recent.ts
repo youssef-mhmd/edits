@@ -59,7 +59,7 @@ let saved: Saved = {
     printDpi: 150,
     author: "",
     markupColor: [1, 0.92, 0.23],
-    ocr: { diacritics: true, digits: "keep" },
+    ocr: { diacritics: true, digits: "keep", language: "auto" },
     ocrSkipText: true,
     ribbonSingle: false,
     tipsSeen: false,

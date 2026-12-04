@@ -5,7 +5,7 @@
     "log": "document.querySelector('.update')?.textContent.trim() ?? 'no offer'",
     "shot": "ocr-1-offer"
   },
-  { "eval": "__btn('Recognise text').click()", "wait": 300, "log": "document.querySelector('.dlg h1')?.textContent" , "shot": "ocr-2-dialog" },
+  { "eval": "__btn('Recognise text').click()", "wait": 300, "log": "[document.querySelector('.dlg h1')?.textContent, [...document.querySelectorAll('.dlg select')].map(s => [s.value, [...s.options].map(o => o.value + '=' + o.textContent.trim())]), document.querySelector('.dlg .missing')?.textContent ?? 'models installed']" , "shot": "ocr-2-dialog" },
   { "eval": "document.querySelector('.dlg .primary').click()", "wait": 1200, "log": "document.querySelector('.ocr-run')?.textContent.trim() ?? 'not running'", "shot": "ocr-3-running" },
   { "eval": "__viewer.scrollBy ? 0 : 0", "wait": 6000, "log": "[document.querySelector('.ocr-run')?.textContent.trim() ?? 'done', document.querySelector('.toast')?.textContent.trim() ?? 'no toast', !!document.querySelector('.tab .dirty')]" },
   { "eval": "0", "wait": 100, "log": "__text(0).then(t => [t.length, t.slice(0, 120)])" },

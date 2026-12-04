@@ -344,6 +344,11 @@ const en = {
   "ocr.note":
     "The text is added to the pages, invisible, over the picture. Reading happens in the background; you can keep reading and stop at any time. Undo takes it away until you save.",
   "ocr.missing": "Text recognition is not installed with this copy of edits.",
+  "ocr.language": "Language",
+  "ocr.langAuto": "Auto: Arabic, and lines in English",
+  "ocr.langArabic": "Arabic",
+  "ocr.langEnglish": "English",
+  "ocr.englishMissing": "English OCR models are not installed",
   "ocr.running": "Reading text: page {done} of {total}",
   "ocr.stop": "Stop",
   "ocr.done": "Text recognised on {n} pages.",
@@ -1067,6 +1072,11 @@ const ar: Record<Key, string> = {
   "ocr.note":
     "يُضاف النص إلى الصفحات مخفيًا فوق الصورة. تجري القراءة في الخلفية؛ يمكنك متابعة القراءة والإيقاف في أي وقت. يزيله التراجع حتى تحفظ.",
   "ocr.missing": "التعرف على النص غير مثبت مع هذه النسخة من edits.",
+  "ocr.language": "اللغة",
+  "ocr.langAuto": "تلقائي: العربية، والأسطر الإنجليزية",
+  "ocr.langArabic": "العربية",
+  "ocr.langEnglish": "الإنجليزية",
+  "ocr.englishMissing": "نماذج التعرف على النص الإنجليزي غير مثبتة",
   "ocr.running": "قراءة النص: الصفحة {done} من {total}",
   "ocr.stop": "إيقاف",
   "ocr.done": "تم التعرف على النص في {n} صفحة.",

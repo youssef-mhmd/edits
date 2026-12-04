@@ -35,6 +35,9 @@ pub struct OcrOptions {
     pub diacritics: bool,
     #[serde(default)]
     pub digits: Digits,
+    /// Auto (the default), Arabic or English.
+    #[serde(default)]
+    pub language: Language,
 }
 
 fn yes() -> bool {
@@ -43,8 +46,16 @@ fn yes() -> bool {
 
 impl OcrOptions {
     fn options(&self) -> Options {
-        // The language is chosen in the interface from M13 Task 5; until then, Arabic as before.
-        Options { language: Language::Arabic, diacritics: self.diacritics, digits: self.digits, ..Options::default() }
+        Options { language: self.language, diacritics: self.diacritics, digits: self.digits, ..Options::default() }
+    }
+
+    /// Fails at once, with edits-ocr's message, when the options need the
+    /// English models and they are not installed.
+    fn check(&self) -> Result<(), String> {
+        if self.language != Language::Arabic && !paths().latin_available() {
+            return Err(edits_ocr::Error::LatinMissing.to_string());
+        }
+        Ok(())
     }
 }
 
@@ -256,6 +267,12 @@ pub fn ocr_available() -> bool {
     paths().available()
 }
 
+/// True if the English models are installed too (English and Auto need them).
+#[tauri::command]
+pub fn ocr_english_available() -> bool {
+    paths().latin_available()
+}
+
 /// Starts reading `pages` of `doc` (replacing a run it has), `first` first.
 /// `skip_text`: leave pages that already have text alone. Returns the run.
 #[tauri::command]
@@ -271,6 +288,7 @@ pub fn ocr_start(
     if !paths().available() {
         return Err("text recognition is not installed".into());
     }
+    options.check()?;
     let keys = crate::edit::page_keys(&app, doc)?;
     let n = keys.len() as u32;
     let mut todo: VecDeque<u32> = first.iter().copied().filter(|p| *p < n && pages.contains(p)).collect();
@@ -334,6 +352,7 @@ pub async fn ocr_region(
     if !paths().available() {
         return Err("text recognition is not installed".into());
     }
+    options.check()?;
     tauri::async_runtime::spawn_blocking(move || {
         let engine = app.state::<crate::AppState>().engine.clone();
         let models = app.state::<OcrState>().models.clone();

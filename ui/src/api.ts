@@ -555,7 +555,11 @@ export interface OcrOptions {
   diacritics: boolean;
   /** "keep" as printed, "western" 0-9, "arabic" Arabic-Indic. */
   digits: "keep" | "western" | "arabic";
+  /** "auto" reads Arabic, and lines in English; or one script only. Missing in old settings: auto. */
+  language?: OcrLanguage;
 }
+
+export type OcrLanguage = "auto" | "arabic" | "english";
 
 /** Progress of a text recognition run (`ocr-progress` events). */
 export interface OcrProgress {
@@ -573,6 +577,8 @@ export interface OcrProgress {
 }
 
 export const ocrAvailable = () => invoke<boolean>("ocr_available");
+/** True if the English models are installed (English and Auto need them). */
+export const ocrEnglishAvailable = () => invoke<boolean>("ocr_english_available");
 export const ocrStart = (
   doc: number,
   pages: number[],

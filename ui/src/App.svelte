@@ -75,6 +75,7 @@
     type TableData,
     type TextStyle,
     ocrAvailable,
+    ocrEnglishAvailable,
     ocrCancel,
     ocrFirst,
     ocrRegion,
@@ -297,8 +298,9 @@
   /** The file's size while the Compress dialog is open. */
   let compressSize: number | null = $state(null);
   let exportOpen = $state(false);
-  // Text recognition: installed, its dialog open, and the tab offered it.
+  // Text recognition: installed (and its English models), its dialog open, and the tab offered it.
   let ocrInstalled = $state(false);
+  let ocrEnglish = $state(false);
   let ocrOpen = $state(false);
   let picturesOpen = $state(false);
   let newOpen = $state(false);
@@ -500,8 +502,19 @@
     ocrSkipText = skipText;
     updateSettings({ ocr: options, ocrSkipText: skipText });
     ocrOffer = null;
-    const run = await ocrStart(v.info.doc, pages, v.shownPages(), options, skipText);
+    let run: number;
+    try {
+      run = await ocrStart(v.info.doc, pages, v.shownPages(), options, skipText);
+    } catch (e) {
+      throw ocrMessage(e);
+    }
     patchTab(tab.id, { ocr: { run, done: 0, total: pages.length }, ocrOffered: true });
+  }
+
+  /** An OCR error as the reader sees it: missing English models in their own words. */
+  function ocrMessage(e: unknown): string {
+    const s = String(e);
+    return /english ocr models are not installed/i.test(s) ? t("ocr.englishMissing") : s;
   }
 
   function stopOcr(tab: Tab) {
@@ -520,7 +533,7 @@
       return;
     }
     patchTab(tab.id, { ocr: null });
-    if (p.error) error = `${tab.name}: ${p.error}`;
+    if (p.error) error = `${tab.name}: ${ocrMessage(p.error)}`;
     else {
       const n = p.done - p.skipped;
       notice = {
@@ -548,7 +561,7 @@
       notice = { text: t("ocr.snipCopied", { text: short }), path: null };
     } catch (e) {
       notice = null;
-      error = String(e);
+      error = ocrMessage(e);
     }
   }
 
@@ -796,7 +809,10 @@
       const tab = tabs.find((x) => x.id === id);
       if (tab?.ocr) return;
       notice = { text: t("etext.recognising", { page: page + 1 }), path: null, sticky: true };
-      void startOcr([page], ocrOptions, ocrSkipText);
+      void startOcr([page], ocrOptions, ocrSkipText).catch((e) => {
+        notice = null;
+        error = String(e);
+      });
     };
     v.onLink = (o) => {
       if (id === activeId) editLink = o;
@@ -2184,6 +2200,9 @@
     void ocrAvailable()
       .then((a) => (ocrInstalled = a))
       .catch(() => {});
+    void ocrEnglishAvailable()
+      .then((a) => (ocrEnglish = a))
+      .catch(() => {});
     // Save where the reader is, then let the window close. This handler must
     // never stop the close: it cannot throw, and it waits at most half a
     // second (positions are also saved continuously while reading).
@@ -3016,6 +3035,7 @@
           count={viewer.pageCount}
           options={ocrOptions}
           skipText={ocrSkipText}
+          english={ocrEnglish}
           onstart={startOcr}
           onclose={() => (ocrOpen = false)}
         />

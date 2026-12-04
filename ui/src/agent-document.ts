@@ -11,6 +11,7 @@ import {
   redactApply,
   type CompressLevel,
   type ExportProgress,
+  type OcrLanguage,
   type OcrOptions,
   type OcrProgress,
   type Permissions,
@@ -58,6 +59,9 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
       const options: Partial<OcrOptions> = {};
       if (typeof a.diacritics === "boolean") options.diacritics = a.diacritics;
       if (a.digits === "keep" || a.digits === "western" || a.digits === "arabic") options.digits = a.digits;
+      // The tool's own default, whatever the reader chose in the dialog.
+      const language: OcrLanguage = a.language === "arabic" || a.language === "english" ? a.language : "auto";
+      options.language = language;
       const doc = v.info.doc;
       let run = -1;
       const early: OcrProgress[] = [];
@@ -87,6 +91,7 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
         const t = h.tabs().find((x) => x.id === tab.id);
         return {
           pages_done: p.done - p.skipped,
+          language,
           skipped: p.skipped,
           ...(t ? { dirty: t.dirty, can_undo: t.canUndo, can_redo: t.canRedo } : {}),
         };
