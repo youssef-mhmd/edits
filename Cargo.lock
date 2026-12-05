@@ -1359,6 +1359,8 @@ dependencies = [
  "subsetter",
  "ttf-parser",
  "unicode-bidi",
+ "unicode-script",
+ "unicode-segmentation",
 ]
 
 [[package]]

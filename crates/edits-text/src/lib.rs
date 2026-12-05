@@ -12,6 +12,10 @@
 //! character a font does not have is drawn in Plex.
 
 pub mod system;
+pub mod units;
+
+pub use unicode_script::Script;
+pub use units::{clusters, joins, script_of, units};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -103,6 +107,34 @@ fn registry() -> &'static Mutex<Registry> {
             by_path: HashMap::new(),
         })
     })
+}
+
+/// Whether font `id` has a glyph for `c`.
+pub fn has(id: FontId, c: char) -> bool {
+    get(id).has(c)
+}
+
+/// The height of lower-case letters as a share of the em: OS/2 sxHeight
+/// when above 0, else the top of 'x', else 0.5.
+pub fn x_height(id: FontId) -> f32 {
+    let f = get(id);
+    let em = f.units_per_em;
+    if let Some(h) = f.face.x_height().filter(|h| *h > 0) {
+        return h as f32 / em;
+    }
+    f.face
+        .glyph_index('x')
+        .and_then(|g| f.face.glyph_bounding_box(g))
+        .map(|b| b.y_max as f32 / em)
+        .filter(|h| *h > 0.0)
+        .unwrap_or(0.5)
+}
+
+/// The top of the alef (U+0627) as a share of the em, if the font has one.
+pub fn alef_height(id: FontId) -> Option<f32> {
+    let f = get(id);
+    let g = f.face.glyph_index('\u{627}').filter(|g| g.0 != 0)?;
+    f.face.glyph_bounding_box(g).map(|b| b.y_max as f32 / f.units_per_em)
 }
 
 /// A font by id (the bundled font for an id never handed out).
@@ -290,7 +322,8 @@ fn font_runs(text: &str, font: FontId) -> Vec<(usize, usize, FontId)> {
 
 /// Shapes `text` (one direction) in `font` and returns glyphs with x
 /// offsets from 0, in visual order, and the total advance.
-fn shape(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
+/// Shapes `text` (one direction) in `font`; glyphs have x offsets from 0 in visual order, with the total advance.
+pub fn shape_text(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
     let mut runs = font_runs(text, font);
     if rtl {
         runs.reverse();
@@ -343,7 +376,7 @@ fn shape_one(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32
 
 /// Width of `text` set in one direction.
 fn measure(text: &str, rtl: bool, size: f32, font: FontId) -> f32 {
-    shape(text, rtl, size, font).1
+    shape_text(text, rtl, size, font).1
 }
 
 /// Lays out `text` in the bundled font at `size` points in lines no wider
@@ -442,7 +475,7 @@ fn set_line(info: &BidiInfo, para: &str, s: usize, e: usize, rtl: bool, size: f3
         let (levels, runs) = info.visual_runs(p, s..e);
         for run in runs {
             let run_rtl = levels[run.start].is_rtl();
-            let (gs, w) = shape(&para[run.clone()], run_rtl, size, font);
+            let (gs, w) = shape_text(&para[run.clone()], run_rtl, size, font);
             glyphs.extend(gs.into_iter().map(|mut g| {
                 g.x += x;
                 g
@@ -646,6 +679,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plex_metrics_are_read() {
+        let x = x_height(DEFAULT_FONT);
+        assert!(x > 0.4 && x < 0.6, "{x}");
+        let h = alef_height(DEFAULT_FONT).expect("plex has alef");
+        assert!(h > 0.5 && h < 0.9, "{h}");
+        assert!(has(DEFAULT_FONT, 'x') && !has(DEFAULT_FONT, '\u{4E2D}'));
+    }
+
+    #[test]
     fn arabic_is_shaped_and_reads_right_to_left() {
         let l = layout("مرحبا", 12.0, 0.0);
         assert_eq!(l.lines.len(), 1);
@@ -653,7 +695,7 @@ mod tests {
         assert!(line.rtl);
         // Joined forms: the first letter (mim) is drawn last, at the right,
         // and its glyph differs from the isolated form.
-        let isolated = shape("م", true, 12.0, DEFAULT_FONT).0[0].id;
+        let isolated = shape_text("م", true, 12.0, DEFAULT_FONT).0[0].id;
         let rightmost = line.glyphs.iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         assert_eq!(rightmost.text, "م");
         assert_ne!(rightmost.id, isolated, "initial form, not isolated");
