@@ -70,9 +70,7 @@ pub(crate) fn caret_of(set: &SetBlock, e: &TextEdit) -> Caret {
     let mut out = Vec::with_capacity(lines.len());
     for (k, (line_text, stops, x)) in lines.into_iter().enumerate() {
         let map = if line_text.is_empty() {
-            // An empty line starts after the break before it.
-            let skip = if k == 0 { None } else { text[at..].chars().next().filter(|c| c.is_whitespace()) };
-            vec![at + skip.map_or(0, char::len_utf8)]
+            vec![empty_line_at(text, at, k)]
         } else {
             find(text, at, &line_text).unwrap_or_else(|| vec![at; line_text.len() + 1])
         };
@@ -101,7 +99,7 @@ pub(crate) fn caret_of(set: &SetBlock, e: &TextEdit) -> Caret {
                 ]);
             }
         }
-        clusters.sort_by(|a, b| a[2].total_cmp(&b[2]).then(a[0].total_cmp(&b[0])));
+        visual_order(&mut clusters);
         let (start, end) = (map[0], map[map.len() - 1]);
         at = end;
         let baseline = set.baselines.get(k).copied().unwrap_or(e.style.baseline);
@@ -117,10 +115,36 @@ pub(crate) fn caret_of(set: &SetBlock, e: &TextEdit) -> Caret {
     Caret { rtl, lines: out }
 }
 
+/// Where an empty line `k` starts, the line before it ending at byte `at`
+/// of `text`: after the whitespace up to and including the next break.
+fn empty_line_at(text: &str, at: usize, k: usize) -> usize {
+    if k == 0 {
+        return at;
+    }
+    let mut b = at;
+    for c in text[at..].chars().take_while(|c| c.is_whitespace()) {
+        b += c.len_utf8();
+        if c == '\n' {
+            break;
+        }
+    }
+    b
+}
+
+/// Clusters sorted left to right; clusters with the same left edge go by
+/// rising start, or by falling start at an odd (right-to-left) level.
+fn visual_order(clusters: &mut [[f32; 5]]) {
+    clusters.sort_by(|a, b| {
+        let by_start = if a[4] as u32 % 2 == 1 { b[0].total_cmp(&a[0]) } else { a[0].total_cmp(&b[0]) };
+        a[2].total_cmp(&b[2]).then(by_start)
+    });
+}
+
 /// Where the line text `line` is in `text`, searching forward from byte
-/// `from`: the byte of `text` at each byte boundary of `line`. A run of
-/// whitespace matches any run of whitespace; a hyphen at the line's end
-/// that `text` does not have (a break added it) matches nothing.
+/// `from` over whitespace only: the byte of `text` at each byte boundary
+/// of `line`. A run of whitespace matches any run of whitespace; a hyphen
+/// at the line's end that `text` does not have (a break added it) matches
+/// nothing.
 fn find(text: &str, from: usize, line: &str) -> Option<Vec<usize>> {
     let last = line.trim_end().len();
     let mut q = from;
@@ -128,7 +152,8 @@ fn find(text: &str, from: usize, line: &str) -> Option<Vec<usize>> {
         if let Some(map) = match_at(text, q, line, last) {
             return Some(map);
         }
-        q += text[q..].chars().next()?.len_utf8();
+        let c = text[q..].chars().next().filter(|c| c.is_whitespace())?;
+        q += c.len_utf8();
     }
 }
 
@@ -361,6 +386,36 @@ mod tests {
         let map = find("a  b\nc", 0, "a b").unwrap();
         assert_eq!((map[1], map[2], map[3]), (1, 3, 4));
         assert_eq!(find("a  b\nc", 4, "c").unwrap(), vec![5, 6]);
+    }
+
+    #[test]
+    fn an_empty_line_starts_after_its_break() {
+        assert_eq!(empty_line_at("a \n\nb", 1, 1), 3);
+        assert_eq!(empty_line_at("a\n\n\nb", 2, 2), 3);
+        assert_eq!(empty_line_at("", 0, 0), 0);
+        // The trailing space of the first paragraph is not a line's.
+        let (_, caret, own) = caret_for("caret-empty-line", "a \n\nb", None, |_| {});
+        assert!(own);
+        let starts: Vec<u32> = caret.lines.iter().map(|l| l.start).collect();
+        assert_eq!(starts, vec![0, 3, 4], "{caret:?}");
+    }
+
+    #[test]
+    fn a_line_is_found_only_after_whitespace() {
+        assert_eq!(find("  ab", 0, "ab").unwrap(), vec![2, 3, 4]);
+        // A later copy of the text is not the line.
+        assert!(find("xb ab", 0, "ab").is_none());
+    }
+
+    #[test]
+    fn equal_edges_right_to_left_order_by_falling_start() {
+        let mut cs = vec![[2.0, 2.0, 5.0, 5.0, 1.0], [3.0, 3.0, 5.0, 5.0, 1.0], [0.0, 1.0, 1.0, 2.0, 0.0]];
+        visual_order(&mut cs);
+        let starts: Vec<f32> = cs.iter().map(|c| c[0]).collect();
+        assert_eq!(starts, vec![0.0, 3.0, 2.0]);
+        let mut cs = vec![[3.0, 3.0, 5.0, 5.0, 0.0], [2.0, 2.0, 5.0, 5.0, 0.0]];
+        visual_order(&mut cs);
+        assert_eq!(cs[0][0], 2.0);
     }
 
     #[test]
