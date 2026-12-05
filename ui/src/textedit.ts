@@ -163,8 +163,12 @@ interface Live {
    * apart), and the x Up and Down keep. */
   place: Place | null;
   goal: number | null;
-  /** The caret, the selection and the overlaps, as drawn. */
+  /** The caret, the selection and the overlaps, as drawn, and the
+   * selection they were drawn for. */
   marks: HTMLElement[];
+  drawnSel: [number, number] | null;
+  /** A press made before the first layout: the caret goes there when it comes. */
+  pending: { fx: number; fy: number; shift: boolean } | null;
 }
 
 interface Editing {
@@ -342,6 +346,7 @@ export class TextEdits {
         return;
       }
       if (!p) {
+        console.debug("etext: no paragraph under the press", page, fx, fy);
         // A scan whose text is not recognised yet: offer to recognise it.
         const all = await this.paragraphs(page).catch(() => null);
         if (all && all.length === 0) this.host.noText(page);
@@ -400,7 +405,12 @@ export class TextEdits {
       return c ? offsetAt(c, ...unfrac(live.toFrac, x, y)) : null;
     };
     const p = at(fx, fy);
-    if (!p) return;
+    if (!p) {
+      // Not laid out yet: placed when the first layout comes.
+      live.pending = { fx, fy, shift };
+      return;
+    }
+    live.pending = null;
     const anchor = shift ? anchorOf(area) : p.offset;
     this.select(ed, anchor, p);
     const move = (e: MouseEvent) => {
@@ -488,6 +498,7 @@ export class TextEdits {
     if (!live) return;
     for (const m of live.marks) m.remove();
     live.marks = [];
+    live.drawnSel = [ed.area.selectionStart, ed.area.selectionEnd];
     const c = live.caret;
     const layer = ed.area.parentElement;
     if (!c || !layer) return;
@@ -574,7 +585,10 @@ export class TextEdits {
 
   /** Opens `p` for typing: the engine draws it, the textarea is hidden. */
   private async openLive(page: number, p: ParagraphView) {
-    if (!this.host.layer(page)) return;
+    if (!this.host.layer(page)) {
+      console.debug("etext: page not shown, nothing opened", page);
+      return;
+    }
     this.clearHover();
     const run = this.openLiveNow(page, p);
     this.opening = run;
@@ -643,6 +657,8 @@ export class TextEdits {
       place: null,
       goal: null,
       marks: [],
+      drawnSel: null,
+      pending: null,
     };
     const ed: Editing = { page, para: p, area, note, style: {}, live };
     // Never two editors: one left open is taken away (its block is gone in Rust).
@@ -668,9 +684,18 @@ export class TextEdits {
       if (this.move(ed, e)) e.preventDefault();
     });
     // The selection changed some other way (Ctrl+A, undo, Backspace).
+    // Both ends count: Ctrl+A leaves the caret's end where it was.
     const sync = () => {
-      if (this.editing !== ed || live.place?.offset === focusOf(area)) return;
-      live.goal = null;
+      if (this.editing !== ed) return;
+      const d = live.drawnSel;
+      if (
+        d &&
+        d[0] === area.selectionStart &&
+        d[1] === area.selectionEnd &&
+        live.place?.offset === focusOf(area)
+      )
+        return;
+      if (live.place?.offset !== focusOf(area)) live.goal = null;
       this.drawMarks(ed);
     };
     area.addEventListener("keyup", sync);
@@ -738,7 +763,12 @@ export class TextEdits {
     live.over = view.over;
     live.subs = view.subs;
     this.fontNote();
-    this.drawMarks(ed);
+    const pending = live.pending;
+    if (pending) {
+      live.pending = null;
+      const p = offsetAt(view.caret, ...unfrac(live.toFrac, pending.fx, pending.fy));
+      this.select(ed, pending.shift ? anchorOf(ed.area) : p.offset, p);
+    } else this.drawMarks(ed);
     // Not drawn: the last snippet stays.
     if (view.render_failed) {
       data?.release?.();

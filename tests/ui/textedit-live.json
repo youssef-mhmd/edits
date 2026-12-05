@@ -208,6 +208,12 @@
     "log": "['14 shift', __sel(), document.querySelectorAll('.tsel').length]",
     "expect": ["14 shift", [3, 6], 2]
   },
+  { "key": "End", "wait": 60 },
+  { "key": "a", "code": "KeyA", "vk": 65, "ctrl": true, "wait": 100 },
+  {
+    "log": "['14 select all', __sel(), document.querySelectorAll('.tsel').length >= 1, !!document.querySelector('.tcaret')]",
+    "expect": ["14 select all", [0, 12], true, false]
+  },
   {
     "eval": "var a = __area(); var more = ''; while (more.length < __p.text.length * 5) more += ' the text goes on and on'; a.value = a.value + more; a.setSelectionRange(a.value.length, a.value.length); a.dispatchEvent(new Event('input')); 1",
     "wait": 600,
@@ -217,6 +223,12 @@
     "log": "['15 over', document.querySelectorAll('.tover').length >= 1]",
     "expect": ["15 over", true],
     "shot": "live-4-over"
+  },
+  {
+    "drag": "(async () => { window.__waited = 0; while (!document.querySelector('.tover') && __waited < 40) { __waited++; await new Promise((r) => setTimeout(r, 50)); } const r = document.querySelector('.tover').getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2; window.__hit = document.elementFromPoint(x, y)?.className; window.__before = __sel()[0]; return [x, y, x, y]; })()",
+    "wait": 300,
+    "log": "['15 tint press', __hit, __waited < 40, document.querySelectorAll('.tedit.live').length, __sel()[0] === __sel()[1] && __sel()[0] !== __before, !!document.querySelector('.tcaret')]",
+    "expect": ["15 tint press", "tover", true, 1, true, true]
   },
   {
     "drag": "(() => { const e = __viewer.textEdits; const l = e.caret.lines[Math.min(e.caret.lines.length - 1, __p.lines.length + 1)]; const m = e.toFrac; const x = (l.clusters[0][2] + l.clusters[0][3]) / 2 + 0.01, y = (l.top + l.bottom) / 2; const [px, py] = __pp(0, m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]); window.__last = l; window.__at = [px, py, __viewer.scroller.getBoundingClientRect().bottom]; return [px, py, px, py]; })()",
@@ -243,13 +255,13 @@
   },
   {
     "eval": "__viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => window.__p = p.find(q => !q.refused && !q.mixed && q.rtl && q.lines.length >= 2)); 1",
-    "wait": 2500,
+    "wait": 1500,
     "log": "['17 arabic', __p.rtl, __p.lines.length >= 2]",
     "expect": ["17 arabic", true, true]
   },
   {
-    "drag": "__open()",
-    "wait": 2500,
+    "drag": "(async () => { const v = __viewer; const frame = () => new Promise((r) => requestAnimationFrame(r)); const look = () => { const b = v.boxes.get(0); return JSON.stringify([b?.x, b?.y, b?.pw, b?.ph, v.scroller.scrollTop, v.scroller.scrollLeft]); }; const inside = (p) => { const r = v.scroller.getBoundingClientRect(); return p[0] > r.left && p[0] < r.right && p[1] > r.top && p[1] < r.bottom; }; for (let i = 0; i < 200; i++) { const a = look(); await frame(); await frame(); if (a === look() && v.boxes.get(0) && inside(__open())) break; } return __open(); })()",
+    "wait": 1500,
     "log": "['17 open', !!__area(), document.querySelector('.toast')?.textContent ?? 'no error']",
     "expect": ["17 open", true, "no error"]
   },

@@ -559,9 +559,11 @@ body,
   pointer-events: none;
 }
 
-/* Where grown text runs over other content: named on hover. */
+/* Where grown text runs over other content: named on hover (so it takes
+   the pointer; a press on it reaches the page under it). */
 .ilayer > .tover {
   position: absolute;
+  pointer-events: auto;
   background: color-mix(in srgb, var(--error) 30%, transparent);
 }
 

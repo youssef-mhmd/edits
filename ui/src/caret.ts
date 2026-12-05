@@ -3,7 +3,7 @@
 // Offsets are UTF-16 units into the text (the textarea's); x and y are in
 // user space. Clusters are `[start, end, x0, x1, level]` in visual order.
 
-import type { Caret, CaretLine } from "./api";
+import type { Caret } from "./api";
 
 /** Where the caret stands: its offset, its x and its line. */
 export interface Place {
@@ -79,8 +79,7 @@ export function placeOf(c: Caret, offset: number, prefer?: number): Place {
 }
 
 /** The gap between clusters the caret stands in: 0 before the first, n after the last. */
-function slotOf(l: CaretLine, p: Place): number {
-  const cl = l.clusters;
+function slotOf(cl: Cluster[], p: Place): number {
   const n = cl.length;
   let best = 0;
   let bd = Infinity;
@@ -103,10 +102,11 @@ function slotOf(l: CaretLine, p: Place): number {
 export function moveVisual(c: Caret, from: Place, dir: -1 | 1): Place {
   const l = c.lines[from.line];
   if (!l) return from;
-  const cl = l.clusters;
+  // Clusters with no text (a hyphen a break added) are not stops, as in `placeOn`.
+  const cl = l.clusters.filter((q) => q[1] > q[0]);
   const n = cl.length;
   if (n > 0) {
-    const k = slotOf(l, from);
+    const k = slotOf(cl, from);
     if (dir > 0 && k < n) return { offset: rightOff(cl[k]), x: cl[k][3], line: from.line };
     if (dir < 0 && k > 0) return { offset: leftOff(cl[k - 1]), x: cl[k - 1][2], line: from.line };
   }
