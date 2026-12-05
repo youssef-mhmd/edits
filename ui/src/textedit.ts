@@ -454,10 +454,11 @@ export class TextEdits {
     if (ed && to !== ed.area && !inBar(to)) this.finish();
   }
 
-  /** Ends writing; gives the paragraph its new text if it changed. */
-  finish() {
+  /** Ends writing; gives the paragraph its new text if it changed. The
+   * promise settles once that change is shown (print waits for it). */
+  finish(): Promise<void> {
     const ed = this.editing;
-    if (!ed) return;
+    if (!ed) return Promise.resolve();
     this.editing = null;
     clearTimeout(this.noteTimer);
     this.fallback = null;
@@ -476,7 +477,7 @@ export class TextEdits {
     if (s.align !== undefined && s.align !== p.align) style.align = s.align;
     if (s.color && s.color.some((v, k) => Math.abs(v - p.color[k]) > 1e-3)) style.color = s.color;
     const restyled = Object.keys(style).length > 0;
-    if (sameText && !restyled) return;
+    if (sameText && !restyled) return Promise.resolve();
     // Recognised text on a scan: covered and written again (its look is
     // measured on the page).
     const run = ed.para.scan
@@ -484,7 +485,7 @@ export class TextEdits {
         ? Promise.resolve(null)
         : scanSet(this.host.doc(), ed.page, ed.para.id, text)
       : paragraphSet(this.host.doc(), ed.page, ed.para.id, sameText ? null : text, restyled ? style : null);
-    run
+    return run
       .then((c) => {
         if (!c) return;
         this.forget([ed.page]);

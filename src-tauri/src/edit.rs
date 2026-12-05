@@ -98,6 +98,14 @@ impl EditState {
         }
     }
 
+    /// Runs `f` with whether `doc` has a paragraph open for typing, under
+    /// the sessions' lock (so no block opens or closes meanwhile).
+    pub(crate) fn with_live<R>(&self, doc: DocId, f: impl FnOnce(bool) -> R) -> R {
+        let all = self.lock();
+        let live = matches!(all.get(&doc), Some(Ok(s)) if s.live_page().is_some());
+        f(live)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, Slot>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -278,7 +286,14 @@ pub(crate) async fn with_session<R: Send + 'static>(
         let mut all = edit.lock();
         let slot = all.get_mut(&doc).ok_or_else(|| EngineError::UnknownDoc(doc).to_string())?;
         let s = slot.as_mut().map_err(|e| e.clone())?;
-        f(&state.engine, s)
+        let r = f(&state.engine, s);
+        // Any change closes the live block: its page map goes with it.
+        if s.live_page().is_none()
+            && let Some(a) = app.try_state::<crate::textedit::LiveAffine>()
+        {
+            a.forget(doc);
+        }
+        r
     })
     .await
     .map_err(|e| e.to_string())?

@@ -32,6 +32,8 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
     }
     let tab = args["tab"].as_u64().ok_or("missing argument `tab`")? as u32;
     let doc = app.state::<super::host::AgentState>().doc_of(tab)?;
+    // Never a page with a paragraph's hole in it.
+    let _reading = crate::textedit::reading(app, doc)?;
     let engine = app.state::<crate::AppState>().engine.clone();
     let e2 = engine.clone();
     let info = blocking(move || e2.info(doc).map_err(|e| e.to_string())).await?;
@@ -329,13 +331,16 @@ pub fn range_fractions(boxes: &[f32], text: &str, start: usize, end: usize) -> V
 /// drawing boxes (annotate, redact).
 #[tauri::command]
 pub async fn agent_find(
+    app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     doc: edits_core::DocId,
     page: u32,
     query: String,
 ) -> Result<Vec<Vec<[f32; 4]>>, String> {
+    let reading = crate::textedit::reading(&app, doc)?;
     let engine = state.engine.clone();
     blocking(move || {
+        let _reading = reading;
         let hits = engine
             .search_pages(doc, vec![page], query, edits_core::SearchOptions::default(), PRIORITY)
             .map_err(|e| e.to_string())?;

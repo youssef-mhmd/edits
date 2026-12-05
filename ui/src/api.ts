@@ -724,6 +724,70 @@ export const paragraphFallback = (
   text: string,
   style: ParaStylePatch | null,
 ) => invoke<Substitution[]>("paragraph_fallback", { doc, page, id, text, style });
+/** A line's caret stops, user space. `clusters` are `[start, end, x0, x1,
+ * level]` in visual order; offsets are UTF-16 code units. */
+export interface CaretLine {
+  top: number;
+  bottom: number;
+  x: number;
+  start: number;
+  end: number;
+  clusters: number[][];
+}
+export interface Caret {
+  rtl: boolean;
+  lines: CaretLine[];
+}
+/** A paragraph opened for typing; `to_frac` maps user space to page fractions. */
+export interface LiveOpen {
+  changed: Changed;
+  text: string;
+  rtl: boolean;
+  to_frac: number[];
+}
+/** The open paragraph laid out: `area` is x, y, w, h device px (w 0: nothing
+ * drawn), `over` page fractions (left, top, right, bottom). */
+export interface LiveView {
+  area: number[];
+  caret: Caret;
+  over: number[][];
+  subs: Substitution[];
+  msg: number;
+  set_ms: number;
+  render_ms: number;
+}
+/** Opens a paragraph for typing: its page is drawn without it (no undo step). */
+export const paraOpen = (doc: number, page: number, id: string) =>
+  invoke<LiveOpen>("para_open", { doc, page, id });
+/** Lays the open block out with `text`; its pixels come as a shared buffer (`tile`, null when nothing is drawn). */
+export async function paraLive(
+  doc: number,
+  text: string,
+  style: ParaStylePatch | null,
+  pageW: number,
+  pageH: number,
+): Promise<{ view: LiveView; tile: Promise<TileData> | null }> {
+  const t0 = performance.now();
+  const msg = webview2 ? nextShmId++ : 0;
+  const done = msg ? new Promise<TileData>((resolve) => pendingShm.set(msg, { t0, resolve })) : null;
+  let view: LiveView;
+  try {
+    view = await invoke<LiveView>("para_live", { doc, text, style, pageW, pageH, msg });
+  } catch (e) {
+    if (msg) pendingShm.delete(msg);
+    throw e;
+  }
+  if (view.msg === 0) {
+    if (msg) pendingShm.delete(msg);
+    return { view, tile: null };
+  }
+  return { view, tile: done };
+}
+/** Closes the open paragraph with `text` and `style` (null: as they are); one undo step. */
+export const paraCommit = (doc: number, text: string | null, style: ParaStylePatch | null) =>
+  invoke<Changed>("para_commit", { doc, text, style });
+/** Closes the open paragraph without a change. */
+export const paraCancel = (doc: number) => invoke<Changed>("para_cancel", { doc });
 /** Starts a new paragraph at a line (one undo step). */
 export const paragraphSplit = (doc: number, page: number, line: string) =>
   invoke<Changed>("paragraph_split", { doc, page, line });

@@ -1873,6 +1873,16 @@
     viewer?.scroller.scrollBy({ top: dy });
   }
 
+  /** Opens Print once the paragraph being edited is written: printed pages
+   * never show a paragraph's hole. */
+  function openPrint() {
+    const v = viewer;
+    if (!v) return;
+    void v.textEdits.finish().then(() => {
+      if (viewer === v) printOpen = true;
+    });
+  }
+
   /** The action for a key press, or null to let the browser handle it. */
   async function openFind() {
     findOpen = true;
@@ -1992,7 +2002,7 @@
     if (e.ctrlKey && e.key === "PageUp") return () => cycleTab(-1);
     if (e.key === "F4") return () => toggleSidebar();
     if (viewer && e.ctrlKey && k === "f") return () => void openFind();
-    if (viewer && e.ctrlKey && k === "p") return () => (printOpen = true);
+    if (viewer && e.ctrlKey && k === "p") return () => openPrint();
     if ((viewer || writer) && e.ctrlKey && k === "s") return () => saveActive(e.shiftKey);
     if (e.ctrlKey && e.key === ",") return () => (settingsOpen = true);
     if (viewer && e.key === "F3") {
@@ -2411,7 +2421,7 @@
               <Icon name="pages" />{t("org.open")}
             </button>
             <span class="sep"></span>
-            <button class="big" onclick={() => (printOpen = true)} title={t("bar.printTitle")}>
+            <button class="big" onclick={openPrint} title={t("bar.printTitle")}>
               <Icon name="print" />{t("bar.print")}
             </button>
           {:else}
@@ -2535,7 +2545,7 @@
                   <Icon name="ocr" />{t("ocr.button")}
                 </button>
               {/if}
-              <button class="big" onclick={() => (printOpen = true)} title={t("bar.printTitle")}>
+              <button class="big" onclick={openPrint} title={t("bar.printTitle")}>
                 <Icon name="print" />{t("bar.print")}
               </button>
               <button

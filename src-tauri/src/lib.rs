@@ -139,11 +139,13 @@ async fn open_doc(
 fn close_doc(
     state: tauri::State<'_, AppState>,
     edits: tauri::State<'_, edit::EditState>,
+    live: tauri::State<'_, textedit::LiveAffine>,
     ocr: tauri::State<'_, ocr::OcrState>,
     doc: DocId,
 ) {
     ocr.cancel(doc);
     edits.closed(doc);
+    live.forget(doc);
     state.engine.close(doc);
 }
 
@@ -246,6 +248,8 @@ pub fn run() {
         })
         .manage(Arc::new(text::Searches::default()))
         .manage(edit::EditState::default())
+        .manage(textedit::LiveAffine::default())
+        .manage(textedit::Readers::default())
         .manage(ocr::OcrState::default())
         .manage(export::ExportState::default())
         .manage(writer::WriterState::default())
@@ -316,6 +320,10 @@ pub fn run() {
             textedit::paragraphs_page,
             textedit::paragraph_set,
             textedit::paragraph_fallback,
+            textedit::para_open,
+            textedit::para_live,
+            textedit::para_commit,
+            textedit::para_cancel,
             textedit::paragraph_split,
             textedit::paragraph_join,
             textedit::scan_set,

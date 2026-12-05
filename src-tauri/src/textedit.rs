@@ -2,11 +2,106 @@
 //! for one of them. Geometry crosses as page fractions (left, top, right,
 //! bottom, /Rotate applied), sizes in points.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Instant;
+
 use edits_core::DocId;
-use edits_edit::{StylePatch, Substitution};
+use edits_core::snippet::{Affine, affine_from, apply, crop};
+use edits_edit::{Caret, StylePatch, Substitution};
 use serde::Serialize;
+use tauri::Manager;
 
 use crate::edit::{Changed, changed, with_session};
+
+/// The open block's page and its map from user space to page fractions,
+/// per document. Cleared whenever the session has no block open.
+#[derive(Default)]
+pub struct LiveAffine(Mutex<HashMap<DocId, (u32, Affine)>>);
+
+impl LiveAffine {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, (u32, Affine)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn get(&self, doc: DocId) -> Option<(u32, Affine)> {
+        self.lock().get(&doc).copied()
+    }
+
+    pub fn forget(&self, doc: DocId) {
+        self.lock().remove(&doc);
+    }
+}
+
+/// Engine readers that must never see a live block's hole (export, the
+/// agent's reading tools), counted per document. A block does not open
+/// while one runs, and none starts while a block is open; both checks are
+/// made under the sessions' lock.
+#[derive(Default)]
+pub struct Readers(Mutex<HashMap<DocId, u32>>);
+
+/// The message when a reader meets an open block.
+const BLOCK_OPEN: &str = "a paragraph is open for editing: finish it first";
+
+impl Readers {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, u32>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Counts a reader in, unless a block is open (`live`).
+    fn begin(&self, doc: DocId, live: bool) -> Result<(), String> {
+        if live {
+            return Err(BLOCK_OPEN.into());
+        }
+        *self.lock().entry(doc).or_default() += 1;
+        Ok(())
+    }
+
+    fn end(&self, doc: DocId) {
+        let mut m = self.lock();
+        if let Some(n) = m.get_mut(&doc) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                m.remove(&doc);
+            }
+        }
+    }
+
+    fn idle(&self, doc: DocId) -> bool {
+        !self.lock().contains_key(&doc)
+    }
+}
+
+/// A reader at work on a document; counted out when dropped.
+pub struct Reading {
+    app: tauri::AppHandle,
+    doc: DocId,
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        if let Some(r) = self.app.try_state::<Readers>() {
+            r.end(self.doc);
+        }
+    }
+}
+
+/// Starts an engine read of `doc` that must not see a hole: refused while a
+/// paragraph is open for typing. Keep the guard until the read is done.
+pub fn reading(app: &tauri::AppHandle, doc: DocId) -> Result<Reading, String> {
+    let edits = app.state::<crate::edit::EditState>();
+    let readers = app.state::<Readers>();
+    edits.with_live(doc, |live| readers.begin(doc, live))?;
+    Ok(Reading { app: app.clone(), doc })
+}
+
+/// A user-space rectangle (left, bottom, right, top) as page fractions
+/// (left, top, right, bottom) through `a`.
+fn to_fracs(a: &Affine, r: [f32; 4]) -> [f32; 4] {
+    let p = apply(a, [r[0], r[1]]);
+    let q = apply(a, [r[2], r[3]]);
+    rect_from_corners(p, q)
+}
 
 /// Left, top, right, bottom from two opposite corners in page fractions.
 fn rect_from_corners(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
@@ -165,6 +260,163 @@ pub async fn paragraph_fallback(
         .await
 }
 
+/// A block opened for typing.
+#[derive(Serialize)]
+pub struct LiveOpenView {
+    pub changed: Changed,
+    /// Its text, in logical order.
+    pub text: String,
+    pub rtl: bool,
+    /// User space to page fractions (top-left origin, /Rotate applied).
+    pub to_frac: Affine,
+}
+
+/// The open block laid out with new text.
+#[derive(Serialize)]
+pub struct LiveView {
+    /// x, y, w, h device px within page_w x page_h; w == 0: nothing drawn.
+    pub area: [u32; 4],
+    /// User space.
+    pub caret: Caret,
+    /// Page fractions l, t, r, b.
+    pub over: Vec<[f32; 4]>,
+    pub subs: Vec<Substitution>,
+    /// The shared buffer's id; 0 when no pixels come.
+    pub msg: u64,
+    pub set_ms: f64,
+    pub render_ms: f64,
+}
+
+const NOT_OPEN: &str = "no paragraph is open";
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// Opens paragraph `id` on `page` for typing: the page is drawn again
+/// without it (the hole), outside the undo history.
+#[tauri::command]
+pub async fn para_open(app: tauri::AppHandle, doc: DocId, page: u32, id: String) -> Result<LiveOpenView, String> {
+    let a = app.clone();
+    with_session(app, doc, move |engine, s| {
+        if !a.state::<Readers>().idle(doc) {
+            return Err("the document is being read (an export or an agent): try again when that is done".into());
+        }
+        let f = engine.to_fractions(doc, page, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]).map_err(|e| e.to_string())?;
+        let to_frac = affine_from(f[0], f[1], f[2]);
+        let before = s.live_page();
+        let block = match s.open_live(page, &id) {
+            Ok(b) => b,
+            Err(e) => {
+                // A block open before was closed: show its page whole again.
+                if let Some(p) = before {
+                    changed(engine, doc, s, vec![p], None)?;
+                }
+                return Err(e.to_string());
+            }
+        };
+        a.state::<LiveAffine>().lock().insert(doc, (block.page, to_frac));
+        let mut pages = vec![block.page];
+        pages.extend(before.filter(|p| *p != block.page));
+        let changed = changed(engine, doc, s, pages, None)?;
+        Ok(LiveOpenView { changed, text: block.text, rtl: block.rtl, to_frac })
+    })
+    .await
+}
+
+/// Lays the open block out with `text` and `style`. Its pixels, cropped
+/// from a page of `page_w` x `page_h` device px, are posted as shared
+/// buffer `msg` (Windows; none when `msg` is 0 or nothing is drawn).
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn para_live(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    doc: DocId,
+    text: String,
+    style: Option<StylePatch>,
+    page_w: u32,
+    page_h: u32,
+    msg: u64,
+) -> Result<LiveView, String> {
+    let t0 = Instant::now();
+    let a = app.clone();
+    let (set, map) = with_session(app.clone(), doc, move |_, s| {
+        if s.live_page().is_none() {
+            return Err(NOT_OPEN.to_string());
+        }
+        let set = s.live_set(&text, style.as_ref()).map_err(|e| e.to_string())?;
+        let (_, map) = a.state::<LiveAffine>().get(doc).ok_or(NOT_OPEN)?;
+        Ok((set, map))
+    })
+    .await?;
+    let set_ms = ms(t0);
+    let over = set.over.iter().map(|r| to_fracs(&map, *r)).collect();
+    let mut view = LiveView { area: [0; 4], caret: set.caret, over, subs: set.subs, msg: 0, set_ms, render_ms: 0.0 };
+    // Rendered after the session's lock is let go.
+    let job = crop(&map, set.area, page_w, page_h, 2).zip(set.pdf);
+    #[cfg(windows)]
+    if let (Some((spec, pdf)), true) = (job, msg != 0) {
+        let t1 = Instant::now();
+        let engine = app.state::<crate::AppState>().engine.clone();
+        let snip = tauri::async_runtime::spawn_blocking(move || engine.render_snippet(pdf, spec))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        view.render_ms = ms(t1);
+        let meta = format!(
+            r#"{{"id":{msg},"w":{},"h":{},"render_us":{},"queued_us":{}}}"#,
+            snip.w, snip.h, snip.render_us, snip.queued_us
+        );
+        view.area = [spec.x, spec.y, snip.w, snip.h];
+        let rgba = snip.rgba;
+        webview
+            .with_webview(move |pw| {
+                if let Err(e) = crate::shm::post_rgba(pw, &rgba, &meta) {
+                    log::error!("posting shared buffer failed: {e}");
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        view.msg = msg;
+    }
+    #[cfg(not(windows))]
+    let _ = (&webview, job, msg);
+    Ok(view)
+}
+
+/// Closes the open block with `text` and `style` (left out: as they are):
+/// one undo step, none when nothing changed.
+#[tauri::command]
+pub async fn para_commit(
+    app: tauri::AppHandle,
+    doc: DocId,
+    text: Option<String>,
+    style: Option<StylePatch>,
+) -> Result<Changed, String> {
+    with_session(app, doc, move |engine, s| {
+        let page = s.live_page().ok_or(NOT_OPEN)?;
+        let r = s.commit_live(text.as_deref(), style.as_ref());
+        // Shown either way: a refused commit still closes the block.
+        let c = changed(engine, doc, s, vec![page], None)?;
+        r.map_err(|e| e.to_string())?;
+        Ok(c)
+    })
+    .await
+}
+
+/// Closes the open block without a change (none open: nothing happens).
+#[tauri::command]
+pub async fn para_cancel(app: tauri::AppHandle, doc: DocId) -> Result<Changed, String> {
+    with_session(app, doc, move |engine, s| {
+        let Some(page) = s.live_page() else {
+            return Ok(Changed { status: s.status(), pages: Vec::new(), id: None, info: None });
+        };
+        s.cancel_live().map_err(|e| e.to_string())?;
+        changed(engine, doc, s, vec![page], None)
+    })
+    .await
+}
+
 /// Starts a new paragraph at line `line` on `page`.
 #[tauri::command]
 pub async fn paragraph_split(app: tauri::AppHandle, doc: DocId, page: u32, line: String) -> Result<Changed, String> {
@@ -200,5 +452,41 @@ mod tests {
         // Under /Rotate 90 or 270 the corners arrive swapped.
         assert_eq!(rect_from_corners([0.9, 0.1], [0.7, 0.3]), [0.7, 0.1, 0.9, 0.3]);
         assert_eq!(rect_from_corners([0.1, 0.2], [0.5, 0.6]), [0.1, 0.2, 0.5, 0.6]);
+    }
+
+    #[test]
+    fn readers_and_an_open_block_exclude_each_other() {
+        let r = Readers::default();
+        assert!(r.idle(7));
+        // A block is open: no reader starts.
+        assert_eq!(r.begin(7, true), Err(BLOCK_OPEN.to_string()));
+        assert!(r.idle(7));
+        // Readers at work: no block opens until the last ends.
+        r.begin(7, false).unwrap();
+        r.begin(7, false).unwrap();
+        assert!(!r.idle(7) && r.idle(8));
+        r.end(7);
+        assert!(!r.idle(7));
+        r.end(7);
+        assert!(r.idle(7));
+        r.end(7);
+        assert!(r.idle(7));
+    }
+
+    #[test]
+    fn over_rects_become_fractions() {
+        use edits_core::snippet::affine_from;
+        // 600 x 800 pt, user space up, fractions down.
+        let id = affine_from([0.0, 1.0], [1.0 / 600.0, 1.0], [0.0, 1.0 - 1.0 / 800.0]);
+        let f = to_fracs(&id, [60.0, 80.0, 300.0, 400.0]);
+        assert!(f[0] < f[2] && f[1] < f[3], "{f:?}");
+        assert!((f[0] - 0.1).abs() < 1e-4 && (f[1] - 0.5).abs() < 1e-4, "{f:?}");
+        assert!((f[2] - 0.5).abs() < 1e-4 && (f[3] - 0.9).abs() < 1e-4, "{f:?}");
+        // /Rotate 90: x goes down, y goes right.
+        let r90 = affine_from([0.0, 0.0], [0.0, 1.0 / 600.0], [1.0 / 800.0, 0.0]);
+        let f = to_fracs(&r90, [60.0, 80.0, 300.0, 400.0]);
+        assert!(f[0] < f[2] && f[1] < f[3], "{f:?}");
+        assert!((f[0] - 0.1).abs() < 1e-4 && (f[1] - 0.1).abs() < 1e-4, "{f:?}");
+        assert!((f[2] - 0.5).abs() < 1e-4 && (f[3] - 0.5).abs() < 1e-4, "{f:?}");
     }
 }
