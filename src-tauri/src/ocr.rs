@@ -224,8 +224,9 @@ fn run_thread(app: tauri::AppHandle) {
             },
             None => None,
         };
+        // The guard is kept through the commit below: a block opened in
+        // between would be closed by it.
         let result = page.map(|p| read_page(&engine, &ocr.models, doc, p, &options.options(), skip_text));
-        drop(reading);
 
         let mut g = ocr.lock();
         let Some(j) = g.jobs.iter_mut().find(|j| j.run == run) else {
@@ -272,6 +273,7 @@ fn run_thread(app: tauri::AppHandle) {
                 ready.insert(run, (Vec::new(), Instant::now()));
             }
         }
+        drop(reading);
         let finished = finished || error.is_some();
         if finished {
             ready.remove(&run);

@@ -104,6 +104,45 @@ pub fn crop(a: &Affine, area: [f32; 4], page_w: u32, page_h: u32, pad: u32) -> O
     Some(SnippetSpec { page_w, page_h, x, y, w, h })
 }
 
+/// Snippets are drawn at most this many device pixels per point: at higher
+/// zoom the view stretches them (a 400% view would otherwise send tens of
+/// megabytes per key).
+pub const MAX_SNIPPET_SCALE: f32 = 3.0;
+
+/// [`crop`] on the page drawn no finer than [`MAX_SNIPPET_SCALE`] and small
+/// enough that the crop fits in MAX_TILE_SIDE. The page may be drawn smaller
+/// than `page_w` x `page_h`; the spec's `page_w` and `page_h` say how large.
+pub fn crop_fit(a: &Affine, area: [f32; 4], page_w: u32, page_h: u32, pad: u32) -> Option<SnippetSpec> {
+    let [x0, y0, x1, y1] = area;
+    if !(x1 > x0 && y1 > y0) || page_w == 0 || page_h == 0 {
+        return None;
+    }
+    let (pw, ph) = (page_w as f32, page_h as f32);
+    // Device pixels per point along user x and user y.
+    let scale = (a[0] * pw).hypot(a[1] * ph).max((a[2] * pw).hypot(a[3] * ph));
+    let mut k: f32 = 1.0;
+    if scale.is_finite() && scale > MAX_SNIPPET_SCALE {
+        k = MAX_SNIPPET_SCALE / scale;
+    }
+    // The area's extent on the page, as fractions clamped to it.
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for p in [[x0, y0], [x1, y0], [x0, y1], [x1, y1]] {
+        let f = apply(a, p);
+        for i in 0..2 {
+            lo[i] = lo[i].min(f[i].clamp(0.0, 1.0));
+            hi[i] = hi[i].max(f[i].clamp(0.0, 1.0));
+        }
+    }
+    let ext = ((hi[0] - lo[0]) * pw).max((hi[1] - lo[1]) * ph);
+    // Room for the padding and the rounding out to whole pixels.
+    let room = MAX_TILE_SIDE as f32 - 2.0 * pad as f32 - 4.0;
+    if ext.is_finite() && ext * k > room && room > 0.0 {
+        k = room / ext;
+    }
+    let side = |v: f32| ((v * k).round() as u32).clamp(1, MAX_PAGE_SIDE);
+    crop(a, area, side(pw), side(ph), pad)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +178,28 @@ mod tests {
         let big = crop(&id, [0.0, 0.0, 600.0, 800.0], 12000, 16000, 0).unwrap();
         assert_eq!((big.w, big.h), (MAX_TILE_SIDE, MAX_TILE_SIDE));
         assert_eq!(apply(&r90, [600.0, 800.0]), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn crop_fit_caps_the_scale_and_the_side() {
+        let id = affine_from([0.0, 1.0], [1.0 / 600.0, 1.0], [0.0, 1.0 - 1.0 / 800.0]);
+        let area = [100.0, 700.0, 200.0, 750.0];
+        // 2 px/pt: as `crop`.
+        assert_eq!(crop_fit(&id, area, 1200, 1600, 2), crop(&id, area, 1200, 1600, 2));
+        // 8 px/pt: drawn at 3 px/pt, on a page of 1800 x 2400.
+        let s = crop_fit(&id, area, 4800, 6400, 2).unwrap();
+        assert_eq!((s.page_w, s.page_h), (1800, 2400));
+        assert_eq!((s.x, s.y, s.w, s.h), (298, 148, 304, 154));
+        // A full-width block at 8 px/pt fits, and covers the same fractions.
+        let wide = [0.0, 0.0, 600.0, 800.0];
+        let s = crop_fit(&id, wide, 4800, 6400, 2).unwrap();
+        assert!(s.w <= MAX_TILE_SIDE && s.h <= MAX_TILE_SIDE, "{s:?}");
+        assert_eq!((s.w, s.h), (s.page_w, s.page_h));
+        // A large page at 3 px/pt still fits a tile.
+        let big = affine_from([0.0, 1.0], [1.0 / 3000.0, 1.0], [0.0, 1.0 - 1.0 / 3000.0]);
+        let s = crop_fit(&big, [0.0, 0.0, 3000.0, 3000.0], 9000, 9000, 2).unwrap();
+        assert!(s.w <= MAX_TILE_SIDE && s.h <= MAX_TILE_SIDE, "{s:?}");
+        assert_eq!(crop_fit(&id, [100.0, 700.0, 100.0, 750.0], 1200, 1600, 2), None);
     }
 
     #[test]

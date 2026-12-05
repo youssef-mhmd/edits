@@ -775,7 +775,7 @@ export class TextEdits {
       return;
     }
     live.drawnSeq = view.seq;
-    drawSnippet(live.snip, data, view.area, out.w, out.h);
+    drawSnippet(live.snip, data, view.area, view.page[0] || out.w, view.page[1] || out.h);
     live.lastDrawn = out.text;
     this.drawnText = out.text;
     this.stats.drawn++;

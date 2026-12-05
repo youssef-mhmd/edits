@@ -122,7 +122,7 @@ pub async fn export_doc(
     options: ExportOptions,
 ) -> Result<Exported, String> {
     // Never pictures or text of a page with a paragraph's hole in it.
-    let _reading = crate::textedit::reading(&app, doc)?;
+    let _reading = crate::textedit::begin_reading(&app, doc).await?;
     let stop = Arc::new(AtomicBool::new(false));
     app.state::<ExportState>().0.lock().unwrap_or_else(|e| e.into_inner()).insert(doc, stop.clone());
     let app2 = app.clone();

@@ -10,7 +10,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use edits_core::snippet::{affine_from, crop};
+use edits_core::snippet::{affine_from, crop_fit};
 use edits_core::{DocId, Engine, PageSize};
 use edits_edit::Session;
 use edits_edit::session::Paragraph;
@@ -148,7 +148,7 @@ fn type_block(
             let l = s.live_set(&text, None).map_err(|e| e.to_string())?;
             let (mut render, mut drawn) = (0, false);
             if let Some(pdf) = l.pdf.clone()
-                && let Some(spec) = crop(&aff, l.area, pw, ph, 2)
+                && let Some(spec) = crop_fit(&aff, l.area, pw, ph, 2)
             {
                 let t1 = Instant::now();
                 engine.render_snippet(pdf, spec).map_err(|e| format!("snippet render: {e}"))?;

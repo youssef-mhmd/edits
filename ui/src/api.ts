@@ -740,7 +740,11 @@ export interface LiveOpen {
 /** The open paragraph laid out: `area` is x, y, w, h device px (w 0: nothing
  * drawn), `over` page fractions (left, top, right, bottom). */
 export interface LiveView {
+  /** x, y, w, h device px within `page`. */
   area: number[];
+  /** The page size the snippet was drawn for (smaller than the view's at
+   * high zoom: the canvas stretches it). */
+  page: number[];
   caret: Caret;
   over: number[][];
   subs: Substitution[];

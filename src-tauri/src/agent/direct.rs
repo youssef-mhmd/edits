@@ -33,7 +33,7 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
     let tab = args["tab"].as_u64().ok_or("missing argument `tab`")? as u32;
     let doc = app.state::<super::host::AgentState>().doc_of(tab)?;
     // Never a page with a paragraph's hole in it.
-    let _reading = crate::textedit::reading(app, doc)?;
+    let _reading = crate::textedit::begin_reading(app, doc).await?;
     let engine = app.state::<crate::AppState>().engine.clone();
     let e2 = engine.clone();
     let info = blocking(move || e2.info(doc).map_err(|e| e.to_string())).await?;
@@ -337,7 +337,7 @@ pub async fn agent_find(
     page: u32,
     query: String,
 ) -> Result<Vec<Vec<[f32; 4]>>, String> {
-    let reading = crate::textedit::reading(&app, doc)?;
+    let reading = crate::textedit::begin_reading(&app, doc).await?;
     let engine = state.engine.clone();
     blocking(move || {
         let _reading = reading;

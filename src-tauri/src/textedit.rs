@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use edits_core::DocId;
-use edits_core::snippet::{Affine, affine_from, apply, crop};
+use edits_core::snippet::{Affine, affine_from, apply, crop_fit};
 use edits_edit::{Caret, StylePatch, Substitution};
 use serde::Serialize;
 use tauri::Manager;
@@ -93,6 +93,13 @@ pub fn reading(app: &tauri::AppHandle, doc: DocId) -> Result<Reading, String> {
     let readers = app.state::<Readers>();
     edits.with_live(doc, |live| readers.begin(doc, live))?;
     Ok(Reading { app: app.clone(), doc })
+}
+
+/// [`reading`] for async commands: the sessions' lock may be held a while
+/// (a save, a rebuild), so it is taken on a blocking thread.
+pub async fn begin_reading(app: &tauri::AppHandle, doc: DocId) -> Result<Reading, String> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || reading(&app, doc)).await.map_err(|e| e.to_string())?
 }
 
 /// A user-space rectangle (left, bottom, right, top) as page fractions
@@ -259,8 +266,11 @@ pub struct LiveOpenView {
 /// The open block laid out with new text.
 #[derive(Serialize)]
 pub struct LiveView {
-    /// x, y, w, h device px within page_w x page_h; w == 0: nothing drawn.
+    /// x, y, w, h device px within `page`; w == 0: nothing drawn.
     pub area: [u32; 4],
+    /// The page size the snippet was drawn for: the view's, or smaller at
+    /// high zoom (the view stretches it).
+    pub page: [u32; 2],
     /// User space.
     pub caret: Caret,
     /// Page fractions l, t, r, b.
@@ -340,7 +350,8 @@ pub async fn para_open(app: tauri::AppHandle, doc: DocId, page: u32, id: String)
 }
 
 /// Lays the open block out with `text` and `style`. Its pixels, cropped
-/// from a page of `page_w` x `page_h` device px, are posted as shared
+/// from a page of `page_w` x `page_h` device px (drawn smaller at high
+/// zoom, `LiveView::page`), are posted as shared
 /// buffer `msg` (Windows; none when `msg` is 0 or nothing is drawn).
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -370,6 +381,7 @@ pub async fn para_live(
     let over = set.over.iter().map(|r| to_fracs(&map, *r)).collect();
     let mut view = LiveView {
         area: [0; 4],
+        page: [page_w, page_h],
         caret: set.caret,
         over,
         subs: set.subs,
@@ -380,7 +392,7 @@ pub async fn para_live(
         seq,
     };
     // Rendered after the session's lock is let go.
-    let job = crop(&map, set.area, page_w, page_h, 2).zip(set.pdf);
+    let job = crop_fit(&map, set.area, page_w, page_h, 2).zip(set.pdf);
     #[cfg(windows)]
     if let (Some((spec, pdf)), true) = (job, msg != 0) {
         let t1 = Instant::now();
@@ -410,6 +422,7 @@ pub async fn para_live(
                 match posted {
                     Ok(()) => {
                         view.area = [spec.x, spec.y, w, h];
+                        view.page = [spec.page_w, spec.page_h];
                         view.msg = msg;
                     }
                     Err(e) => {
