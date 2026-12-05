@@ -245,21 +245,6 @@ pub async fn paragraph_set(
     .await
 }
 
-/// The letters `text` would set in a face other than the paragraph's first,
-/// with each face's family, for the editor's note. Reads only.
-#[tauri::command]
-pub async fn paragraph_fallback(
-    app: tauri::AppHandle,
-    doc: DocId,
-    page: u32,
-    id: String,
-    text: String,
-    style: Option<StylePatch>,
-) -> Result<Vec<Substitution>, String> {
-    with_session(app, doc, move |_, s| s.fallback_fonts(page, &id, &text, style.as_ref()).map_err(|e| e.to_string()))
-        .await
-}
-
 /// A block opened for typing.
 #[derive(Serialize)]
 pub struct LiveOpenView {

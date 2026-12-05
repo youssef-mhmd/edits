@@ -1099,6 +1099,8 @@
       const v = tab?.viewer;
       if (!tab || !v) return;
       try {
+        // A paragraph being typed is written first.
+        await v.textEdits.finish();
         const c = await fn(v.info.doc);
         changed(tabId, c);
       } catch (e) {
@@ -1114,7 +1116,13 @@
     const tab = active;
     const v = tab?.viewer;
     if (!tab || !v || busy) return;
-    editQueue = editQueue.then(() => fn(tab, v).catch((e) => void (error = String(e))));
+    // A paragraph being typed is written first.
+    editQueue = editQueue.then(() =>
+      v.textEdits
+        .finish()
+        .then(() => fn(tab, v))
+        .catch((e) => void (error = String(e))),
+    );
   }
 
   function markup(kind: MarkupKind) {
@@ -1777,6 +1785,8 @@
       path = normalize(path);
     }
     try {
+      // A paragraph being typed is saved with the rest.
+      await v.textEdits.finish();
       const r = await saveDoc(v.info.doc, path);
       patchTab(tab.id, {
         path: r.path,
@@ -2262,7 +2272,7 @@
         <div class="qat" role="toolbar" aria-label={t("rib.quick")}>
           <button
             onclick={() => saveActive(false)}
-            disabled={!active?.dirty}
+            disabled={!active?.dirty && !editPara}
             title={t("save.saveTitle")}
             aria-label={t("save.save")}
           >
@@ -2551,7 +2561,7 @@
               <button
                 class="big"
                 onclick={() => saveActive(false)}
-                disabled={!active?.dirty}
+                disabled={!active?.dirty && !editPara}
                 title={t("save.saveTitle")}
               >
                 <Icon name="save" />{t("save.save")}

@@ -419,6 +419,12 @@ export class Viewer {
     doc: () => this.info.doc,
     zoom: () => this._zoom,
     layer: (i) => this.views.get(i)?.ilayer ?? null,
+    pagePixels: (i) => {
+      const b = this.boxes.get(i);
+      if (!b) return null;
+      // The layer is laid unturned and turned with CSS (`orientLayer`).
+      return this._rotation % 2 ? { w: b.ph, h: b.pw } : { w: b.pw, h: b.ph };
+    },
     changed: (c) => this.onItemsChanged(c),
     error: (e) => this.onError(e),
     editing: (p) => this.onParagraph(p),
@@ -819,6 +825,8 @@ export class Viewer {
     for (const [i, v] of this.views) {
       if (this.boxes.has(i)) this.place(i, v);
     }
+    // A paragraph being typed is drawn again at the new scale.
+    this.textEdits.rezoom();
   }
 
   private place(i: number, v: PageView) {

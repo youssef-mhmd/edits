@@ -1,23 +1,32 @@
-// Editing text already on a page (M7). Pointing shows the paragraph under
-// the pointer; a click opens it for writing in place, set as the page sets
-// it; leaving the editor gives the paragraph its new text (one undo step).
-// The page is then drawn again from the document, so what shows is what is
-// saved. While a paragraph is open, the Format tab (ParaBar) changes its
-// font, size, style, colour and alignment; the editor shows the new look at
-// once and the change goes with the text. Paragraph geometry is in page
-// fractions, sizes in points.
+// Editing text already on a page (M7, M11). Pointing shows the paragraph
+// under the pointer; a click opens it for typing. The engine takes the block
+// off the page (the hole) and draws it again for every change: a hidden
+// textarea takes the keys, and each state is laid out and rendered by the
+// engine as a small snippet over the hole, one request at a time, only the
+// newest state sent. Ctrl+Enter or leaving the editor gives the paragraph
+// its new text (one undo step); Escape puts it back as it was. While a
+// paragraph is open, the Format tab (ParaBar) changes its font, size, style,
+// colour and alignment, and the snippet shows the new look. Recognised text
+// on scans keeps a visible textarea and is written by `scanSet`. Paragraph
+// geometry is in page fractions, sizes in points.
 
 import {
-  paragraphFallback,
+  paraCancel,
+  paraCommit,
+  paraLive,
+  paraOpen,
   paragraphJoin,
-  paragraphSet,
   paragraphSplit,
   paragraphsPage,
   scanSet,
+  type Caret,
   type Changed,
+  type LiveOpen,
+  type LiveView,
   type ParaStylePatch,
   type ParagraphView,
   type Substitution,
+  type TileData,
 } from "./api";
 import { t, type Key } from "./i18n.svelte";
 import { iconSvg } from "./icons";
@@ -31,6 +40,8 @@ export interface TextEditHost {
   zoom(): number;
   /** The layer over page `i` (in page fractions), or null when not shown. */
   layer(i: number): HTMLDivElement | null;
+  /** Page `i`'s size in device pixels, as its layer is laid (view rotation not applied). */
+  pagePixels(i: number): { w: number; h: number } | null;
   changed(c: Changed): void;
   error(e: unknown): void;
   /** The paragraph open for writing, with its look so far; null when none is. */
@@ -42,13 +53,20 @@ export interface TextEditHost {
 /** Controls that work on the open paragraph: focus there does not close it. */
 const BAR = ".parabar";
 
-/** How long the note waits after the last change before asking the engine. */
-const NOTE_WAIT = 150;
 /** Letters of the scripts `edits_text::joins` names: the engine never sets them in the file's font. */
 const JOINING =
   /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Nko}\p{Script=Mongolian}\p{Script=Mandaic}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}]/u;
 
+/** The answer `para_live` gives when the block was closed by something else. */
+const NOT_OPEN = "no paragraph is open";
+/** `para_open` is refused for a while when the page is being read (OCR): tries and the wait between. */
+const OPEN_TRIES = 8;
+const OPEN_WAIT = 400;
+/** How long the last snippet stays after a commit, while the page is drawn again. */
+const LINGER = 400;
+
 const pct = (v: number) => `${(v * 100).toFixed(4)}%`;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** How far around a line (page fraction) still counts as on it. */
 const NEAR = 0.004;
@@ -96,23 +114,72 @@ function above(paras: ParagraphView[], p: ParagraphView): ParagraphView | null {
   return best;
 }
 
+/** A request out to the engine: what it was sent with. */
+interface Out {
+  seq: number;
+  text: string;
+  /** The newest change it holds. */
+  change: number;
+  w: number;
+  h: number;
+}
+
+/** The engine side of an open paragraph (none for recognised text on scans). */
+interface Live {
+  /** The block's text when it was opened, in logical order. */
+  base: string;
+  rtl: boolean;
+  toFrac: number[];
+  snip: HTMLCanvasElement;
+  /** The last request's number, and the newest drawn. */
+  seq: number;
+  drawnSeq: number;
+  out: Out | null;
+  /** Changed since the request out was sent. */
+  dirty: boolean;
+  /** Changes so far, and those not yet drawn (number, time). */
+  change: number;
+  waiting: { n: number; t: number }[];
+  caret: Caret | null;
+  over: number[][];
+  subs: Substitution[];
+  lastDrawn: string | null;
+  /** The page size the last request was sent for. */
+  size: { w: number; h: number } | null;
+}
+
+interface Editing {
+  page: number;
+  para: ParagraphView;
+  area: HTMLTextAreaElement;
+  note: HTMLDivElement;
+  style: ParaStylePatch;
+  live: Live | null;
+}
+
+/** Times from a change to a snippet at least that new being drawn. */
+interface Stats {
+  sent: number;
+  drawn: number;
+  stale: number;
+  lat: number[];
+}
+
 export class TextEdits {
   private pages = new Map<number, Promise<ParagraphView[]>>();
   /** The outlines of the paragraph under the pointer, and its split marks. */
   private hovered: { page: number; id: string; boxes: HTMLElement[] } | null = null;
-  private editing: {
-    page: number;
-    para: ParagraphView;
-    area: HTMLTextAreaElement;
-    note: HTMLDivElement;
-    style: ParaStylePatch;
-  } | null = null;
-  /** The engine's last answer for the note, and what it was asked for. */
-  private fallback: { key: string; subs: Substitution[] } | null = null;
-  private noteTimer: ReturnType<typeof setTimeout> | undefined;
-  private noteBusy = false;
-  /** Newer text came while a request was out: ask again when it ends. */
-  private noteAgain = false;
+  private editing: Editing | null = null;
+  /** The last close (commit or cancel): settles once its change is shown. */
+  private closing: Promise<void> = Promise.resolve();
+  private closingNow = 0;
+  /** Presses on the page, one after another (an open waits for the last close). */
+  private queue: Promise<void> = Promise.resolve();
+  private stats: Stats = { sent: 0, drawn: 0, stale: 0, lat: [] };
+  /** The last open paragraph's text drawn last (kept after it closes, for tests). */
+  private drawnText: string | null = null;
+  /** A paragraph is being opened: no outlines meanwhile. */
+  private opening = false;
 
   constructor(private host: TextEditHost) {}
 
@@ -139,8 +206,9 @@ export class TextEdits {
 
   /** Shows the lines of the paragraph under the pointer. */
   async hover(page: number, fx: number, fy: number) {
-    if (this.editing) return;
+    if (this.editing || this.opening) return;
     const p = await this.at(page, fx, fy).catch(() => null);
+    if (this.editing || this.opening) return;
     const layer = this.host.layer(page);
     if (!p || !layer) {
       // The pointer on a split mark keeps its paragraph shown.
@@ -192,26 +260,36 @@ export class TextEdits {
     this.hovered = null;
   }
 
+  /** Runs `fn` after the presses before it. */
+  private serial(fn: () => Promise<void>): Promise<void> {
+    const run = this.queue.then(fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
   /** Alt+click: on a line that is not its paragraph's first, starts a new
    * paragraph there; on a first line, joins that paragraph to the one right
    * above it. */
-  async regroup(page: number, fx: number, fy: number) {
-    this.finish();
-    let paras: ParagraphView[];
-    try {
-      paras = await this.paragraphs(page);
-    } catch (e) {
-      this.host.error(e);
-      return;
-    }
-    const hit = lineAt(paras, fx, fy);
-    if (!hit) return;
-    if (hit.line > 0) {
-      this.split(page, hit.para.lines[hit.line].key);
-      return;
-    }
-    const upper = above(paras, hit.para);
-    if (upper) this.apply(page, paragraphJoin(this.host.doc(), page, upper.id, hit.para.id));
+  regroup(page: number, fx: number, fy: number): Promise<void> {
+    const closed = this.finish();
+    return this.serial(async () => {
+      await closed;
+      let paras: ParagraphView[];
+      try {
+        paras = await this.paragraphs(page);
+      } catch (e) {
+        this.host.error(e);
+        return;
+      }
+      const hit = lineAt(paras, fx, fy);
+      if (!hit) return;
+      if (hit.line > 0) {
+        this.split(page, hit.para.lines[hit.line].key);
+        return;
+      }
+      const upper = above(paras, hit.para);
+      if (upper) this.apply(page, paragraphJoin(this.host.doc(), page, upper.id, hit.para.id));
+    });
   }
 
   private split(page: number, line: string) {
@@ -229,29 +307,228 @@ export class TextEdits {
   }
 
   /** Opens the paragraph under the pointer for writing. */
-  async down(page: number, fx: number, fy: number) {
-    this.finish();
-    let p: ParagraphView | null;
-    try {
-      p = await this.at(page, fx, fy);
-    } catch (e) {
-      this.host.error(e);
-      return;
-    }
-    if (!p) {
-      // A scan whose text is not recognised yet: offer to recognise it.
-      const all = await this.paragraphs(page).catch(() => null);
-      if (all && all.length === 0) this.host.noText(page);
-      return;
-    }
-    if (p.refused) {
-      this.host.error(refusal(p));
-      return;
-    }
-    this.open(page, p);
+  down(page: number, fx: number, fy: number): Promise<void> {
+    const closed = this.finish();
+    return this.serial(async () => {
+      await closed;
+      let p: ParagraphView | null;
+      try {
+        p = await this.at(page, fx, fy);
+      } catch (e) {
+        this.host.error(e);
+        return;
+      }
+      if (!p) {
+        // A scan whose text is not recognised yet: offer to recognise it.
+        const all = await this.paragraphs(page).catch(() => null);
+        if (all && all.length === 0) this.host.noText(page);
+        return;
+      }
+      if (p.refused) {
+        this.host.error(refusal(p));
+        return;
+      }
+      if (p.scan) this.openScan(page, p);
+      else await this.openLive(page, p);
+    });
   }
 
-  private open(page: number, p: ParagraphView) {
+  /** The note that names the fonts the text is set in. */
+  private makeNote(p: ParagraphView): HTMLDivElement {
+    const note = document.createElement("div");
+    note.className = "tnote";
+    note.style.left = pct(p.rect[0]);
+    note.style.bottom = `calc(${pct(1 - p.rect[1])} + 6px)`;
+    return note;
+  }
+
+  /** The keys every editor shares: Escape, Ctrl+Enter, and leaving it. */
+  private keys(area: HTMLTextAreaElement, escape: () => void) {
+    area.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") escape();
+      else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void this.finish();
+    });
+    area.addEventListener("mousedown", (e) => e.stopPropagation());
+    area.addEventListener("blur", (e) => {
+      if (this.editing?.area === area && !inBar(e.relatedTarget)) void this.finish();
+    });
+  }
+
+  /** Opens `p` for typing: the engine draws it, the textarea is hidden. */
+  private async openLive(page: number, p: ParagraphView) {
+    if (!this.host.layer(page)) return;
+    this.clearHover();
+    this.opening = true;
+    try {
+      await this.openLiveNow(page, p);
+    } finally {
+      this.opening = false;
+    }
+  }
+
+  private async openLiveNow(page: number, p: ParagraphView) {
+    const doc = this.host.doc();
+    const redraw = (c: Changed) => this.host.changed(c);
+    let open: LiveOpen | null = null;
+    for (let k = 1; !open; k++) {
+      try {
+        open = await paraOpen(doc, page, p.id, redraw);
+      } catch (e) {
+        // The page is being read (OCR): it is free again in a moment.
+        if (String(e).includes("try again") && k < OPEN_TRIES) await sleep(OPEN_WAIT);
+        else {
+          this.host.error(e);
+          return;
+        }
+      }
+    }
+    this.host.changed(open.changed);
+    const layer = this.host.layer(page);
+    if (!layer || this.host.doc() !== doc) {
+      // The page went from view while it opened: nothing is typed yet.
+      await paraCancel(doc).then(redraw, (e) => this.host.error(e));
+      return;
+    }
+    const area = document.createElement("textarea");
+    area.className = "tedit live";
+    area.setAttribute("aria-label", t("etext.live"));
+    area.value = open.text;
+    area.spellcheck = false;
+    area.dir = open.rtl ? "rtl" : "ltr";
+    const st = area.style;
+    // Where the paragraph starts, so an IME's window opens near it.
+    st.left = pct(open.rtl ? p.rect[2] : p.rect[0]);
+    st.top = pct(p.rect[1]);
+    this.look(area, p);
+    const snip = document.createElement("canvas");
+    snip.className = "tsnip";
+    snip.hidden = true;
+    const note = this.makeNote(p);
+    layer.append(snip, note, area);
+    const live: Live = {
+      base: open.text,
+      rtl: open.rtl,
+      toFrac: open.to_frac,
+      snip,
+      seq: 0,
+      drawnSeq: 0,
+      out: null,
+      dirty: false,
+      change: 0,
+      waiting: [],
+      caret: null,
+      over: [],
+      subs: [],
+      lastDrawn: null,
+      size: null,
+    };
+    const ed: Editing = { page, para: p, area, note, style: {}, live };
+    this.editing = ed;
+    this.stats = { sent: 0, drawn: 0, stale: 0, lat: [] };
+    this.drawnText = null;
+    const change = () => {
+      if (this.editing !== ed) return;
+      live.change++;
+      live.waiting.push({ n: live.change, t: performance.now() });
+      this.fontNote();
+      this.send(ed);
+    };
+    area.addEventListener("input", change);
+    area.addEventListener("compositionupdate", change);
+    this.keys(area, () => void this.cancel());
+    this.fontNote();
+    area.focus();
+    this.host.editing(p);
+    this.send(ed);
+  }
+
+  /** Asks the engine for the newest state, unless a request is out (then
+   * it is sent when that one is answered). */
+  private send(ed: Editing) {
+    const live = ed.live;
+    if (!live) return;
+    if (live.out) {
+      live.dirty = true;
+      return;
+    }
+    const size = this.host.pagePixels(ed.page);
+    if (!size) {
+      // Not laid out: sent again by `rezoom`.
+      live.dirty = true;
+      return;
+    }
+    live.dirty = false;
+    const out: Out = { seq: ++live.seq, text: ed.area.value, change: live.change, w: size.w, h: size.h };
+    live.out = out;
+    live.size = size;
+    this.stats.sent++;
+    const style = Object.keys(ed.style).length ? { ...ed.style } : null;
+    paraLive(this.host.doc(), out.text, style, out.w, out.h, out.seq)
+      .then(async ({ view, tile }) => {
+        const data = tile ? await tile : null;
+        if (this.editing !== ed) {
+          data?.release?.();
+          return;
+        }
+        this.answer(ed, out, view, data);
+      })
+      .catch((e) => {
+        if (this.editing !== ed) return;
+        // Something else closed the block (an OCR batch, another change).
+        if (String(e).includes(NOT_OPEN)) void this.closedOutside(ed);
+        // Other errors keep the last snippet.
+        else console.warn("para_live:", e);
+      })
+      .finally(() => {
+        if (live.out === out) live.out = null;
+        if (this.editing !== ed) return;
+        if (live.dirty) this.send(ed);
+        // Gone quiet with an older snippet on show.
+        else if (live.lastDrawn !== ed.area.value) this.stats.stale++;
+      });
+  }
+
+  /** Draws an answer: the snippet, then the caret, the overlaps and the note. */
+  private answer(ed: Editing, out: Out, view: LiveView, data: TileData | null) {
+    const live = ed.live!;
+    if (view.seq < live.drawnSeq) {
+      data?.release?.();
+      return;
+    }
+    live.caret = view.caret;
+    live.over = view.over;
+    live.subs = view.subs;
+    this.fontNote();
+    // Not drawn: the last snippet stays.
+    if (view.render_failed) {
+      data?.release?.();
+      return;
+    }
+    live.drawnSeq = view.seq;
+    drawSnippet(live.snip, data, view.area, out.w, out.h);
+    live.lastDrawn = out.text;
+    this.drawnText = out.text;
+    this.stats.drawn++;
+    const now = performance.now();
+    while (live.waiting.length && live.waiting[0].n <= out.change) {
+      this.stats.lat.push(now - live.waiting.shift()!.t);
+    }
+  }
+
+  /** The view's scale changed: the snippet is drawn again at the new size. */
+  rezoom() {
+    const ed = this.editing;
+    const live = ed?.live;
+    if (!ed || !live) return;
+    const size = this.host.pagePixels(ed.page);
+    if (!size || (live.size && live.size.w === size.w && live.size.h === size.h && !live.dirty)) return;
+    this.send(ed);
+  }
+
+  /** Recognised text on a scan: a visible textarea over the line, written
+   * by covering it (its look is measured on the page). */
+  private openScan(page: number, p: ParagraphView) {
     const layer = this.host.layer(page);
     if (!layer) return;
     this.clearHover();
@@ -270,37 +547,20 @@ export class TextEdits {
     st.width = `calc(${pct(p.rect[2] - p.rect[0])} + ${2 * pad + 1}px)`;
     st.minHeight = `calc(${pct(p.rect[3] - p.rect[1])} + ${2 * pad}px)`;
     st.padding = `${pad}px`;
-    this.look(area, p, layer);
+    this.look(area, p);
+    st.textIndent = `${p.indent * layer.getBoundingClientRect().width}px`;
     const grow = () => {
       area.style.height = "auto";
       area.style.height = `${area.scrollHeight}px`;
     };
-    area.addEventListener("input", () => {
-      grow();
-      this.fontNote();
+    area.addEventListener("input", grow);
+    this.keys(area, () => {
+      area.value = p.text;
+      void this.finish();
     });
-    area.addEventListener("keydown", (e) => {
-      e.stopPropagation();
-      if (e.key === "Escape") {
-        area.value = p.text;
-        if (this.editing) this.editing.style = {};
-        this.finish();
-      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-        this.finish();
-      }
-    });
-    area.addEventListener("mousedown", (e) => e.stopPropagation());
-    area.addEventListener("blur", (e) => {
-      if (!inBar(e.relatedTarget)) this.finish();
-    });
-    // Which font the text will be set in, when it is not the file's own.
-    const note = document.createElement("div");
-    note.className = "tnote";
-    note.style.left = pct(p.rect[0]);
-    note.style.bottom = `calc(${pct(1 - p.rect[1])} + ${pad + 4}px)`;
+    const note = this.makeNote(p);
     layer.append(note, area);
-    this.editing = { page, para: p, area, note, style: {} };
-    this.fallback = null;
+    this.editing = { page, para: p, area, note, style: {}, live: null };
     this.fontNote();
     grow();
     area.focus();
@@ -308,12 +568,11 @@ export class TextEdits {
   }
 
   /** Sets the editor's text in the paragraph's look. */
-  private look(area: HTMLTextAreaElement, p: ParagraphView, layer: HTMLDivElement) {
+  private look(area: HTMLTextAreaElement, p: ParagraphView) {
     const z = this.host.zoom();
     const st = area.style;
     st.fontSize = `${p.size * z}px`;
     st.lineHeight = `${p.spacing * z}px`;
-    st.textIndent = `${p.indent * layer.getBoundingClientRect().width}px`;
     st.fontFamily = `"${p.family}", serif`;
     st.fontWeight = p.bold ? "700" : "400";
     st.fontStyle = p.italic ? "italic" : "normal";
@@ -343,8 +602,7 @@ export class TextEdits {
     if (!ed) return;
     ed.style = { ...ed.style, ...patch };
     const p = this.shown()!;
-    const layer = ed.area.parentElement as HTMLDivElement | null;
-    if (layer) this.look(ed.area, p, layer);
+    this.look(ed.area, p);
     ed.area.dispatchEvent(new Event("input"));
     ed.area.focus();
     this.host.editing(p);
@@ -354,7 +612,7 @@ export class TextEdits {
    * Says which font the text will be set in, as the engine chooses it: the
    * file's own font when it sets at least half the letters (and the face
    * was not changed), else the installed family; and each face letters fall
-   * back to, as the engine names them (asked 150 ms after the last change).
+   * back to, as the engine's last answer names them (`subs`).
    */
   private fontNote() {
     const ed = this.editing;
@@ -375,132 +633,182 @@ export class TextEdits {
     const parts: string[] = [];
     if (!ownPath && p.substitute)
       parts.push(t("etext.substitute", { font: p.pdf_font, family: p.substitute }));
-    const key = this.noteKey();
     // Until the engine answers for the newest text, the last answer stays.
-    if (this.fallback) {
-      for (const sub of this.fallback.subs) {
-        const chars = [...new Set([...sub.chars])];
-        parts.push(
-          t(chars.length === 1 ? "etext.fallback.one" : "etext.fallback.many", {
-            n: chars.length,
-            family: sub.family,
-            chars: chars.slice(0, 6).join(" "),
-          }),
-        );
-      }
+    for (const sub of ed.live?.subs ?? []) {
+      const chars = [...new Set([...sub.chars])];
+      parts.push(
+        t(chars.length === 1 ? "etext.fallback.one" : "etext.fallback.many", {
+          n: chars.length,
+          family: sub.family,
+          chars: chars.slice(0, 6).join(" "),
+        }),
+      );
     }
     if (ed.para.mixed) parts.push(t("etext.mixed"));
     let text = parts.join(" · ");
     if (ed.para.scan) text = t("etext.scan");
     ed.note.textContent = text;
     ed.note.hidden = text === "";
-    if (!this.fallback || this.fallback.key !== key) {
-      clearTimeout(this.noteTimer);
-      this.noteTimer = setTimeout(() => this.askFallback(), NOTE_WAIT);
-    }
-  }
-
-  /** What the fallback note depends on: the open paragraph's text and look. */
-  private noteKey(): string {
-    const ed = this.editing;
-    return ed ? JSON.stringify([ed.page, ed.para.id, ed.area.value, ed.style]) : "";
-  }
-
-  /** Asks the engine which faces the newest text falls back to. One request
-   * at a time; an answer for older text is dropped. */
-  private askFallback() {
-    const ed = this.editing;
-    if (!ed) return;
-    if (this.noteBusy) {
-      this.noteAgain = true;
-      return;
-    }
-    const key = this.noteKey();
-    const text = ed.area.value;
-    const style = Object.keys(ed.style).length ? { ...ed.style } : null;
-    // The file's own text, unchanged, is drawn as it was.
-    if (ed.para.scan || (!ed.para.edited && text === ed.para.text && style === null)) {
-      this.fallback = { key, subs: [] };
-      this.fontNote();
-      return;
-    }
-    this.noteBusy = true;
-    paragraphFallback(this.host.doc(), ed.page, ed.para.id, text, style)
-      .then((subs) => {
-        if (this.editing === ed && this.noteKey() === key) {
-          this.fallback = { key, subs };
-          this.fontNote();
-        }
-      })
-      .catch(() => {
-        // A failed answer must not leave the note naming letters the text no longer has.
-        if (this.editing === ed && this.noteKey() === key) {
-          this.fallback = { key, subs: [] };
-          this.fontNote();
-        }
-      })
-      .finally(() => {
-        this.noteBusy = false;
-        if (this.noteAgain) {
-          this.noteAgain = false;
-          this.askFallback();
-        }
-      });
   }
 
   /** Focus left the Format tab's controls for somewhere other than the editor. */
   barBlur(to: EventTarget | null) {
     const ed = this.editing;
-    if (ed && to !== ed.area && !inBar(to)) this.finish();
+    if (ed && to !== ed.area && !inBar(to)) void this.finish();
   }
 
-  /** Ends writing; gives the paragraph its new text if it changed. The
-   * promise settles once that change is shown (print waits for it). */
-  finish(): Promise<void> {
-    const ed = this.editing;
-    if (!ed) return Promise.resolve();
-    this.editing = null;
-    clearTimeout(this.noteTimer);
-    this.fallback = null;
-    this.host.editing(null);
-    ed.area.remove();
-    ed.note.remove();
-    const text = ed.area.value.replace(/\s+$/, "");
-    const sameText = text === ed.para.text.replace(/\s+$/, "");
+  /** The look changes the reader made, against the paragraph's own. */
+  private styleChange(ed: Editing): ParaStylePatch | null {
     const p = ed.para;
-    const style: ParaStylePatch = {};
     const s = ed.style;
+    const style: ParaStylePatch = {};
     if (s.family !== undefined && s.family !== p.family) style.family = s.family;
     if (s.bold !== undefined && s.bold !== p.bold) style.bold = s.bold;
     if (s.italic !== undefined && s.italic !== p.italic) style.italic = s.italic;
     if (s.size !== undefined && Math.abs(s.size - p.size) > 1e-3) style.size = s.size;
     if (s.align !== undefined && s.align !== p.align) style.align = s.align;
     if (s.color && s.color.some((v, k) => Math.abs(v - p.color[k]) > 1e-3)) style.color = s.color;
-    const restyled = Object.keys(style).length > 0;
-    if (sameText && !restyled) return Promise.resolve();
-    // Recognised text on a scan: covered and written again (its look is
-    // measured on the page).
-    const run = ed.para.scan
-      ? sameText
-        ? Promise.resolve(null)
-        : scanSet(this.host.doc(), ed.page, ed.para.id, text)
-      : paragraphSet(this.host.doc(), ed.page, ed.para.id, sameText ? null : text, restyled ? style : null);
-    return run
-      .then((c) => {
-        if (!c) return;
+    return Object.keys(style).length > 0 ? style : null;
+  }
+
+  /** Runs `close` as the editor's close: `busy` until it settles, and
+   * `finish()` returns it meanwhile. */
+  private closeWith(close: () => Promise<void>): Promise<void> {
+    this.closingNow++;
+    this.closing = close()
+      .catch((e) => this.host.error(e))
+      .finally(() => {
+        this.closingNow--;
+      });
+    return this.closing;
+  }
+
+  /** Ends writing; gives the paragraph its new text if it changed. The
+   * promise settles once that change is shown (print and save wait for it). */
+  finish(): Promise<void> {
+    const ed = this.editing;
+    if (!ed) return this.closing;
+    this.editing = null;
+    ed.area.remove();
+    ed.note.remove();
+    const text = ed.area.value.replace(/\s+$/, "");
+    const live = ed.live;
+    const base = live ? live.base : ed.para.text;
+    const sameText = text === base.replace(/\s+$/, "");
+    const style = this.styleChange(ed);
+    const doc = this.host.doc();
+    if (!live) {
+      // Recognised text on a scan: covered and written again.
+      this.host.editing(null);
+      if (sameText) return this.closing;
+      return this.closeWith(async () => {
+        const c = await scanSet(doc, ed.page, ed.para.id, text);
         this.forget([ed.page]);
         this.host.changed(c);
-      })
-      .catch((e) => this.host.error(e));
+      });
+    }
+    return this.closeWith(async () => {
+      try {
+        // Always sent: the block is closed either way (no undo step when nothing changed).
+        const c = await paraCommit(doc, sameText ? null : text, style, (c) => this.host.changed(c));
+        this.forget([ed.page]);
+        this.host.changed(c);
+      } finally {
+        this.host.editing(null);
+        // The page is drawn again under it meanwhile.
+        setTimeout(() => live.snip.remove(), LINGER);
+      }
+    });
+  }
+
+  /** Escape: the paragraph goes back as it was. */
+  private cancel(): Promise<void> {
+    const ed = this.editing;
+    if (!ed?.live) return this.closing;
+    this.editing = null;
+    const snip = ed.live.snip;
+    return this.closeWith(async () => {
+      try {
+        this.host.changed(await paraCancel(this.host.doc()));
+      } finally {
+        ed.area.remove();
+        ed.note.remove();
+        snip.remove();
+        this.host.editing(null);
+      }
+    });
+  }
+
+  /** The block was closed by another change: the editor goes, nothing is written. */
+  private closedOutside(ed: Editing): Promise<void> {
+    if (this.editing !== ed) return this.closing;
+    this.editing = null;
+    ed.area.remove();
+    ed.note.remove();
+    ed.live?.snip.remove();
+    return this.closeWith(async () => {
+      try {
+        // Nothing is open: this only reads the status. Its page is drawn again.
+        const c = await paraCancel(this.host.doc());
+        this.host.changed({ ...c, pages: [ed.page] });
+      } finally {
+        this.host.editing(null);
+      }
+    });
   }
 
   get busy() {
-    return this.editing !== null;
+    return this.editing !== null || this.closingNow > 0;
+  }
+
+  /** Speed of the open (or last) paragraph's drawing, in ms. */
+  liveStats(): { sent: number; drawn: number; p50: number; p95: number; stale: number } {
+    const s = this.stats;
+    const lat = [...s.lat].sort((a, b) => a - b);
+    const q = (k: number) => (lat.length ? lat[Math.min(lat.length - 1, Math.floor(k * lat.length))] : 0);
+    const r = (v: number) => Math.round(v * 10) / 10;
+    return { sent: s.sent, drawn: s.drawn, p50: r(q(0.5)), p95: r(q(0.95)), stale: s.stale };
+  }
+
+  /** The open paragraph's caret stops (user space), from the last answer. */
+  get caret(): Caret | null {
+    return this.editing?.live?.caret ?? null;
+  }
+
+  /** User space to page fractions for the open paragraph. */
+  get toFrac(): number[] | null {
+    return this.editing?.live?.toFrac ?? null;
+  }
+
+  /** The text of the snippet drawn last (a test hook). */
+  get lastDrawn(): string | null {
+    return this.drawnText;
   }
 }
 
 function inBar(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(BAR) !== null;
+}
+
+/** Draws a snippet's pixels at `area` (device px within a page of `w` x
+ * `h`), or hides the canvas when nothing is drawn. Frees the pixels. */
+function drawSnippet(c: HTMLCanvasElement, data: TileData | null, area: number[], w: number, h: number) {
+  if (!data || area[2] === 0 || area[3] === 0) {
+    data?.release?.();
+    c.width = 0;
+    c.height = 0;
+    c.hidden = true;
+    return;
+  }
+  try {
+    if (c.width !== data.w) c.width = data.w;
+    if (c.height !== data.h) c.height = data.h;
+    c.getContext("2d")!.putImageData(new ImageData(data.rgba, data.w, data.h), 0, 0);
+  } finally {
+    data.release?.();
+  }
+  place(c, [area[0] / w, area[1] / h, (area[0] + data.w) / w, (area[1] + data.h) / h]);
+  c.hidden = false;
 }
 
 /** Places `el` over `r` (page fractions: left, top, right, bottom). */

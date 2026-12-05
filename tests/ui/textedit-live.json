@@ -1,0 +1,126 @@
+[
+  {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button')].find(b => b.getAttribute('aria-label') === label || b.title === label); window.__open = () => { const r = __p.lines[0].rect; const [x, y] = __pp(0, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2); return [x, y, x, y]; }; window.__type = async (s) => { const a = document.querySelector('.tedit'); for (const c of s) { a.value += c; a.dispatchEvent(new Event('input')); await new Promise(r => setTimeout(r, 60)); } }; __viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => window.__p = p.find(q => !q.refused && !q.mixed && q.lines.length >= 2)); 1",
+    "wait": 1500,
+    "log": "[__p.text.slice(0, 40), __p.lines.length]",
+    "shot": "live-0-before"
+  },
+  {
+    "drag": "__open()",
+    "wait": 600,
+    "log": "['1 open', !!document.querySelector('.tedit.live'), getComputedStyle(document.querySelector('.tedit.live')).opacity, !!document.querySelector('.tsnip')]",
+    "expect": ["1 open", true, "0", true]
+  },
+  {
+    "wait": 800,
+    "log": "['2 snippet', document.querySelector('.tsnip').width > 0]",
+    "expect": ["2 snippet", true],
+    "shot": "live-1-open"
+  },
+  {
+    "eval": "__type(' and more')",
+    "wait": 400,
+    "log": "__viewer.textEdits.liveStats()"
+  },
+  {
+    "log": "(() => { const s = __viewer.textEdits.liveStats(); return ['3 typed', s.drawn >= 1, s.stale, s.p95 < 100]; })()",
+    "expect": ["3 typed", true, 0, true],
+    "shot": "live-2-typed"
+  },
+  {
+    "log": "['4 value', document.querySelector('.tedit').value.endsWith(' and more')]",
+    "expect": ["4 value", true]
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); window.__final = a.value + '!'; for (let i = 0; i < 30; i++) { a.value = i === 29 ? __final : __final.slice(0, -1) + 'xyz'.slice(0, i % 4); a.dispatchEvent(new Event('input')); } 1",
+    "wait": 600,
+    "log": "(() => { const e = __viewer.textEdits; const s = e.liveStats(); return ['5 fast', s.stale, e.lastDrawn === document.querySelector('.tedit').value, s.sent < 30]; })()",
+    "expect": ["5 fast", 0, true, true]
+  },
+  {
+    "log": "__viewer.textEdits.liveStats()"
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['6 escaped', !!document.querySelector('.tedit'), !!document.querySelector('.tsnip'), __viewer.textEdits.busy]",
+    "expect": ["6 escaped", false, false, false],
+    "shot": "live-3-escaped"
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__r = p); 1",
+    "wait": 600,
+    "log": "['6 not edited', __r.some(q => q.edited), __r.some(q => q.text === __p.text)]",
+    "expect": ["6 not edited", false, true]
+  },
+  {
+    "drag": "__open()",
+    "wait": 800
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); a.select(); a.value = ''; a.dispatchEvent(new Event('input')); 1",
+    "wait": 400,
+    "log": "['7 empty', document.querySelector('.tsnip').hidden, __viewer.textEdits.caret?.lines.length]",
+    "expect": ["7 empty", true, 1]
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['7 escaped', !!document.querySelector('.tedit'), __viewer.textEdits.busy]",
+    "expect": ["7 escaped", false, false]
+  },
+  {
+    "drag": "__open()",
+    "wait": 800
+  },
+  {
+    "eval": "__type(' edited')",
+    "wait": 200
+  },
+  {
+    "key": "Enter",
+    "ctrl": true,
+    "vk": 13,
+    "wait": 2500,
+    "log": "['8 committed', !!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error']",
+    "expect": ["8 committed", false, "no error"]
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__q = p); 1",
+    "wait": 600,
+    "log": "['8 saved text', __q.filter(q => q.edited).length, (__q.find(q => q.edited)?.text ?? '').endsWith(' edited')]",
+    "expect": ["8 saved text", 1, true],
+    "shot": "live-4-committed"
+  },
+  {
+    "eval": "__btn('Undo').click(); 1",
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__u = p); 1",
+    "wait": 600,
+    "log": "['8 undone', __u.filter(q => q.edited).length]",
+    "expect": ["8 undone", 0]
+  },
+  {
+    "drag": "__open()",
+    "wait": 800
+  },
+  {
+    "eval": "__type(' x')",
+    "wait": 200
+  },
+  {
+    "eval": "__btn('Save').click(); 1",
+    "wait": 2500,
+    "log": "['9 saved', !!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error', !!document.querySelector('.tab .dirty'), !__btn('Undo').disabled]",
+    "expect": ["9 saved", false, "no error", false, false]
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__w = p); 1",
+    "wait": 600,
+    "log": "['9 saved text', __w.some(q => q.text.endsWith(' x'))]",
+    "expect": ["9 saved text", true],
+    "shot": "live-5-saved"
+  }
+]

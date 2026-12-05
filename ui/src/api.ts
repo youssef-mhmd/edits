@@ -716,14 +716,6 @@ export interface Substitution {
   family: string;
   chars: string;
 }
-/** Which faces `text` would fall back to, and for which letters (reads only). */
-export const paragraphFallback = (
-  doc: number,
-  page: number,
-  id: string,
-  text: string,
-  style: ParaStylePatch | null,
-) => invoke<Substitution[]>("paragraph_fallback", { doc, page, id, text, style });
 /** A line's caret stops, user space. `clusters` are `[start, end, x0, x1,
  * level]` in visual order; offsets are UTF-16 code units. */
 export interface CaretLine {

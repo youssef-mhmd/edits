@@ -509,6 +509,29 @@ body,
   pointer-events: none;
 }
 
+/* The typed paragraph is drawn by the engine (the snippet, over its hole);
+   the textarea that takes the keys is not seen. */
+.ilayer > .tedit.live {
+  position: absolute;
+  width: 1px;
+  height: 1em;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  caret-color: transparent;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+  outline: none;
+  pointer-events: none;
+}
+
+.ilayer > .tsnip {
+  position: absolute;
+  pointer-events: none;
+}
+
 .ilayer > .iedit.tedit {
   border-radius: 2px;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);

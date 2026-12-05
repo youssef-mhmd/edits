@@ -319,7 +319,6 @@ pub fn run() {
             state::picture_data_url,
             textedit::paragraphs_page,
             textedit::paragraph_set,
-            textedit::paragraph_fallback,
             textedit::para_open,
             textedit::para_live,
             textedit::para_commit,
