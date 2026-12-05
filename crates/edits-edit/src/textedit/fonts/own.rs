@@ -19,6 +19,41 @@ pub(crate) struct OwnFont {
     pub(crate) kerns: Kerns,
     /// Ligatures the page uses ("fi", "ffl"), longest first.
     pub(crate) ligatures: Ligatures,
+    /// Heights of 'x' and of the alef, as shares of the em, when known:
+    /// fallback faces are scaled to match them.
+    pub(crate) x_height: Option<f32>,
+    pub(crate) alef_height: Option<f32>,
+}
+
+/// The own font is used when it covers at least this share of the new
+/// text's characters other than spaces; below it the block takes an
+/// installed family, so a rewrite does not become a patchwork of faces.
+pub(crate) const OWN_SHARE: f32 = 0.5;
+
+/// The share of `text`'s characters other than whitespace that the own
+/// font can set (`OwnSource`); 1.0 for text with none.
+pub(crate) fn own_share(own: &OwnFont, text: &str) -> f32 {
+    let (mut all, mut set) = (0usize, 0usize);
+    for c in text.chars().filter(|c| !c.is_whitespace()) {
+        all += 1;
+        if own.covers(c) {
+            set += 1;
+        }
+    }
+    if all == 0 { 1.0 } else { set as f32 / all as f32 }
+}
+
+/// The file's own font as the first source of the fallback chain.
+pub(crate) struct OwnSource(pub(crate) Arc<OwnFont>);
+
+impl super::FontSource for OwnSource {
+    fn covers(&self, ch: char, _ctx: &super::Context) -> super::Coverage {
+        if self.0.covers(ch) { super::Coverage::Covered } else { super::Coverage::Missing }
+    }
+
+    fn face(&self) -> super::FaceRef {
+        super::FaceRef::Own(self.0.clone())
+    }
 }
 
 /// The page's fonts by the glyphs that were drawn in them, read once each.
@@ -58,6 +93,9 @@ impl<'a> OwnFonts<'a> {
                     h_scale: run.state.h_scale as f32,
                     kerns,
                     ligatures,
+                    x_height: crate::content::program::x_height(f, &run.font)
+                        .or_else(|| crate::content::base14::x_height(&run.font.name)),
+                    alef_height: crate::content::program::alef_height(f, &run.font),
                 }))
             })
             .clone()
@@ -107,6 +145,12 @@ pub(crate) fn learn_spacing(c: &PageContent, r: Ref) -> (Kerns, Ligatures) {
 }
 
 impl OwnFont {
+    /// The own font draws `ch`. Letters of joining scripts are not taken
+    /// until their forms are learned (stage 5).
+    pub(crate) fn covers(&self, ch: char) -> bool {
+        self.chars.contains_key(&ch) && !edits_text::joins(ch)
+    }
+
     /// `text` can be set in this font: every character but spaces is in it.
     pub(crate) fn sets(&self, text: &str) -> bool {
         text.chars().all(|c| c.is_whitespace() || self.chars.contains_key(&c))

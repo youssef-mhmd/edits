@@ -1,43 +1,91 @@
 //! Installed families that stand in for a file's fonts.
 
-/// The installed family for a PDF font name ("TimesNewRomanPS-BoldMT",
-/// "Calibri,Bold", "CMR10"), and whether it is the same family.
-pub(crate) fn family_for(pdf_name: &str) -> (String, bool) {
-    let faces = crate::session::system_fonts();
-    let base = pdf_name.split(['-', ',', '+']).next().unwrap_or(pdf_name);
-    let squash = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
-    let mut want = squash(base);
-    for suffix in ["psmt", "mt", "ps"] {
-        if want.len() > suffix.len() + 2 && want.ends_with(suffix) {
-            want.truncate(want.len() - suffix.len());
-        }
-    }
-    if let Some(f) = faces.iter().find(|f| squash(&f.family) == want) {
-        return (f.family.clone(), true);
-    }
-    // Known equivalents, then serif or sans by the name.
-    let alias = match want.as_str() {
-        "helvetica" | "arial" | "liberationsans" | "nimbussans" | "nimbussanl" => Some("Arial"),
-        "times" | "timesroman" | "liberationserif" | "nimbusroman" | "nimbusromno9l" => Some("Times New Roman"),
-        "courier" | "liberationmono" | "nimbusmono" => Some("Courier New"),
-        _ => None,
-    };
-    if let Some(a) = alias {
-        return (a.to_string(), true);
-    }
+use super::metric::{metric_families, squashed};
+use super::{Context, Coverage, FaceRef, FontSource};
+
+/// A font's broad look, read from its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Class {
+    Serif,
+    Sans,
+    Mono,
+}
+
+/// Serif, sans or mono by the words of a PDF font name; sans when the name
+/// says nothing.
+pub(crate) fn class_of(pdf_name: &str) -> Class {
+    let want = squashed(pdf_name);
+    let mono = want.contains("mono") || want.contains("courier") || want.starts_with("cmtt");
     let serif =
         ["times", "roman", "serif", "cm", "lm", "georgia", "garamond", "minion", "book", "cambria", "nimbusrom"]
             .iter()
             .any(|k| want.starts_with(k) || want.contains("serif") && !want.contains("sans"));
-    let mono = want.contains("mono") || want.contains("courier") || want.starts_with("cmtt");
-    let fallback = if mono {
-        "Courier New"
+    if mono {
+        Class::Mono
     } else if serif {
-        "Times New Roman"
+        Class::Serif
     } else {
-        "Arial"
+        Class::Sans
+    }
+}
+
+/// The installed family for a PDF font name ("TimesNewRomanPS-BoldMT",
+/// "Calibri,Bold", "CMR10"), and whether it is the same family.
+pub(crate) fn family_for(pdf_name: &str) -> (String, bool) {
+    let faces = crate::session::system_fonts();
+    let squash = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let want = squashed(pdf_name);
+    if let Some(f) = faces.iter().find(|f| squash(&f.family) == want) {
+        return (f.family.clone(), true);
+    }
+    // A family with the same metrics, then serif or sans by the name.
+    let installed = |family: &str| faces.iter().any(|f| f.family.eq_ignore_ascii_case(family));
+    if let Some(a) = metric_families(pdf_name).iter().find(|a| installed(a)) {
+        return (a.to_string(), true);
+    }
+    let fallback = match class_of(pdf_name) {
+        Class::Mono => "Courier New",
+        Class::Serif => "Times New Roman",
+        Class::Sans => "Arial",
     };
     (fallback.to_string(), false)
+}
+
+/// An installed family as a source of the fallback chain: a letter is
+/// covered when the face has a glyph for it.
+pub(crate) struct FamilySource {
+    pub(crate) id: edits_text::FontId,
+    pub(crate) family: String,
+}
+
+impl FamilySource {
+    /// The face of `family` nearest the style, when it is installed and
+    /// may be embedded.
+    pub(crate) fn new(family: &str, bold: bool, italic: bool) -> Option<FamilySource> {
+        let face = edits_text::system::pick(crate::session::system_fonts(), family, bold, italic)?;
+        let id = edits_text::load(&face.path, face.index).ok()?;
+        Some(FamilySource { id, family: face.family.clone() })
+    }
+
+    /// The bundled IBM Plex Sans Arabic, the end of every chain. It has no
+    /// italic, so it is set upright.
+    pub(crate) fn plex(bold: bool) -> FamilySource {
+        let id = if bold { edits_text::DEFAULT_BOLD } else { edits_text::DEFAULT_FONT };
+        FamilySource { id, family: PLEX.into() }
+    }
+}
+
+/// The bundled family's name, as the interface shows it.
+pub(crate) const PLEX: &str = "IBM Plex Sans Arabic";
+
+impl FontSource for FamilySource {
+    fn covers(&self, ch: char, _ctx: &Context) -> Coverage {
+        if edits_text::has(self.id, ch) { Coverage::Covered } else { Coverage::Missing }
+    }
+
+    fn face(&self) -> FaceRef {
+        FaceRef::Face { id: self.id, family: self.family.clone() }
+    }
 }
 
 /// Installed fonts that stand in for Arabic fonts of each style, by the

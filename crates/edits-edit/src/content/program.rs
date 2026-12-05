@@ -104,6 +104,60 @@ pub fn drawable<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<HashMap<char, 
     Some(out)
 }
 
+/// The font's descriptor: the descendant's for a Type0 font.
+fn descriptor<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<crate::pdf::Dict> {
+    let dict = f.get(font.dict?).ok()?.as_dict()?.clone();
+    let owner = if font.kind == FontKind::Type0 {
+        match dict.get(b"DescendantFonts").and_then(|o| f.resolve(o).ok()) {
+            Some(Obj::Array(a)) => dict_of(f, a.first())?,
+            _ => return None,
+        }
+    } else {
+        dict
+    };
+    dict_of(f, owner.get(b"FontDescriptor"))
+}
+
+/// The font's TrueType program (/FontFile2), parsed.
+fn with_truetype<S: Source, T>(f: &PdfFile<S>, font: &Font, read: impl FnOnce(&Face) -> Option<T>) -> Option<T> {
+    let fd = descriptor(f, font)?;
+    let data = stream_data(f, fd.get(b"FontFile2")?)?;
+    let face = Face::parse(&data, 0).ok()?;
+    read(&face)
+}
+
+/// The height of lower-case letters as a share of the em: the descriptor's
+/// /XHeight when above 0, else a TrueType program's OS/2 sxHeight, else the
+/// top of its 'x'.
+pub fn x_height<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<f32> {
+    if font.kind == FontKind::Type3 {
+        return None;
+    }
+    let fd = descriptor(f, font);
+    let given = fd.as_ref().and_then(|fd| fd.get(b"XHeight")).and_then(|o| f.resolve(o).ok()).and_then(|o| o.as_f32());
+    if let Some(h) = given.filter(|h| *h > 0.0 && h.is_finite()) {
+        // Glyph space is 1/1000 em for every kind but Type3.
+        return Some(h / 1000.0).filter(|h| *h < 2.0);
+    }
+    with_truetype(f, font, |face| {
+        let em = face.units_per_em().max(1) as f32;
+        if let Some(h) = face.x_height().filter(|h| *h > 0) {
+            return Some(h as f32 / em);
+        }
+        let g = face.glyph_index('x').filter(|g| g.0 != 0)?;
+        face.glyph_bounding_box(g).map(|b| b.y_max as f32 / em).filter(|h| *h > 0.0)
+    })
+}
+
+/// The top of the alef (U+0627) in a TrueType program, as a share of the
+/// em, when its cmap has one.
+pub fn alef_height<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<f32> {
+    with_truetype(f, font, |face| {
+        let g = face.glyph_index('\u{627}').filter(|g| g.0 != 0)?;
+        face.glyph_bounding_box(g).map(|b| b.y_max as f32 / face.units_per_em().max(1) as f32).filter(|h| *h > 0.0)
+    })
+}
+
 /// A simple TrueType or OpenType font's glyph for `code`: through the
 /// Unicode cmap for its character, then the symbolic and Mac cmaps by
 /// code, then the glyph name.

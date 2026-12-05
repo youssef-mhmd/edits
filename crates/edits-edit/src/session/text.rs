@@ -172,6 +172,15 @@ fn key_name(c: &PageContent, lay: &Layout, i: usize) -> String {
     group::line_key(c, lay, i).map(|k| format!("{}.{}.{}", k[0], k[1], k[2])).unwrap_or_default()
 }
 
+/// Letters of edited text set in a face other than the paragraph's first
+/// one, for the note in the editor: the face's family and the letters, in
+/// order of first use.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Substitution {
+    pub family: String,
+    pub chars: String,
+}
+
 /// A paragraph as the interface shows it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Paragraph {

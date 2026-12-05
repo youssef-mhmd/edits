@@ -124,6 +124,7 @@ pub fn x_height(id: FontId) -> f32 {
     }
     f.face
         .glyph_index('x')
+        .filter(|g| g.0 != 0)
         .and_then(|g| f.face.glyph_bounding_box(g))
         .map(|b| b.y_max as f32 / em)
         .filter(|h| *h > 0.0)
@@ -320,8 +321,6 @@ fn font_runs(text: &str, font: FontId) -> Vec<(usize, usize, FontId)> {
     out
 }
 
-/// Shapes `text` (one direction) in `font` and returns glyphs with x
-/// offsets from 0, in visual order, and the total advance.
 /// Shapes `text` (one direction) in `font`; glyphs have x offsets from 0 in visual order, with the total advance.
 pub fn shape_text(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
     let mut runs = font_runs(text, font);

@@ -48,7 +48,7 @@ pub use redact::Redacted;
 pub use scan::ScanLook;
 pub(crate) use scan::scan_style;
 pub(crate) use text::OrigLine;
-pub use text::{ParaLine, ParaStyle, Paragraph, StylePatch, TextEdit};
+pub use text::{ParaLine, ParaStyle, Paragraph, StylePatch, Substitution, TextEdit};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {

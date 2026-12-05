@@ -4,7 +4,7 @@
 //! /Rotate) and the operators that drew it, so an edit can change exactly
 //! those and leave the rest of the page as it was.
 
-mod base14;
+pub(crate) mod base14;
 pub mod encoding;
 pub mod font;
 pub mod interp;
