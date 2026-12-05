@@ -678,6 +678,52 @@ pub fn text_edit(
     Ok(outside == 0)
 }
 
+/// The colour that marks the glyphs `own_check` looks at.
+const MARK: [f32; 3] = [0.5, 0.0, 0.25];
+
+/// The font resource name edits gives its own fonts; glyphs in it are not
+/// in the file's font.
+const FONT_RES: &str = "EditsE";
+
+/// Letters a file's own font is unlikely to have: one of them typed into a
+/// paragraph forces the part of the text that needs it out of that font.
+const MISSING: [char; 7] = ['\u{15F}', '\u{11F}', '\u{142}', '\u{151}', '\u{167}', '\u{14B}', '\u{20AC}'];
+
+/// What share of text must stay in the file's font after one missing letter
+/// (enforced from Task 7).
+#[allow(dead_code)]
+const ONE_MISSING_GATE: f64 = 0.95;
+
+/// The first of `MISSING` that the font (`own_chars`) does not have.
+fn missing_letter(own_chars: &str) -> Option<char> {
+    MISSING.into_iter().find(|c| !own_chars.contains(*c))
+}
+
+/// `text` with `ch` typed after the first character of its first word of
+/// three or more letters; None when it has no such word.
+fn with_letter(text: &str, ch: char) -> Option<String> {
+    let mut start = None;
+    let mut len = 0;
+    for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        if c.is_alphabetic() {
+            start.get_or_insert(i);
+            len += 1;
+        } else {
+            if let (Some(s), true) = (start, len >= 3) {
+                let first = text[s..].chars().next()?.len_utf8();
+                let mut out = String::with_capacity(text.len() + ch.len_utf8());
+                out.push_str(&text[..s + first]);
+                out.push(ch);
+                out.push_str(&text[s + first..]);
+                return Some(out);
+            }
+            start = None;
+            len = 0;
+        }
+    }
+    None
+}
+
 /// `edits-bench own-check [DIR]`: edited text set in the file's own font.
 /// On sampled pages, every paragraph that font can set is recoloured, which
 /// sets all its lines again in it; then the new glyphs are compared with
@@ -685,7 +731,6 @@ pub fn text_edit(
 /// how many paragraphs can use the file's font, and how faithfully lines
 /// are set again. Any panic fails.
 pub fn own_check(dir: &Path) -> Res<bool> {
-    const MARK: [f32; 3] = [0.5, 0.0, 0.25];
     let (mut paras, mut editable, mut own, mut glyphs, mut on, mut near) =
         (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let mut ok = true;
@@ -788,12 +833,79 @@ pub fn own_check(dir: &Path) -> Res<bool> {
             }
         }
     }
+    // Second pass: one letter the file's font lacks is typed into each
+    // paragraph it could set; how much of the text stays in that font?
+    let (mut m_paras, mut m_glyphs, mut m_own) = (0usize, 0usize, 0usize);
+    for path in pdf_files(dir)? {
+        let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
+        if name.starts_with("fuzzed") {
+            continue;
+        }
+        let pw = password_for(&path).unwrap_or_default();
+        let res = std::panic::catch_unwind(|| -> Result<(usize, usize, usize), String> {
+            let Ok(mut s) = edits_edit::Session::open_with_password(&path, &pw) else { return Ok((0, 0, 0)) };
+            let n = s.page_count().unwrap_or(0);
+            let step = n.div_ceil(10).max(1);
+            let (mut count, mut pages) = (0, Vec::new());
+            for page in (0..n).step_by(step as usize) {
+                let Ok(list) = s.paragraphs(page) else { continue };
+                let mut any = false;
+                for p in list.iter().filter(|p| p.refused.is_none() && !p.style.rtl && !p.scan) {
+                    let Some(own_chars) = p.own_chars.as_ref() else { continue };
+                    let Some(ch) = missing_letter(own_chars) else { continue };
+                    let Some(text) = with_letter(&p.text, ch) else { continue };
+                    let patch = edits_edit::StylePatch { color: Some(MARK), ..Default::default() };
+                    s.set_paragraph(page, &p.id, Some(&text), Some(&patch)).map_err(|e| e.to_string())?;
+                    count += 1;
+                    any = true;
+                }
+                if any {
+                    pages.push(page);
+                }
+            }
+            if pages.is_empty() {
+                return Ok((0, 0, 0));
+            }
+            s.save(&tmp).map_err(|e| e.to_string())?;
+            let after = FileSource::open(&tmp)
+                .map_err(|e| e.to_string())
+                .and_then(|f| PdfFile::open_with_password(f, pw.as_bytes()).map_err(|e| e.to_string()))?;
+            let (mut g_all, mut g_own) = (0, 0);
+            for page in pages {
+                let Ok(b) = page_content(&after, page) else { continue };
+                for r in b.runs().filter(|r| r.fill == MARK) {
+                    let in_own = !r.font_key.starts_with(FONT_RES.as_bytes());
+                    let n = r.glyphs.iter().filter(|g| !g.text.trim().is_empty()).count();
+                    g_all += n;
+                    if in_own {
+                        g_own += n;
+                    }
+                }
+            }
+            Ok((count, g_all, g_own))
+        });
+        match res {
+            Ok(Ok((c, g, o))) => (m_paras, m_glyphs, m_own) = (m_paras + c, m_glyphs + g, m_own + o),
+            Ok(Err(e)) => {
+                println!("FAIL  {name} (one missing letter): {e}");
+                ok = false;
+            }
+            Err(_) => {
+                println!("PANIC {name} (one missing letter)");
+                ok = false;
+            }
+        }
+    }
     let _ = std::fs::remove_file(&tmp);
     println!(
         "\n{paras} paragraphs, {editable} editable, {own} ({:.1}%) in the file's font; of {glyphs} glyphs set again {:.2}% in place (0.6 pt), {:.2}% within 2 pt",
         100.0 * own as f64 / editable.max(1) as f64,
         100.0 * on as f64 / glyphs.max(1) as f64,
         100.0 * near as f64 / glyphs.max(1) as f64
+    );
+    println!(
+        "one missing letter: {m_paras} paragraphs, {m_glyphs} glyphs, {:.1}% in the file's font",
+        100.0 * m_own as f64 / m_glyphs.max(1) as f64
     );
     Ok(ok)
 }
@@ -1067,4 +1179,21 @@ pub fn arabic_check(dir: &Path) -> Res<bool> {
         100.0 * found as f64 / lines_all.max(1) as f64
     );
     Ok(true)
+}
+
+#[cfg(test)]
+mod own_check_tests {
+    use super::*;
+
+    #[test]
+    fn with_letter_types_inside_the_first_word() {
+        assert_eq!(with_letter("The quick fox", '\u{15F}'), Some("T\u{15F}he quick fox".to_string()));
+        assert_eq!(with_letter("a b", 'x'), None);
+    }
+
+    #[test]
+    fn missing_letter_skips_letters_the_font_has() {
+        assert_eq!(missing_letter("abc\u{15F}"), Some('\u{11F}'));
+        assert_eq!(missing_letter("abc"), Some('\u{15F}'));
+    }
 }

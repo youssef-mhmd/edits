@@ -18,7 +18,7 @@
 //! edits-bench text-edit FILE PAGE [N TEXT OUT [STYLE]]  edit paragraph N (lists them without N); renders before, after, diff
 //! edits-bench damage-check [DIR] [OUT]          text, object, link and bookmark edits change nothing else on the page
 //! edits-bench arabic-check [DIR]                 right-to-left lines of the content model in reading order, against the reader's text
-//! edits-bench own-check [DIR]                    edited text set again in the file's own font lands on the original glyphs
+//! edits-bench own-check [DIR]                    edited text set again in the file's own font lands on the original glyphs; then one missing letter typed: how much stays in it
 //! edits-bench rewrite-check [DIR]                removing glyphs from content streams leaves the rest in place
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
