@@ -188,7 +188,10 @@ impl FontResolver {
                 }
                 let ctx = Context { unit, script: script_of_unit(unit), bold: self.bold, italic: self.italic };
                 let source = (0..self.sources.len())
-                    .find(|&i| unit.chars().all(|c| self.sources[i].covers(c, &ctx) == Coverage::Covered))
+                    .find(|&i| {
+                        unit.chars()
+                            .all(|c| edits_text::ignorable(c) || self.sources[i].covers(c, &ctx) == Coverage::Covered)
+                    })
                     .unwrap_or(last);
                 let scale = self.scale(source, unit);
                 (u, Some((source, scale)))
@@ -298,6 +301,13 @@ mod tests {
         let r = fakes(&[("A", "\u{628}"), ("B", "\u{628}\u{627}\u{645}")]);
         let word = "\u{628}\u{627}\u{628}";
         assert_eq!(cut(&r, word), vec![(0..word.len(), 1)]);
+    }
+
+    #[test]
+    fn invisible_characters_need_no_glyph() {
+        let r = fakes(&[("A", "\u{628}\u{627}"), ("B", "\u{628}\u{627}\u{644}")]);
+        let word = "\u{628}\u{200C}\u{627}";
+        assert_eq!(cut(&r, word), vec![(0..word.len(), 0)]);
     }
 
     #[test]

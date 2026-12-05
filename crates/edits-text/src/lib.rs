@@ -15,7 +15,7 @@ pub mod system;
 pub mod units;
 
 pub use unicode_script::Script;
-pub use units::{clusters, joins, script_of, units};
+pub use units::{clusters, ignorable, joins, script_of, units};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

@@ -11,6 +11,15 @@ pub fn script_of(c: char) -> Script {
     c.script()
 }
 
+/// A character that draws nothing and that fonts need not have: zero-width
+/// spaces and joiners, direction marks, invisible operators, variation
+/// selectors, the byte order mark, the soft hyphen, the grapheme joiner and
+/// the Arabic letter mark.
+pub fn ignorable(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x034F | 0x061C | 0x200B..=0x200F | 0x2060..=0x2064 | 0xFE00..=0xFE0F | 0xFEFF)
+}
+
 /// True for scripts whose letters change shape with their neighbours, so a
 /// word must stay in one font.
 pub fn joins(c: char) -> bool {

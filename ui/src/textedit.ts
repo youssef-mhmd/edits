@@ -44,6 +44,9 @@ const BAR = ".parabar";
 
 /** How long the note waits after the last change before asking the engine. */
 const NOTE_WAIT = 150;
+/** Letters of the scripts `edits_text::joins` names: the engine never sets them in the file's font. */
+const JOINING =
+  /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Nko}\p{Script=Mongolian}\p{Script=Mandaic}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}]/u;
 
 const pct = (v: number) => `${(v * 100).toFixed(4)}%`;
 
@@ -364,9 +367,10 @@ export class TextEdits {
       (s.italic ?? ed.para.italic) === ed.para.italic;
     // Right to left, text is always set in an installed font (shaping).
     const own = sameFace && !ed.para.rtl ? ed.para.own_chars : null;
-    // As the engine: the file's font is used when it sets half the letters.
+    // As the engine: the file's font is used when it sets half the letters
+    // (it never sets letters of joining scripts, which need shaping).
     const letters = [...ed.area.value].filter((c) => !/\s/.test(c));
-    const set = own === null ? 0 : letters.filter((c) => own.includes(c)).length;
+    const set = own === null ? 0 : letters.filter((c) => own.includes(c) && !JOINING.test(c)).length;
     const ownPath = own !== null && (letters.length === 0 || set / letters.length >= 0.5);
     const parts: string[] = [];
     if (!ownPath && p.substitute)
@@ -428,7 +432,13 @@ export class TextEdits {
           this.fontNote();
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        // A failed answer must not leave the note naming letters the text no longer has.
+        if (this.editing === ed && this.noteKey() === key) {
+          this.fallback = { key, subs: [] };
+          this.fontNote();
+        }
+      })
       .finally(() => {
         this.noteBusy = false;
         if (this.noteAgain) {

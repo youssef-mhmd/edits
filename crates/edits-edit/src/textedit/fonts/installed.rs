@@ -80,7 +80,7 @@ pub(crate) const PLEX: &str = "IBM Plex Sans Arabic";
 
 impl FontSource for FamilySource {
     fn covers(&self, ch: char, _ctx: &Context) -> Coverage {
-        if edits_text::has(self.id, ch) { Coverage::Covered } else { Coverage::Missing }
+        if edits_text::ignorable(ch) || edits_text::has(self.id, ch) { Coverage::Covered } else { Coverage::Missing }
     }
 
     fn face(&self) -> FaceRef {
