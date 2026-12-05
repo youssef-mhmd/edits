@@ -356,7 +356,7 @@ fn others_of(
                     }
                     cur = match cur {
                         // Glyphs of one line, no more than an em apart.
-                        Some((r, y)) if (y - g.y).abs() < 0.5 && b[0] - r[2] <= run.size.abs() => {
+                        Some((r, y)) if (y - g.y).abs() < 0.5 && (b[0] - r[2]).max(r[0] - b[2]) <= run.size.abs() => {
                             Some(([r[0].min(b[0]), r[1].min(b[1]), r[2].max(b[2]), r[3].max(b[3])], y))
                         }
                         prev => {
@@ -391,7 +391,8 @@ fn others_of(
         }
     }
     // Text grows downwards: what lies wholly above the old bottom never matches.
-    out.retain(|o| o.rect[1] < old[1]);
+    // A frame's bottom edge is a strip half a point either side.
+    out.retain(|o| o.rect[1] < old[1] + 0.5);
     out
 }
 
@@ -1119,6 +1120,16 @@ mod tests {
             assert!((r[1] - 600.0).abs() <= 1.0 || (r[3] - 600.0).abs() <= 1.0, "{r:?}");
         }
         assert!(over.iter().any(|r| (r[1] - 600.0).abs() <= 1.0 || (r[3] - 600.0).abs() <= 1.0), "{over:?}");
+    }
+
+    #[test]
+    fn a_frame_whose_bottom_is_the_blocks_old_bottom_still_tints() {
+        // Tight leading: the next line's top reaches the old bottom.
+        let tight = PARA.replace("12 TL", "10 TL");
+        let (_, bottom) = over_of(tight.as_bytes(), "live-over-edge-probe", 1);
+        let src = format!("60 {bottom} 400 {} re S {tight}", 720.0 - bottom);
+        let (over, _) = over_of(src.as_bytes(), "live-over-edge", 12);
+        assert!(over.iter().any(|r| (r[1] - bottom).abs() <= 1.0), "{over:?} at {bottom}");
     }
 
     #[test]
