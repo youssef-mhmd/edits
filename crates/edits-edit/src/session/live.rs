@@ -50,6 +50,18 @@ pub(super) struct LiveCache {
     reach: Option<[bool; 2]>,
     /// Glyph keys back to the model's glyphs.
     by_key: HashMap<[u32; 3], GlyphRef>,
+    /// What else the page draws, where grown text could run over it.
+    others: Vec<Other>,
+    /// The old block's bottom: only text below it counts as grown.
+    old_bottom: f32,
+}
+
+/// Something else on the page, in user space.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Other {
+    rect: [f32; 4],
+    /// The block's old box lies inside it: only its edges count.
+    frame: bool,
 }
 
 /// The live block as set for one change: the snippet, what it covers, the
@@ -130,13 +142,13 @@ impl Session {
             // Lines kept by an older version have no boxes: the paragraph's.
             None => self.paragraph_lines(index, id)?.map_or([0.0; 4], |(p, _)| p.bbox),
         };
-        let cache = self.live_cache(index, &base)?;
+        let cache = self.live_cache(index, &base, bbox)?;
         let block = LiveBlock { page: index, id: id.to_string(), text: base.text.clone(), rtl: base.style.rtl, bbox };
         Ok((Live { key, id: id.to_string(), list: Arc::new(edits), at, base, cache }, block))
     }
 
     /// Reads what typing in edit `e` on the page at `index` needs.
-    fn live_cache(&self, index: u32, e: &TextEdit) -> Result<LiveCache, EditError> {
+    fn live_cache(&self, index: u32, e: &TextEdit, bbox: [f32; 4]) -> Result<LiveCache, EditError> {
         let (n, _) = self.base_page_of(index)?;
         let content = page_content(&self.base, n)?;
         let by_key = glyph_keys(&content);
@@ -155,7 +167,20 @@ impl Session {
             }
         }
         let base = SnippetBase::new(&self.base, n, &keys, &paints)?;
-        Ok(LiveCache { content, base, own, reach: None, by_key })
+        let page = self.page_area(index);
+        let others = others_of(&content, e, &by_key, bbox, page);
+        Ok(LiveCache { content, base, own, reach: None, by_key, others, old_bottom: bbox[1] })
+    }
+
+    /// The area of the page at `index` (its /MediaBox; Letter when unreadable).
+    fn page_area(&self, index: u32) -> f32 {
+        let boxed = self.base_page_of(index).ok().and_then(|(n, _)| {
+            let pages = self.base.pages().ok()?;
+            let d = super::page_dict(&self.base, *pages.get(n as usize)?).ok()?;
+            let v = self.base.resolve(d.get(b"MediaBox")?).ok()?.numbers()?;
+            (v.len() == 4).then(|| ((v[2] - v[0]) * (v[3] - v[1])).abs())
+        });
+        boxed.filter(|a| *a > 0.0).unwrap_or(612.0 * 792.0)
     }
 
     /// Sets the open block with `text` and `style` (left out: as it is)
@@ -251,6 +276,16 @@ impl Session {
         }
         let pad = 0.25 * e.style.size;
         let area = area.map_or([0.0; 4], |a| [a[0] - pad, a[1] - pad, a[2] + pad, a[3] + pad]);
+        let lines: Vec<[f32; 4]> = caret
+            .lines
+            .iter()
+            .filter(|l| !l.clusters.is_empty())
+            .map(|l| {
+                let (x0, x1) = l.clusters.iter().fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c[2]), b.max(c[3])));
+                [x0, l.bottom, x1, l.top]
+            })
+            .collect();
+        let over = over_runs(&cache.others, &lines, cache.old_bottom);
         let pdf = any.then(|| {
             let content = format!("{}{ops}{own_ops}", kept_ops(&cache.content, &cache.base, &kept));
             Arc::new(snippet_pdf(&cache.base, &content, &fonts))
@@ -259,8 +294,129 @@ impl Session {
         if let Some(l) = self.live.as_mut() {
             l.cache.reach = got;
         }
-        Ok(LiveSet { pdf, area, caret, over: Vec::new(), subs, set_us, write_us })
+        Ok(LiveSet { pdf, area, caret, over, subs, set_us, write_us })
     }
+}
+
+/// Whether two boxes share area or touch.
+fn touch(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    a[0] <= b[2] + 0.5 && b[0] <= a[2] + 0.5 && a[1] <= b[3] && b[1] <= a[3]
+}
+
+/// What else the page draws, other than the block's own glyphs: text (a
+/// run's neighbouring glyphs on one line joined), pictures, form objects and
+/// paths that paint. Shadings, clip-only paths, and paths and pictures over
+/// half the page are left out (backgrounds).
+fn others_of(
+    c: &PageContent,
+    e: &TextEdit,
+    by_key: &HashMap<[u32; 3], GlyphRef>,
+    old: [f32; 4],
+    page: f32,
+) -> Vec<Other> {
+    let own: std::collections::HashSet<(usize, usize)> =
+        e.lines.iter().flat_map(|l| l.glyphs.iter()).filter_map(|k| by_key.get(k)).map(|g| (g.el, g.g)).collect();
+    let has_old = old[2] > old[0] && old[3] > old[1];
+    let holds = |r: &[f32; 4]| {
+        has_old && r[0] <= old[0] + 0.5 && r[1] <= old[1] + 0.5 && r[2] >= old[2] - 0.5 && r[3] >= old[3] - 0.5
+    };
+    let big = |r: &[f32; 4]| (r[2] - r[0]) * (r[3] - r[1]) > page / 2.0;
+    let mut out = Vec::new();
+    // A thin box (a ruled line) is given some thickness.
+    let thick = |mut r: [f32; 4]| {
+        for (a, b) in [(0, 2), (1, 3)] {
+            if r[b] - r[a] < 1.0 {
+                let m = (r[a] + r[b]) / 2.0;
+                r[a] = m - 0.5;
+                r[b] = m + 0.5;
+            }
+        }
+        r
+    };
+    for (i, el) in c.elements.iter().enumerate() {
+        match el {
+            Element::Text(run) => {
+                let mut cur: Option<([f32; 4], f32)> = None;
+                for (j, g) in run.glyphs.iter().enumerate() {
+                    let b = g.bbox;
+                    if own.contains(&(i, j)) || !(b[2] > b[0] && b[3] > b[1]) {
+                        continue;
+                    }
+                    cur = match cur {
+                        Some((r, y)) if (y - g.y).abs() < 0.5 => {
+                            Some(([r[0].min(b[0]), r[1].min(b[1]), r[2].max(b[2]), r[3].max(b[3])], y))
+                        }
+                        prev => {
+                            if let Some((r, _)) = prev {
+                                out.push(Other { rect: r, frame: false });
+                            }
+                            Some((b, g.y))
+                        }
+                    };
+                }
+                if let Some((r, _)) = cur {
+                    out.push(Other { rect: r, frame: false });
+                }
+            }
+            Element::Image(im) if !big(&im.bbox) && im.bbox[2] > im.bbox[0] => {
+                out.push(Other { rect: im.bbox, frame: holds(&im.bbox) });
+            }
+            Element::Form { bbox, .. } if bbox[2] > bbox[0] && bbox[3] > bbox[1] => {
+                out.push(Other { rect: *bbox, frame: holds(bbox) });
+            }
+            Element::Path(p) if (p.stroke || p.fill) && !big(&p.bbox) => {
+                let r = thick(p.bbox);
+                out.push(Other { rect: r, frame: holds(&r) });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Where the lines' boxes (user space, left, bottom, right, top) run over
+/// `others` below `old_bottom`: the intersections, merged where they touch
+/// on one line. A frame counts by its four edges, as 1 pt strips.
+fn over_runs(others: &[Other], lines: &[[f32; 4]], old_bottom: f32) -> Vec<[f32; 4]> {
+    let mut out = Vec::new();
+    for l in lines {
+        let part = [l[0], l[1], l[2], l[3].min(old_bottom)];
+        if part[3] <= part[1] {
+            continue;
+        }
+        let mut hits: Vec<[f32; 4]> = Vec::new();
+        let mut add = |r: &[f32; 4]| {
+            let x = [part[0].max(r[0]), part[1].max(r[1]), part[2].min(r[2]), part[3].min(r[3])];
+            if x[2] > x[0] && x[3] > x[1] {
+                hits.push(x);
+            }
+        };
+        for o in others {
+            let r = o.rect;
+            if o.frame {
+                for s in [
+                    [r[0], r[1] - 0.5, r[2], r[1] + 0.5],
+                    [r[0], r[3] - 0.5, r[2], r[3] + 0.5],
+                    [r[0] - 0.5, r[1], r[0] + 0.5, r[3]],
+                    [r[2] - 0.5, r[1], r[2] + 0.5, r[3]],
+                ] {
+                    add(&s);
+                }
+            } else {
+                add(&r);
+            }
+        }
+        hits.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut merged: Vec<[f32; 4]> = Vec::new();
+        for h in hits {
+            match merged.last_mut() {
+                Some(m) if touch(m, &h) => *m = [m[0].min(h[0]), m[1].min(h[1]), m[2].max(h[2]), m[3].max(h[3])],
+                _ => merged.push(h),
+            }
+        }
+        out.extend(merged);
+    }
+    out
 }
 
 /// Glyph `g` as the caret needs it (its edges along the baseline).
@@ -885,5 +1041,68 @@ mod tests {
     fn live_set_without_an_open_block_is_an_error() {
         let (mut s, ..) = open("live-set-none");
         assert_eq!(s.live_set("x", None).unwrap_err().to_string(), "no paragraph is open");
+    }
+
+    // ---------------------------------------------------------------- the growth tint
+
+    /// Paragraph text of `n` copies.
+    fn grown(text: &str, n: usize) -> String {
+        vec![text; n].join(" ")
+    }
+
+    fn over_of(src: &[u8], name: &str, n: usize) -> (Vec<[f32; 4]>, f32) {
+        let path = temp(&format!("{name}.pdf"), &pdf_with(src, HELV));
+        let mut s = Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let b = s.open_live(0, &p.id).unwrap();
+        let l = s.live_set(&grown(&p.text, n), None).unwrap();
+        (l.over, b.bbox[1])
+    }
+
+    #[test]
+    fn text_that_grows_over_a_heading_is_tinted() {
+        let (over, bottom) = over_of(SRC, "live-over-heading", 3);
+        assert!(!over.is_empty());
+        let c = page_content(&PdfFile::open(pdf_with(SRC, HELV)).unwrap(), 0).unwrap();
+        let h = c.runs().find(|r| r.text().starts_with("Heading")).unwrap();
+        let hb =
+            h.glyphs.iter().filter(|g| g.bbox[2] > g.bbox[0]).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, g| {
+                [a[0].min(g.bbox[0]), a[1].min(g.bbox[1]), a[2].max(g.bbox[2]), a[3].max(g.bbox[3])]
+            });
+        for r in &over {
+            assert!(
+                r[0] >= hb[0] - 0.5 && r[1] >= hb[1] - 0.5 && r[2] <= hb[2] + 0.5 && r[3] <= hb[3] + 0.5,
+                "{r:?} {hb:?}"
+            );
+            assert!(r[3] <= bottom + 0.01, "{r:?} below {bottom}");
+        }
+    }
+
+    #[test]
+    fn text_that_fits_has_no_tint() {
+        let (mut s, id, text) = open("live-over-fits");
+        s.open_live(0, &id).unwrap();
+        let l = s.live_set(&text.replace("lazy", "sleepy"), None).unwrap();
+        assert!(l.over.is_empty(), "{:?}", l.over);
+    }
+
+    const PARA: &str = "BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog and runs away from) Tj T* (the farm.) Tj ET";
+
+    #[test]
+    fn a_frame_around_the_block_tints_only_its_edge() {
+        let src = format!("60 600 400 120 re S {PARA}");
+        let (over, _) = over_of(src.as_bytes(), "live-over-frame", 12);
+        assert!(!over.is_empty());
+        for r in &over {
+            assert!(r[3] - r[1] <= 1.01, "{r:?}");
+            assert!((r[1] - 600.0).abs() <= 1.0 || (r[3] - 600.0).abs() <= 1.0, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_background_is_not_tinted() {
+        let src = format!("0.9 g 0 0 612 792 re f 0 g {PARA}");
+        let (over, _) = over_of(src.as_bytes(), "live-over-bg", 12);
+        assert!(over.is_empty(), "{over:?}");
     }
 }
