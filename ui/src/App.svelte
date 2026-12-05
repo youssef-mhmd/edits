@@ -898,6 +898,11 @@
 
   /** Lets `tab` close: saves or discards its changes as the reader chooses. False to keep it open. */
   async function releaseTab(tab: Tab): Promise<boolean> {
+    if (tab.viewer?.textEdits.busy) {
+      // A paragraph being typed is written first: it may make the tab dirty.
+      await tab.viewer.textEdits.finish();
+      tab = tabs.find((x) => x.id === tab.id) ?? tab;
+    }
     if (!tab.dirty) return true;
     await activate(tab.id);
     const r = await askUnsaved(tab);
@@ -989,8 +994,13 @@
       return agentHost.openTab(out, null);
     },
     async closeTab(id, discard) {
-      const tab = tabs.find((t) => t.id === id);
+      let tab = tabs.find((t) => t.id === id);
       if (!tab) throw new AgentError(`no tab ${id}`);
+      if (tab.viewer?.textEdits.busy) {
+        // A paragraph being typed is written first: it may make the tab dirty.
+        await tab.viewer.textEdits.finish();
+        tab = tabs.find((t) => t.id === id) ?? tab;
+      }
       if (tab.dirty && discard) {
         if (tab.viewer) await recoveryDiscard(tab.viewer.info.doc).catch(() => {});
         patchTab(id, { dirty: false });
@@ -1601,6 +1611,8 @@
     if (!tab || !v) return Promise.resolve(null);
     const run = editQueue.then(async () => {
       try {
+        // A paragraph being typed is written first.
+        await v.textEdits.finish();
         const r = await fn(v.info.doc);
         patchTab(tab.id, {
           path: r.path,
@@ -2108,6 +2120,8 @@
 
   /** How often a running edits looks for an update again. */
   const UPDATE_EVERY_MS = 4 * 60 * 60 * 1000;
+  /** How long a window close waits for a paragraph being typed to be written. */
+  const CLOSE_FINISH_MS = 1500;
   let updateTimer = 0;
 
   /** Looks for an update now and then every few hours, while the setting is on. */
@@ -2228,11 +2242,19 @@
     // second (positions are also saved continuously while reading).
     const unlistenClose = getCurrentWindow().onCloseRequested(async (event) => {
       if (bench) return;
+      // Paragraphs being typed are written first, waiting a short while at
+      // most: one still busy then is treated as unsaved.
+      const typing = tabs.filter((t) => t.viewer?.textEdits.busy);
+      if (typing.length) {
+        const all = Promise.all(typing.map((t) => t.viewer!.textEdits.finish().catch(() => {})));
+        await Promise.race([all, new Promise((r) => setTimeout(r, CLOSE_FINISH_MS))]);
+      }
+      const held = (t: Tab) => t.dirty || !!t.viewer?.textEdits.busy;
       // Unsaved changes: keep the window, ask, then close it ourselves.
-      if (tabs.some((t) => t.dirty)) {
+      if (tabs.some(held)) {
         event.preventDefault();
         void (async () => {
-          for (const tab of tabs.filter((t) => t.dirty)) if (!(await releaseTab(tab))) return;
+          for (const tab of tabs.filter(held)) if (!(await releaseTab(tab))) return;
           for (const tab of tabs) patchTab(tab.id, { dirty: false });
           await getCurrentWindow().close();
         })().catch((e) => (error = String(e)));

@@ -1,6 +1,7 @@
 # Closing the window must end the app: with no file, with a file, while the
-# background index runs, and during a search. Also checks that the reading
-# position is saved on close. Uses a release build and its own state folder.
+# background index runs, during a search, and with a paragraph open for
+# typing (typed into: the save prompt comes at once, and Discard closes).
+# Also checks that the reading position is saved on close. Uses a release build and its own state folder.
 #   powershell -ExecutionPolicy Bypass -File tests/close.ps1
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
@@ -15,7 +16,7 @@ public class CloseTest { [DllImport("user32.dll")] public static extern bool Pos
 $env:EDITS_NO_SINGLE_INSTANCE = "1"
 $failed = 0
 
-function Test-Close([string]$name, [string]$file, [int]$settleMs, [string]$port, [switch]$agent) {
+function Test-Close([string]$name, [string]$file, [int]$settleMs, [string]$port, [switch]$agent, [string]$live) {
   $state = Join-Path ([IO.Path]::GetTempPath()) ("edits-close-" + [guid]::NewGuid())
   New-Item -ItemType Directory $state | Out-Null
   $env:EDITS_STATE_DIR = $state
@@ -26,7 +27,10 @@ function Test-Close([string]$name, [string]$file, [int]$settleMs, [string]$port,
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = if ($port) { "--remote-debugging-port=$port" } else { "" }
   $p = if ($file) { Start-Process -FilePath $exe -ArgumentList "`"$file`"" -PassThru } else { Start-Process -FilePath $exe -PassThru }
   Start-Sleep -Milliseconds $settleMs
-  if ($port) {
+  if ($port -and $live) {
+    # Open a paragraph for typing over the DevTools protocol.
+    node (Join-Path $PSScriptRoot "close-live.mjs") $port $live
+  } elseif ($port) {
     # Start a search over the DevTools protocol, so it is running at close.
     node (Join-Path $PSScriptRoot "close-search.mjs") $port
   }
@@ -41,6 +45,11 @@ function Test-Close([string]$name, [string]$file, [int]$settleMs, [string]$port,
   $p.Refresh()
   $sent = Get-Date
   [CloseTest]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # WM_CLOSE, as the X button
+  if ($live -eq "typed") {
+    # The typed text makes the file unsaved: answer the prompt with Discard.
+    node (Join-Path $PSScriptRoot "close-live.mjs") $port answer
+    if ($LASTEXITCODE -ne 0) { "FAIL  $name  no save prompt"; $script:failed++ }
+  }
   $exited = $p.WaitForExit(3000)
   $ms = [int]((Get-Date) - $sent).TotalMilliseconds
   $saved = $true
@@ -65,6 +74,9 @@ Test-Close "large file, index running" (Join-Path $corpus "large-1000p-500mb.pdf
 Test-Close "search running" (Join-Path $corpus "latin-text-2000p.pdf") 2500 "9341"
 # The agent pipe opens 1 s after the first page.
 Test-Close "agent connected" (Join-Path $corpus "latin-text-20p.pdf") 3500 $null -agent
+$word = Join-Path $root "corpus\files\word\report-calibri.pdf"
+Test-Close "paragraph open" $word 2500 "9342" -live open
+Test-Close "paragraph typed into" $word 2500 "9343" -live typed
 Remove-Item Env:\WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
 Remove-Item Env:\EDITS_AGENT_PIPE -ErrorAction SilentlyContinue
 Remove-Item Env:\WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue

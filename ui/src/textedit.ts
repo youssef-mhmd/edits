@@ -571,6 +571,8 @@ export class TextEdits {
   /** The keys every editor shares: Escape, Ctrl+Enter, and leaving it. */
   private keys(area: HTMLTextAreaElement, escape: () => void) {
     area.addEventListener("keydown", (e) => {
+      // Ctrl+S goes on to the window's keys: saving writes the paragraph first.
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") return;
       e.stopPropagation();
       // Keys that end an IME's composition are its own.
       if (e.isComposing) return;
