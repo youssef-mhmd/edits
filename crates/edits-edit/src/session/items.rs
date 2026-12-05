@@ -529,7 +529,7 @@ impl Session {
         let refs: Vec<&edits_text::Blocks> = owned.iter().map(|p| p.as_slice()).collect();
         let (texts, fonts) = edits_text::pdf_text_fonts(&refs, FONT_RES);
         let fonts: Vec<(String, Ref)> =
-            fonts.iter().map(|(name, f)| (name.clone(), font_objects(f, &mut |o| out.add(o)))).collect();
+            fonts.iter().map(|(name, f)| (name.clone(), font_objects(f, true, &mut |o| out.add(o)))).collect();
         let mut texts = texts.into_iter();
         let mut open = Dict::default();
         open.set(b"EditsOpen", Obj::Bool(true));

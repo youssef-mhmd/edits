@@ -235,7 +235,7 @@ impl Session {
                 .collect();
             let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
             let (ops, font) = edits_text::pdf_text_parts(&refs, "EditsF0");
-            let font = font_objects(&font, &mut |o| out.add(o));
+            let font = font_objects(&font, true, &mut |o| out.add(o));
             for ((w, _, a), text_ops) in drawn.iter().zip(ops) {
                 let mut fonts = Dict::default();
                 fonts.set(b"EditsF0", Obj::Ref(font));

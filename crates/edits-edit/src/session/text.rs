@@ -196,6 +196,31 @@ fn squash(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The letters of edit `e` set in a face other than its first one (see
+/// `Session::fallback_fonts`), from its fallback chain and own font.
+pub(super) fn subs_of(fonts: &FontResolver, own: &Option<Arc<OwnFont>>, e: &TextEdit) -> Vec<Substitution> {
+    let mut subs = fonts.substitutions(&e.text);
+    if own.is_none() {
+        subs.retain(|s| !s.family.eq_ignore_ascii_case(&e.style.family));
+    }
+    subs
+}
+
+/// Glyph keys (content stream, operator, glyph) back to the model's glyphs.
+pub(super) fn glyph_keys(c: &PageContent) -> HashMap<[u32; 3], GlyphRef> {
+    let mut by_key = HashMap::new();
+    for (el, e) in c.elements.iter().enumerate() {
+        if let Element::Text(run) = e
+            && let StreamId::Page(s) = run.src.stream
+        {
+            for g in 0..run.glyphs.len() {
+                by_key.insert([s as u32, run.src.ops.start as u32, g as u32], GlyphRef { el, g });
+            }
+        }
+    }
+    by_key
+}
+
 /// A line or paragraph key, `"s.o.g"`.
 fn parse_key(s: &str) -> Result<[u32; 3], EditError> {
     let v: Vec<u32> = s.split('.').filter_map(|x| x.parse().ok()).collect();
@@ -260,7 +285,7 @@ pub struct ParaLine {
     pub bbox: [f32; 4],
 }
 
-type BlockRef<'a> = (&'a edits_text::Layout, f32, f32, f32, [f32; 3]);
+pub(super) type BlockRef<'a> = (&'a edits_text::Layout, f32, f32, f32, [f32; 3]);
 
 /// A page's content edits: its dictionary in `Out::objects`, its base page,
 /// its text edits, its object edits and its splits and joins (indexes into
@@ -300,7 +325,7 @@ impl Session {
         }
     }
 
-    fn base_page_of(&self, index: u32) -> Result<(u32, Option<u32>), EditError> {
+    pub(super) fn base_page_of(&self, index: u32) -> Result<(u32, Option<u32>), EditError> {
         let slot = self
             .order()
             .get(index as usize)
@@ -383,7 +408,7 @@ impl Session {
 
     /// The page's layout with the splits and joins of list `groups` applied,
     /// grouped with the fields of base page `base`.
-    fn grouped_by(&self, groups: Option<u32>, base: Option<u32>, c: &PageContent) -> Layout {
+    pub(super) fn grouped_by(&self, groups: Option<u32>, base: Option<u32>, c: &PageContent) -> Layout {
         let fields = base.map(|n| self.page_fields(n)).unwrap_or_default();
         let mut lay = layout_with(c, &fields);
         if let Some(ov) = groups.and_then(|k| self.group_lists.get(k as usize)) {
@@ -512,11 +537,7 @@ impl Session {
         let e = &edits[at];
         let c = page_content(&self.base, n)?;
         let (fonts, own) = self.resolver_for(&mut OwnFonts::new(&c), e);
-        let mut subs = fonts.substitutions(&e.text);
-        if own.is_none() {
-            subs.retain(|s| !s.family.eq_ignore_ascii_case(&e.style.family));
-        }
-        Ok(subs)
+        Ok(subs_of(&fonts, &own, e))
     }
 
     /// The page's edit list with paragraph `id` given `text` and `style`
@@ -588,7 +609,7 @@ impl Session {
     /// file's font the edit was drawn in (`own_font`); `reach` gives a
     /// one-line block's `Reach::stopped`, asked only when the block would
     /// grow.
-    fn set_block(
+    pub(super) fn set_block(
         &self,
         _c: &PageContent,
         e: &TextEdit,
@@ -740,17 +761,7 @@ impl Session {
                 continue;
             }
             let c = page_content(&self.base, n)?;
-            // Glyph keys back to the model's glyphs.
-            let mut by_key: HashMap<[u32; 3], GlyphRef> = HashMap::new();
-            for (el, e) in c.elements.iter().enumerate() {
-                if let Element::Text(run) = e
-                    && let StreamId::Page(s) = run.src.stream
-                {
-                    for g in 0..run.glyphs.len() {
-                        by_key.insert([s as u32, run.src.ops.start as u32, g as u32], GlyphRef { el, g });
-                    }
-                }
-            }
+            let by_key = glyph_keys(&c);
             // Each edit's new lines; original lines whose text is unchanged
             // stay as they are and are not drawn again.
             let mut blocks = Vec::new();
@@ -860,7 +871,7 @@ impl Session {
         let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
         let (ops, fonts) = edits_text::pdf_text_fonts(&refs, FONT_RES);
         let fonts: Vec<(String, Ref)> =
-            fonts.iter().map(|(name, f)| (name.clone(), font_objects(f, &mut |o| out.add(o)))).collect();
+            fonts.iter().map(|(name, f)| (name.clone(), font_objects(f, true, &mut |o| out.add(o)))).collect();
         let mut open = Dict::default();
         open.set(b"EditsOpen", Obj::Bool(true));
         let open = out.add(Obj::Stream(open, b"q\n".to_vec()));

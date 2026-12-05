@@ -41,7 +41,7 @@ pub use decor::Decor;
 pub use fields::{FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families, system_fonts};
 pub use links::{LinkChange, LinkEdit, PageLink, Target};
-pub use live::LiveBlock;
+pub use live::{LiveBlock, LiveSet};
 pub use objects::{ObjChange, ObjEdit, PageObject};
 pub use ocr::{OcrLayer, OcrWord};
 pub(crate) use pages::page_dict;
@@ -427,6 +427,8 @@ impl Session {
         if !self.can_restore(&r) {
             return Err(EditError::Io(std::io::Error::other("the file has changed since")));
         }
+        // A block open for typing belongs to the work being replaced.
+        self.drop_live();
         self.entries = r.entries;
         self.imported = r.imported;
         self.undo = r.undo;
@@ -558,6 +560,15 @@ impl Session {
         Ok(a)
     }
 
+    /// After a change whose update could not be built was taken back:
+    /// drops its undo step and builds the update again (a block that was
+    /// open closed with the push, and its hole must not stay on the page).
+    fn rolled_back(&mut self, e: PdfError) -> EditError {
+        self.undo.pop();
+        let _ = self.rebuild();
+        e.into()
+    }
+
     fn push(&mut self, c: Command) {
         self.drop_live();
         self.next_seq += 1;
@@ -573,7 +584,10 @@ impl Session {
         let id = self.next_id;
         self.entries.insert(id, Entry { versions: vec![a], cur: 0, alive: true, base: None, template: None });
         self.push(Command::Add(id));
-        self.rebuild()?;
+        if let Err(e) = self.rebuild() {
+            self.entries.remove(&id);
+            return Err(self.rolled_back(e));
+        }
         Ok((id, page))
     }
 
@@ -583,7 +597,12 @@ impl Session {
         e.alive = false;
         let key = e.annot().page;
         self.push(Command::Remove(id));
-        self.rebuild()?;
+        if let Err(err) = self.rebuild() {
+            if let Some(e) = self.entries.get_mut(&id) {
+                e.alive = true;
+            }
+            return Err(self.rolled_back(err));
+        }
         Ok(self.index_of(key).unwrap_or(0))
     }
 
@@ -601,7 +620,13 @@ impl Session {
         e.cur = e.versions.len() - 1;
         let to = e.cur;
         self.push(Command::Change { id, from, to });
-        self.rebuild()?;
+        if let Err(err) = self.rebuild() {
+            if let Some(e) = self.entries.get_mut(&id) {
+                e.versions.pop();
+                e.cur = from;
+            }
+            return Err(self.rolled_back(err));
+        }
         Ok(self.indexes(&keys))
     }
 
@@ -802,12 +827,18 @@ fn deflate(d: &[u8]) -> Vec<u8> {
     z.finish().unwrap_or_default()
 }
 
-/// The objects of an embedded subset font; returns the Type0 font.
-fn font_objects(f: &edits_text::PdfFont, alloc: &mut dyn FnMut(Obj) -> Ref) -> Ref {
+/// The objects of an embedded subset font; returns the Type0 font. The
+/// program is compressed when `compress` says so.
+pub(crate) fn font_objects(f: &edits_text::PdfFont, compress: bool, alloc: &mut dyn FnMut(Obj) -> Ref) -> Ref {
     let mut file = Dict::default();
     file.set(b"Length1", Obj::Int(f.program.len() as i64));
-    file.set(b"Filter", Obj::name("FlateDecode"));
-    let file = alloc(Obj::Stream(file, deflate(&f.program)));
+    let program = if compress {
+        file.set(b"Filter", Obj::name("FlateDecode"));
+        deflate(&f.program)
+    } else {
+        f.program.clone()
+    };
+    let file = alloc(Obj::Stream(file, program));
     let base = Obj::name(&f.base_font);
     let mut desc = Dict::default();
     desc.set(b"Type", Obj::name("FontDescriptor"));
@@ -918,7 +949,7 @@ fn appearance(a: &Annot, alloc: &mut dyn FnMut(Obj) -> Ref) -> Obj {
     };
     if let Some((lay, left, top, width)) = text {
         let pt = edits_text::pdf_text(&[(&lay, left, top, width, a.color)], "F0");
-        let font = font_objects(&pt.font, alloc);
+        let font = font_objects(&pt.font, true, alloc);
         let mut fonts = Dict::default();
         fonts.set(b"F0", Obj::Ref(font));
         res.set(b"Font", Obj::Dict(fonts));

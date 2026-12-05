@@ -6,18 +6,25 @@
 //! which is one `set_paragraph`. Any other change, undo, redo or save
 //! closes it first, so the hole is never saved.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde::Serialize;
 
-use super::pages::PageSlot;
-use super::text::{LIVE_LIST, StylePatch, TextEdit};
+use super::pages::{PageSlot, PageSrc};
+use super::text::{BlockRef, LIVE_LIST, StylePatch, Substitution, TextEdit, glyph_keys, subs_of};
 use super::{EditError, Session};
+use crate::content::layout::GlyphRef;
+use crate::content::{Element, PageContent, page_content};
+use crate::textedit::caret::{Caret, caret_of};
+use crate::textedit::fonts::own::{OwnFont, OwnFonts};
+use crate::textedit::preview::{SnippetBase, kept_ops, snippet_pdf};
+use crate::textedit::write::{FONT_RES, block_ops};
 
 /// The block open for typing.
 pub(super) struct Live {
-    /// Its page's index and key when it was opened.
-    pub(super) index: u32,
+    /// Its page's key (its index may change while it is open).
     pub(super) key: u32,
     /// The paragraph, as `Paragraph::id` gives it.
     pub(super) id: String,
@@ -27,6 +34,40 @@ pub(super) struct Live {
     pub(super) at: usize,
     /// The open edit without the mark.
     pub(super) base: TextEdit,
+    /// What typing needs from the page, read once.
+    pub(super) cache: LiveCache,
+}
+
+/// The page as the live block needs it, read when the block opens so that
+/// typing never reads the page again.
+pub(super) struct LiveCache {
+    content: PageContent,
+    /// The objects every snippet copies.
+    base: SnippetBase,
+    /// The file's font the block was drawn in, when it can be used.
+    own: Option<Arc<OwnFont>>,
+    /// Where a one-line block is stopped (`Reach::stopped`), asked once.
+    reach: Option<[bool; 2]>,
+    /// Glyph keys back to the model's glyphs.
+    by_key: HashMap<[u32; 3], GlyphRef>,
+}
+
+/// The live block as set for one change: the snippet, what it covers, the
+/// caret stops and the font note.
+#[derive(Debug, Clone, Default)]
+pub struct LiveSet {
+    /// A one-page PDF of the block's operators; None when there is nothing
+    /// to draw.
+    pub pdf: Option<Arc<Vec<u8>>>,
+    /// User space left, bottom, right, top: what to render.
+    pub area: [f32; 4],
+    pub caret: Caret,
+    /// New lines over other content (filled by the growth tint).
+    pub over: Vec<[f32; 4]>,
+    pub subs: Vec<Substitution>,
+    /// Microseconds spent setting the block and writing the snippet.
+    pub set_us: u64,
+    pub write_us: u64,
 }
 
 /// A block opened for typing, as the interface gets it.
@@ -89,8 +130,114 @@ impl Session {
             // Lines kept by an older version have no boxes: the paragraph's.
             None => self.paragraph_lines(index, id)?.map_or([0.0; 4], |(p, _)| p.bbox),
         };
+        let cache = self.live_cache(index, &base)?;
         let block = LiveBlock { page: index, id: id.to_string(), text: base.text.clone(), rtl: base.style.rtl, bbox };
-        Ok((Live { index, key, id: id.to_string(), list: Arc::new(edits), at, base }, block))
+        Ok((Live { key, id: id.to_string(), list: Arc::new(edits), at, base, cache }, block))
+    }
+
+    /// Reads what typing in edit `e` on the page at `index` needs.
+    fn live_cache(&self, index: u32, e: &TextEdit) -> Result<LiveCache, EditError> {
+        let (n, _) = self.base_page_of(index)?;
+        let content = page_content(&self.base, n)?;
+        let by_key = glyph_keys(&content);
+        // Read whatever the style: a later change may set it in the file's face again.
+        let own = e.style.own.and_then(|k| OwnFonts::new(&content).get(&self.base, k));
+        let mut keys: Vec<Vec<u8>> = own.iter().map(|o| o.key.clone()).collect();
+        for g in e.lines.iter().flat_map(|l| l.glyphs.iter()).filter_map(|k| by_key.get(k)) {
+            if let Some(Element::Text(run)) = content.elements.get(g.el)
+                && !run.font_key.is_empty()
+                && !keys.contains(&run.font_key)
+            {
+                keys.push(run.font_key.clone());
+            }
+        }
+        let base = SnippetBase::new(&self.base, n, &keys)?;
+        Ok(LiveCache { content, base, own, reach: None, by_key })
+    }
+
+    /// Sets the open block with `text` and `style` (left out: as it is)
+    /// as the commit would, and writes the snippet: kept lines copied glyph
+    /// by glyph, changed lines as the page writer writes them. Kept lines
+    /// with glyphs of a font that has no name (set by an ExtGState) are set
+    /// again, the one place the snippet differs from the commit.
+    pub fn live_set(&mut self, text: &str, style: Option<&StylePatch>) -> Result<LiveSet, EditError> {
+        let t0 = Instant::now();
+        let live = self.live.as_ref().ok_or_else(|| EditError::Pages("no paragraph is open".into()))?;
+        let e = live.base.with(Some(text), style);
+        let cache = &live.cache;
+        let mut got = cache.reach;
+        let mut reach = || {
+            *got.get_or_insert_with(|| {
+                let slot = self.index_of(live.key).and_then(|i| self.order().get(i as usize));
+                let Some((n, groups)) = slot.and_then(|s| match s.src {
+                    PageSrc::Base(n) => Some((n, s.groups)),
+                    _ => None,
+                }) else {
+                    return [true; 2];
+                };
+                let c = &cache.content;
+                let lay = self.grouped_by(groups, Some(n), c);
+                e.lines
+                    .first()
+                    .and_then(|l| l.glyphs.first())
+                    .and_then(|&k| crate::textedit::group::line_of(c, &lay, k))
+                    .map_or([true; 2], |i| crate::textedit::read::reach(&lay, &lay.lines[i]).stopped)
+            })
+        };
+        let set = self.set_block(&cache.content, &e, cache.own.clone(), &mut reach);
+        let caret = caret_of(&set, &e);
+        let subs = subs_of(&set.fonts, &set.own, &e);
+        let set_us = t0.elapsed().as_micros() as u64;
+
+        let t1 = Instant::now();
+        let named =
+            |g: &GlyphRef| matches!(cache.content.elements.get(g.el), Some(Element::Text(r)) if !r.font_key.is_empty());
+        let mut kept = Vec::new();
+        let mut changed = Vec::new();
+        for (k, &keep) in set.kept.iter().enumerate() {
+            let glyphs: Option<Vec<GlyphRef>> = e
+                .lines
+                .get(k)
+                .filter(|_| keep)
+                .map(|o| o.glyphs.iter().filter_map(|g| cache.by_key.get(g).copied()).collect());
+            match glyphs {
+                Some(gs) if gs.iter().all(named) => kept.extend(gs),
+                _ => changed.push(k),
+            }
+        }
+        let (own_ops, blocks) = block_ops(&set, &e.style, &changed);
+        let (ops, fonts) = if blocks.is_empty() {
+            (String::new(), Vec::new())
+        } else {
+            let refs: Vec<BlockRef> = blocks.iter().map(|(l, x, t, w, c)| (l, *x, *t, *w, *c)).collect();
+            let (ops, fonts) = edits_text::pdf_text_fonts(&[refs.as_slice()], FONT_RES);
+            (ops.concat(), fonts)
+        };
+        let mut area: Option<[f32; 4]> = None;
+        let mut any = false;
+        for l in &caret.lines {
+            // The clusters' x range; an empty line's caret.
+            let (x0, x1) = match l.clusters.first() {
+                None => (l.x, l.x),
+                Some(c) => {
+                    any = true;
+                    l.clusters.iter().fold((c[2], c[3]), |(a, b), c| (a.min(c[2]), b.max(c[3])))
+                }
+            };
+            let b = [x0, l.bottom, x1, l.top];
+            area = Some(area.map_or(b, |a| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]));
+        }
+        let pad = 0.25 * e.style.size;
+        let area = area.map_or([0.0; 4], |a| [a[0] - pad, a[1] - pad, a[2] + pad, a[3] + pad]);
+        let pdf = any.then(|| {
+            let content = format!("{}{ops}{own_ops}", kept_ops(&cache.content, &kept));
+            Arc::new(snippet_pdf(&cache.base, &content, &fonts))
+        });
+        let write_us = t1.elapsed().as_micros() as u64;
+        if let Some(l) = self.live.as_mut() {
+            l.cache.reach = got;
+        }
+        Ok(LiveSet { pdf, area, caret, over: Vec::new(), subs, set_us, write_us })
     }
 
     /// Closes the open block with `text` and `style` (left out: as they
@@ -102,7 +249,11 @@ impl Session {
         debug_assert!(live.list.get(live.at).is_some_and(|e| e.hole && e.id == live.base.id));
         self.redraw.insert(live.key);
         let seq = self.next_seq;
-        let r = self.set_paragraph(live.index, &live.id, text, style);
+        // The page by its key: its index is the one it has now.
+        let r = match self.index_of(live.key) {
+            Some(index) => self.set_paragraph(index, &live.id, text, style),
+            None => Err(EditError::Pages("the paragraph's page is gone".into())),
+        };
         // Nothing pushed: the page is built again without the hole.
         if r.is_err() || self.next_seq == seq {
             self.rebuild()?;
@@ -155,8 +306,9 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::content::page_content;
+    use super::LiveSet;
     use crate::content::tests::{HELV, pdf_with};
+    use crate::content::{PageContent, page_content};
     use crate::model::{Annot, Kind};
     use crate::pdf::PdfFile;
     use crate::session::pages::tests::{pages_pdf, temp};
@@ -323,5 +475,236 @@ mod tests {
         let fixed = s.paragraphs(0).unwrap().into_iter().find(|p| p.scan && p.edited).unwrap();
         assert!(s.open_live(0, &fixed.id).is_err(), "a corrected line");
         assert_eq!(s.live_page(), None);
+    }
+
+    #[test]
+    fn restore_closes_the_block() {
+        let (mut s, id, _) = open("live-restore");
+        let before = glyphs(&s);
+        let mut a = Annot::new(0, Kind::Highlight);
+        a.quads = vec![[72.0, 650.0, 150.0, 650.0, 72.0, 636.0, 150.0, 636.0]];
+        a.fit_rect();
+        s.add(a).unwrap();
+        let r = s.recovery().unwrap();
+        s.open_live(0, &id).unwrap();
+        s.restore(r).unwrap();
+        assert_eq!(s.live_page(), None);
+        assert_eq!(glyphs(&s), before, "the paragraph is back");
+    }
+
+    // ---------------------------------------------------------------- the snippet
+
+    /// A glyph's text, origin and size.
+    type SG = (String, f32, f32, f32);
+
+    /// The snippet's page as the content model reads it.
+    fn snip(l: &LiveSet) -> PageContent {
+        let bytes = l.pdf.as_ref().expect("a snippet").as_ref().clone();
+        page_content(&PdfFile::open(bytes).unwrap(), 0).unwrap()
+    }
+
+    fn sized(c: &PageContent) -> Vec<SG> {
+        c.runs().flat_map(|r| r.glyphs.iter().map(|g| (g.text.clone(), g.x, g.y, r.size))).collect()
+    }
+
+    fn near(a: &SG, b: &SG) -> bool {
+        a.0 == b.0 && (a.1 - b.1).abs() <= 0.01 && (a.2 - b.2).abs() <= 0.01 && (a.3 - b.3).abs() <= 0.01
+    }
+
+    /// A PDF of `objects`, numbered from 1 (the first is the catalog).
+    fn pdf_of(objects: &[String]) -> Vec<u8> {
+        let mut b = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objects.iter().enumerate() {
+            offs.push(b.len());
+            b.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let x = b.len();
+        b.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objects.len() + 1).as_bytes());
+        for o in offs {
+            b.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+        }
+        b.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF", objects.len() + 1).as_bytes(),
+        );
+        b
+    }
+
+    fn stream(content: &[u8]) -> String {
+        format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), String::from_utf8_lossy(content))
+    }
+
+    const TWO_LINES: &[u8] =
+        b"BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET";
+    const ARABIC: &str = "\u{633}\u{644}\u{627}\u{645}";
+
+    /// The first paragraph of `src` (Helvetica) opened live and set with
+    /// `change(text)`: the session, the snippet and the new text.
+    fn live_on(name: &str, src: &[u8], change: impl Fn(&str) -> String) -> (Session, LiveSet, String) {
+        let path = temp(&format!("{name}.pdf"), &pdf_with(src, HELV));
+        let mut s = Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        s.open_live(0, &p.id).unwrap();
+        let text = change(&p.text);
+        let l = s.live_set(&text, None).unwrap();
+        (s, l, text)
+    }
+
+    /// The cases of `the_snippet_draws_what_the_commit_writes`.
+    type Case = (&'static str, &'static [u8], Box<dyn Fn(&str) -> String>);
+
+    fn cases() -> Vec<Case> {
+        vec![
+            ("live-snip-word", SRC, Box::new(|t: &str| t.replace("lazy", "sleepy"))),
+            ("live-snip-reflow", SRC, Box::new(|t: &str| t.replace("quick", "quick \u{15F}ahin and very much greyer"))),
+            ("live-snip-arabic", TWO_LINES, Box::new(|t: &str| t.replace("lazy", &format!("lazy {ARABIC}")))),
+        ]
+    }
+
+    #[test]
+    fn the_snippet_draws_what_the_commit_writes() {
+        for (name, src, change) in cases() {
+            let (mut s, l, text) = live_on(name, src, change);
+            let shown = sized(&snip(&l));
+            assert!(!shown.is_empty(), "{name}");
+            s.commit_live(Some(&text), None).unwrap();
+            let out = s.path().with_file_name(format!("{name}-saved.pdf"));
+            s.save(&out).unwrap();
+            let saved = sized(&page_content(&PdfFile::open(std::fs::read(&out).unwrap()).unwrap(), 0).unwrap());
+            for g in &shown {
+                assert!(saved.iter().any(|h| near(g, h)), "{name}: {g:?} is not saved: {saved:?}");
+            }
+            let [x0, y0, x1, y1] = l.area;
+            for g in saved.iter().filter(|g| g.1 >= x0 && g.1 <= x1 && g.2 >= y0 && g.2 <= y1) {
+                assert!(shown.iter().any(|h| near(g, h)), "{name}: {g:?} is not in the snippet: {shown:?}");
+            }
+            if name == "live-snip-reflow" {
+                assert!(shown.iter().any(|g| g.0 == "\u{15F}"), "the fallback piece: {shown:?}");
+            }
+            if name == "live-snip-arabic" {
+                assert!(shown.iter().any(|g| g.0.chars().any(|c| ('\u{600}'..='\u{6FF}').contains(&c))), "{shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn caret_edges_sit_on_the_glyphs() {
+        for (name, src, change) in cases() {
+            let (_, l, text) = live_on(&format!("{name}-caret"), src, change);
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let piece = |c: &[f32; 5]| String::from_utf16_lossy(&units[c[0] as usize..c[1] as usize]);
+            let c = snip(&l);
+            for run in c.runs() {
+                for g in run.glyphs.iter().filter(|g| !g.text.trim().is_empty()) {
+                    let hit = l.caret.lines.iter().flat_map(|line| line.clusters.iter()).any(|c| {
+                        let odd = c[4] as u32 % 2 == 1;
+                        // The cluster of the glyph's first character (a
+                        // ligature holds several).
+                        let p = piece(c);
+                        (p.contains(g.text.as_str()) || g.text.starts_with(p.as_str()))
+                            && if odd { (c[3] - (g.x + g.adv)).abs() < 0.5 } else { (c[2] - g.x).abs() < 0.5 }
+                    });
+                    assert!(hit, "{name}: no caret edge on {:?} at {} (+{}): {:?}", g.text, g.x, g.adv, l.caret);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_snippet_has_the_pages_boxes() {
+        let path = temp(
+            "live-boxes.pdf",
+            &pdf_of(&[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [10 20 622 812] /CropBox [10 20 600 800] /Rotate 90 /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".into(),
+                stream(TWO_LINES),
+                HELV.into(),
+            ]),
+        );
+        let mut s = Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        s.open_live(0, &p.id).unwrap();
+        let l = s.live_set(&p.text.replace("lazy", "sleepy"), None).unwrap();
+        let f = PdfFile::open(l.pdf.as_ref().unwrap().as_ref().clone()).unwrap();
+        let page = f.get(f.pages().unwrap()[0]).unwrap();
+        let d = page.as_dict().unwrap();
+        assert_eq!(d.get(b"MediaBox").and_then(|o| o.numbers()), Some(vec![10.0, 20.0, 622.0, 812.0]));
+        assert_eq!(d.get(b"CropBox").and_then(|o| o.numbers()), Some(vec![10.0, 20.0, 600.0, 800.0]));
+        assert_eq!(d.get(b"Rotate").and_then(|o| o.as_int()), Some(90));
+    }
+
+    #[test]
+    fn a_kept_line_without_a_font_name_is_set_again() {
+        let content =
+            b"BT /GS1 gs 12 TL 72 700 Td (The quick brown fox jumps over) Tj /F1 10 Tf T* (the lazy dog.) Tj ET";
+        let path = temp(
+            "live-gs-font.pdf",
+            &pdf_of(&[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS1 << /Font [5 0 R 10] >> >> >> >>".into(),
+                stream(content),
+                HELV.into(),
+            ]),
+        );
+        let mut s = Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.contains("lazy")).unwrap();
+        assert!(p.text.contains("quick"), "one paragraph: {:?}", p.text);
+        s.open_live(0, &p.id).unwrap();
+        let l = s.live_set(&p.text.replace("lazy", "sleepy"), None).unwrap();
+        let text: String = sized(&snip(&l)).iter().map(|g| g.0.as_str()).collect();
+        assert!(text.contains("quick") && text.contains("brown") && text.contains("sleepy"), "{text}");
+    }
+
+    #[test]
+    fn the_snippet_of_a_protected_file_opens() {
+        let (mut s, ..) = open("live-protected");
+        let out = s.path().with_file_name("live-protected-locked.pdf");
+        let p = crate::session::Protection::Set {
+            user: "".into(),
+            owner: "boss".into(),
+            permissions: crate::pdf::crypt::Permissions::default(),
+        };
+        s.save_protected(&out, &p).unwrap();
+        assert!(s.security().encrypted);
+        let para = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with("The quick")).unwrap();
+        s.open_live(0, &para.id).unwrap();
+        let l = s.live_set(&para.text.replace("lazy", "sleepy"), None).unwrap();
+        let bytes = l.pdf.as_ref().unwrap();
+        assert!(!bytes.windows(8).any(|w| w == b"/Encrypt"), "the snippet is not protected");
+        let text: String = sized(&snip(&l)).iter().map(|g| g.0.as_str()).collect();
+        assert!(text.contains("sleepy") && text.contains("quick"), "{text}");
+    }
+
+    #[test]
+    fn live_set_with_no_text_draws_nothing() {
+        let (mut s, id, _) = open("live-empty");
+        s.open_live(0, &id).unwrap();
+        let l = s.live_set("", None).unwrap();
+        assert!(l.pdf.is_none());
+        assert_eq!(l.caret.lines.len(), 1, "{:?}", l.caret);
+        assert!(l.subs.is_empty());
+    }
+
+    #[test]
+    fn live_set_reads_the_page_once() {
+        let (mut s, id, text) = open("live-speed");
+        s.open_live(0, &id).unwrap();
+        let t = std::time::Instant::now();
+        let mut typed = text.clone();
+        for i in 0..50 {
+            typed.push(if i % 6 == 5 { ' ' } else { 'a' });
+            let l = s.live_set(&typed, None).unwrap();
+            assert!(l.pdf.is_some());
+        }
+        let took = t.elapsed();
+        assert!(took.as_secs_f32() < 2.0, "50 changes took {took:?}");
+    }
+
+    #[test]
+    fn live_set_without_an_open_block_is_an_error() {
+        let (mut s, ..) = open("live-set-none");
+        assert_eq!(s.live_set("x", None).unwrap_err().to_string(), "no paragraph is open");
     }
 }

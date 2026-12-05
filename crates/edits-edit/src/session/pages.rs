@@ -401,12 +401,14 @@ impl Session {
         self.reindex();
         self.push(Command::Pages { from, to: self.order_at });
         if let Err(e) = self.rebuild() {
-            // Leave things as they were.
+            // Leave things as they were, and build the update again: a
+            // block that was open (and its hole) closed with the push.
             self.undo.pop();
             self.layout_changed = layout;
             self.order_at = from;
             self.orders.pop();
             self.reindex();
+            let _ = self.rebuild();
             return Err(e.into());
         }
         Ok(())
@@ -1077,7 +1079,7 @@ impl Session {
         }
         let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
         let (ops, font) = edits_text::pdf_text_parts(&refs, "EditsF0");
-        let font = super::font_objects(&font, &mut |o| out.add(o));
+        let font = super::font_objects(&font, true, &mut |o| out.add(o));
         let open = out.add(Obj::Stream(Dict::default(), b"q\n".to_vec()));
         let mut ops = ops.into_iter();
         for (at, p) in decorated {
