@@ -187,6 +187,9 @@ pub struct Glyph {
     /// The text this glyph stands for (for ToUnicode); empty for the
     /// second and later glyphs of a cluster.
     pub text: String,
+    /// The glyph is drawn at the layout's size times this (a [`FontSpan`]'s
+    /// scale; 1 elsewhere).
+    pub scale: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -247,7 +250,7 @@ impl Layout {
         let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for g in self.lines.first()?.glyphs.iter() {
             let f = get(g.font);
-            let k = self.size / f.units_per_em;
+            let k = self.size * g.scale / f.units_per_em;
             let Some(b) = f.face.glyph_bounding_box(ttf_parser::GlyphId(g.id)) else { continue };
             r[0] = r[0].min(g.x + b.x_min as f32 * k);
             r[1] = r[1].min(g.y + b.y_min as f32 * k);
@@ -300,22 +303,41 @@ fn follows(c: char) -> bool {
         | 0x06E7 | 0x06E8 | 0x06EA..=0x06ED | 0x08D3..=0x08FF | 0x200C | 0x200D | 0xFE00..=0xFE0F)
 }
 
-/// `text` cut where the font that draws it changes: `font` where it has
-/// the character, Plex where only Plex has it. Byte ranges in logical order.
-fn font_runs(text: &str, font: FontId) -> Vec<(usize, usize, FontId)> {
+/// A piece of text set in a font of its own, at the style's size times
+/// `scale`. `range` is in bytes of the text laid out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontSpan {
+    pub range: std::ops::Range<usize>,
+    pub font: FontId,
+    pub scale: f32,
+}
+
+/// Text cut into the runs of one font: byte ranges in logical order, font
+/// and scale.
+type FontRuns = Vec<(usize, usize, FontId, f32)>;
+
+/// `text`, which starts at byte `base` of the text `spans` refer to, cut
+/// where the font that draws it changes: a span's font inside a span;
+/// elsewhere `font` where it has the character, Plex where only Plex has it.
+fn font_runs(text: &str, base: usize, spans: &[FontSpan], font: FontId) -> FontRuns {
     let primary = get(font);
     let plex = get(DEFAULT_FONT);
-    let mut out: Vec<(usize, usize, FontId)> = Vec::new();
+    let mut out: FontRuns = Vec::new();
+    // Whether the last run is a span's: text outside spans does not join it.
+    let mut in_span = false;
     for (i, c) in text.char_indices() {
         let end = i + c.len_utf8();
-        let want = match out.last() {
-            Some(&(_, _, f)) if follows(c) || c == ' ' => f,
-            _ if font != DEFAULT_FONT && !primary.has(c) && plex.has(c) => DEFAULT_FONT,
-            _ => font,
+        let span = spans.iter().find(|s| s.range.contains(&(base + i)));
+        let want = match (span, out.last()) {
+            (Some(s), _) => (s.font, s.scale),
+            (None, Some(&(_, _, f, k))) if !in_span && (follows(c) || c == ' ') => (f, k),
+            _ if font != DEFAULT_FONT && !primary.has(c) && plex.has(c) => (DEFAULT_FONT, 1.0),
+            _ => (font, 1.0),
         };
+        in_span = span.is_some();
         match out.last_mut() {
-            Some(last) if last.2 == want => last.1 = end,
-            _ => out.push((i, end, want)),
+            Some(last) if (last.2, last.3) == want => last.1 = end,
+            _ => out.push((i, end, want.0, want.1)),
         }
     }
     out
@@ -323,16 +345,22 @@ fn font_runs(text: &str, font: FontId) -> Vec<(usize, usize, FontId)> {
 
 /// Shapes `text` (one direction) in `font`; glyphs have x offsets from 0 in visual order, with the total advance.
 pub fn shape_text(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
-    let mut runs = font_runs(text, font);
+    shape_spans(text, 0, &[], rtl, size, font)
+}
+
+/// Like [`shape_text`] with spans (see [`font_runs`]).
+fn shape_spans(text: &str, base: usize, spans: &[FontSpan], rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
+    let mut runs = font_runs(text, base, spans, font);
     if rtl {
         runs.reverse();
     }
     let mut glyphs = Vec::new();
     let mut x = 0.0;
-    for (s, e, f) in runs {
-        let (gs, w) = shape_one(&text[s..e], rtl, size, f);
+    for (s, e, f, k) in runs {
+        let (gs, w) = shape_one(&text[s..e], rtl, size * k, f);
         glyphs.extend(gs.into_iter().map(|mut g| {
             g.x += x;
+            g.scale = k;
             g
         }));
         x += w;
@@ -367,15 +395,31 @@ fn shape_one(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32
             x: x + p.x_offset as f32 * scale,
             y: p.y_offset as f32 * scale,
             text: t,
+            scale: 1.0,
         });
         x += p.x_advance as f32 * scale;
     }
     (glyphs, x)
 }
 
-/// Width of `text` set in one direction.
-fn measure(text: &str, rtl: bool, size: f32, font: FontId) -> f32 {
-    shape_text(text, rtl, size, font).1
+/// How the pieces of a text are shaped: the spans, and the size and font
+/// of the text outside them.
+struct Setter<'a> {
+    spans: &'a [FontSpan],
+    size: f32,
+    font: FontId,
+}
+
+impl Setter<'_> {
+    /// `text`, at byte `at` of the text laid out, set in one direction.
+    fn shape(&self, text: &str, at: usize, rtl: bool) -> (Vec<Glyph>, f32) {
+        shape_spans(text, at, self.spans, rtl, self.size, self.font)
+    }
+
+    /// Width of `text` (at byte `at`) set in one direction.
+    fn measure(&self, text: &str, at: usize, rtl: bool) -> f32 {
+        self.shape(text, at, rtl).1
+    }
 }
 
 /// Lays out `text` in the bundled font at `size` points in lines no wider
@@ -407,12 +451,25 @@ impl Default for Style {
 
 /// Like [`layout`], with a font, line height, alignment and direction.
 pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
+    layout_runs(text, &[], style, max_width)
+}
+
+/// Like [`layout_with`], with pieces of `text` set in fonts of their own:
+/// text inside a span is shaped in its font at the style's size times its
+/// scale; text outside every span in `style.font`, then Plex. Breaking,
+/// bidi and alignment are as in [`layout_with`].
+pub fn layout_runs(text: &str, spans: &[FontSpan], style: &Style, max_width: f32) -> Layout {
     let size = style.size.clamp(1.0, 500.0);
     let font = style.font;
     let leading = size * style.line_height.clamp(0.5, 5.0);
+    let setter = Setter { spans, size, font };
     let mut lines = Vec::new();
-    for para in text.split('\n') {
-        let para = para.trim_end_matches('\r');
+    // Where each paragraph starts in `text`.
+    let mut at = 0;
+    for raw in text.split('\n') {
+        let base = at;
+        at += raw.len() + 1;
+        let para = raw.trim_end_matches('\r');
         let level = style.rtl.map(|r| if r { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() });
         let info = BidiInfo::new(para, level);
         let rtl = match style.rtl {
@@ -433,7 +490,7 @@ pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
             let room = if ranges.is_empty() { max_width - style.indent } else { max_width };
             if max_width > 0.0
                 && ch != ' '
-                && measure(para[start..end].trim_end(), rtl, size, font) > room
+                && setter.measure(para[start..end].trim_end(), base + start, rtl) > room
                 && end - start > ch.len_utf8()
             {
                 match last_space.filter(|s| *s > start) {
@@ -455,7 +512,7 @@ pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
         ranges.push((start, para.len()));
         let n = ranges.len();
         for (k, (s, e)) in ranges.into_iter().enumerate() {
-            let mut line = set_line(&info, para, s, e, rtl, size, font);
+            let mut line = set_line(&info, para, base, s, e, rtl, &setter);
             line.first = k == 0;
             line.last = k + 1 == n;
             lines.push(line);
@@ -465,8 +522,9 @@ pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
     Layout { lines, size, leading, width, font, align: style.align, indent: style.indent }
 }
 
-/// Places the line `para[s..e]` in visual order.
-fn set_line(info: &BidiInfo, para: &str, s: usize, e: usize, rtl: bool, size: f32, font: FontId) -> Line {
+/// Places the line `para[s..e]` in visual order (`para` starts at byte
+/// `base` of the text laid out).
+fn set_line(info: &BidiInfo, para: &str, base: usize, s: usize, e: usize, rtl: bool, setter: &Setter) -> Line {
     let mut glyphs = Vec::new();
     let mut x = 0.0;
     if s < e && !info.paragraphs.is_empty() {
@@ -474,7 +532,7 @@ fn set_line(info: &BidiInfo, para: &str, s: usize, e: usize, rtl: bool, size: f3
         let (levels, runs) = info.visual_runs(p, s..e);
         for run in runs {
             let run_rtl = levels[run.start].is_rtl();
-            let (gs, w) = shape_text(&para[run.clone()], run_rtl, size, font);
+            let (gs, w) = setter.shape(&para[run.clone()], base + run.start, run_rtl);
             glyphs.extend(gs.into_iter().map(|mut g| {
                 g.x += x;
                 g
@@ -484,7 +542,11 @@ fn set_line(info: &BidiInfo, para: &str, s: usize, e: usize, rtl: bool, size: f3
     }
     // Trailing spaces do not count towards the width (for alignment).
     let trimmed = para[s..e].trim_end_matches(' ');
-    let width = if trimmed.len() == e - s { x } else { x - measure(&para[s + trimmed.len()..e], rtl, size, font) };
+    let width = if trimmed.len() == e - s {
+        x
+    } else {
+        x - setter.measure(&para[s + trimmed.len()..e], base + s + trimmed.len(), rtl)
+    };
     Line { glyphs, width: width.max(0.0), rtl, first: false, last: false }
 }
 
@@ -550,7 +612,8 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
         let mut ops = String::new();
         for (layout, left, top, width, color) in blocks.iter() {
             ops += &format!("BT\n{} {} {} rg\n", n(color[0]), n(color[1]), n(color[2]));
-            let mut current: Option<FontId> = None;
+            // The font and scale the last Tf set.
+            let mut current: Option<(FontId, f32)> = None;
             let mut baseline = top - layout.first_baseline();
             for line in &layout.lines {
                 let stretch = layout.space_stretch(line, *width);
@@ -566,9 +629,9 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
                         // The space itself keeps its place; what follows moves on.
                         spaces += 1.0;
                     }
-                    if current != Some(g.font) {
-                        ops += &format!("/{} {} Tf\n", font_res(res, g.font), n(layout.size));
-                        current = Some(g.font);
+                    if current != Some((g.font, g.scale)) {
+                        ops += &format!("/{} {} Tf\n", font_res(res, g.font), n(layout.size * g.scale));
+                        current = Some((g.font, g.scale));
                     }
                     let (remap, to_uni) = used.entry(g.font).or_default();
                     let new = remap.remap(g.id);
@@ -757,6 +820,42 @@ mod tests {
         // but the line is right-aligned.
         let rtl = layout_with("abc", &Style { rtl: Some(true), ..Style::default() }, 0.0);
         assert!(rtl.lines[0].rtl);
+    }
+
+    #[test]
+    fn layout_runs_without_spans_is_layout_with() {
+        let samples = [
+            "The quick brown fox jumps over the lazy dog",
+            "مرحبا بالعالم كيف حالك اليوم",
+            "نص PDF هنا and more words",
+        ];
+        for text in samples {
+            for width in [0.0, 120.0] {
+                let style = Style { size: 11.0, ..Style::default() };
+                assert_eq!(
+                    layout_runs(text, &[], &style, width),
+                    layout_with(text, &style, width),
+                    "{text} at {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_span_is_shaped_in_its_font_and_scale() {
+        let text = "one two three";
+        let style = Style { size: 10.0, ..Style::default() };
+        let plain = layout_runs(text, &[], &style, 0.0);
+        let span = FontSpan { range: 4..7, font: DEFAULT_BOLD, scale: 1.1 };
+        let l = layout_runs(text, &[span], &style, 0.0);
+        let line = &l.lines[0];
+        let bold: String = line.glyphs.iter().filter(|g| g.font == DEFAULT_BOLD).map(|g| g.text.as_str()).collect();
+        assert_eq!(bold, "two");
+        assert!(line.glyphs.iter().filter(|g| g.font == DEFAULT_BOLD).all(|g| (g.scale - 1.1).abs() < 1e-6));
+        assert!(line.width > plain.lines[0].width, "{} > {}", line.width, plain.lines[0].width);
+        // Written at the span's size.
+        let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, [0.0; 3])]], "F");
+        assert!(ops[0].contains("/F_1 11 Tf") && ops[0].contains("/F 10 Tf"), "{}", ops[0]);
     }
 
     #[test]

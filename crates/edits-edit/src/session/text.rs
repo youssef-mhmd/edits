@@ -22,8 +22,8 @@ use crate::content::layout::{FieldBox, GlyphRef, Layout, layout_with};
 use crate::content::{Element, PageContent, StreamId, page_content, rewrite::rewrite_page_with};
 use crate::pdf::{Dict, Obj, Ref};
 use crate::textedit::breaks::{OwnLine, local_lines, own_layout};
-use crate::textedit::fonts::FontResolver;
 use crate::textedit::fonts::own::{OWN_SHARE, OwnFont, OwnFonts, own_share};
+use crate::textedit::fonts::{FaceRef, FontResolver};
 use crate::textedit::group::{self, GroupOverride};
 use crate::textedit::read::read_paragraphs;
 use crate::textedit::write::{Block, FONT_RES, own_ops};
@@ -605,8 +605,25 @@ impl Session {
                 let fixed = if restyled { None } else { local_lines(e) };
                 let installed = |fixed: Option<&[String]>| {
                     let style = e.style.text_style();
+                    // The chain's pieces not in the paragraph's face; the
+                    // rest is set as before (its face, then Plex).
+                    let spans = |text: &str| -> Vec<edits_text::FontSpan> {
+                        fonts
+                            .runs(text)
+                            .into_iter()
+                            .filter_map(|run| match fonts.face(run.source) {
+                                FaceRef::Face { id, .. }
+                                    if run.source != 0 && (id != style.font || run.scale != 1.0) =>
+                                {
+                                    Some(edits_text::FontSpan { range: run.range, font: id, scale: run.scale })
+                                }
+                                _ => None,
+                            })
+                            .collect()
+                    };
                     if let Some(fx) = fixed {
-                        let mut lay = edits_text::layout_with(&fx.join("\n"), &style, width);
+                        let text = fx.join("\n");
+                        let mut lay = edits_text::layout_runs(&text, &spans(&text), &style, width);
                         if lay.lines.len() == fx.len() {
                             for (k, line) in lay.lines.iter_mut().enumerate() {
                                 line.first = k == 0 || e.lines.get(k - 1).is_some_and(|o| o.forced);
@@ -615,7 +632,7 @@ impl Session {
                             return lay;
                         }
                     }
-                    edits_text::layout_with(&e.text, &style, width)
+                    edits_text::layout_runs(&e.text, &spans(&e.text), &style, width)
                 };
                 let (own_lines, lay) = match &own {
                     Some(o) => {
@@ -1028,6 +1045,51 @@ mod tests {
                 assert_eq!(key, "F1", "{t:?} stays in the file's font: {runs:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_letter_the_family_lacks_comes_from_the_next_font() {
+        let faces = super::super::items::system_fonts();
+        let installed = |name: &str| faces.iter().any(|f| f.family.eq_ignore_ascii_case(name));
+        if !installed("Nirmala UI") || !installed("Courier New") {
+            eprintln!("Nirmala UI or Courier New is not installed: skipped");
+            return;
+        }
+        let path = temp("text-installed-chain.pdf", &pdf_with(TWO_LINES, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        // A word of its own: a word with a letter of a joining script
+        // (Devanagari) falls back whole.
+        let text = p.text.replace("dog", "\u{915} dog");
+        let patch = StylePatch { family: Some("Courier New".into()), ..Default::default() };
+        s.set_paragraph(0, &p.id, Some(&text), Some(&patch)).unwrap();
+        let out = path.with_file_name("text-installed-chain-saved.pdf");
+        s.save(&out).unwrap();
+
+        // Each run's /BaseFont, with its glyphs.
+        let f = PdfFile::open(FileSource::open(&out).unwrap()).unwrap();
+        let page = f.get(f.pages().unwrap()[0]).unwrap();
+        let dict = |o: &Obj| f.resolve(o).unwrap().as_dict().cloned().unwrap();
+        let res = dict(page.as_dict().unwrap().get(b"Resources").unwrap());
+        let fonts = dict(res.get(b"Font").unwrap());
+        let base_of = |key: &str| {
+            let font = dict(fonts.get(key.as_bytes()).unwrap());
+            font.name(b"BaseFont").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap()
+        };
+        let runs = glyph_runs(&out);
+        let mut seen = false;
+        for (key, _, glyphs) in &runs {
+            let base = base_of(key);
+            for (t, ..) in glyphs.iter().filter(|g| !g.0.trim().is_empty()) {
+                if t == "\u{915}" {
+                    seen = true;
+                    assert!(!base.contains("Courier"), "the letter comes from the next font: {base}");
+                } else {
+                    assert!(base.contains("Courier"), "{t:?} is in Courier New: {base}");
+                }
+            }
+        }
+        assert!(seen, "{runs:?}");
     }
 
     /// Recovery written by 1.0 (tag v1.0.0): one text edit, with only the
