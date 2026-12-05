@@ -20,6 +20,7 @@
 //! edits-bench arabic-check [DIR]                 right-to-left lines of the content model in reading order, against the reader's text
 //! edits-bench own-check [DIR]                    edited text set again in the file's own font lands on the original glyphs; then one missing letter typed: how much stays in it
 //! edits-bench rewrite-check [DIR]                removing glyphs from content streams leaves the rest in place
+//! edits-bench text-type [DIR...]                 edit-to-snippet time while typing into paragraphs (p95 gates 50 ms typical, 100 ms largest)
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
@@ -43,6 +44,7 @@ mod redact;
 mod squeeze;
 mod stats;
 mod targets;
+mod text_type;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -150,6 +152,7 @@ fn main() -> ExitCode {
         "content-check" => content_check::run(&dir_arg(&args)),
         "rewrite-check" => content_check::rewrite_check(&dir_arg(&args)),
         "own-check" => content_check::own_check(&dir_arg(&args)),
+        "text-type" => text_type::text_type(&args.iter().map(PathBuf::from).collect::<Vec<_>>()),
         "group-check" => group_check::run(&dir_arg(&args)),
         "group-mark" => match (args.first(), args.get(1).and_then(|p| p.parse::<u32>().ok()), args.get(2)) {
             (Some(f), Some(page), Some(out)) => {

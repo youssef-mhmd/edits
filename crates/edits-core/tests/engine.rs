@@ -681,6 +681,26 @@ fn snippet_pixels_are_straight_alpha() {
 }
 
 #[test]
+fn a_snippet_crop_off_the_origin_lands_in_place() {
+    let engine = Engine::start().unwrap();
+    // The square (0, 150)-(50, 200) pt is device pixels 0..100 from the top-left.
+    let pdf = snippet_pdf(vec![Operation::new("re", vec![0.into(), 150.into(), 50.into(), 50.into()])]);
+    let spec = edits_core::snippet::SnippetSpec { x: 60, y: 40, w: 120, h: 90, ..WHOLE };
+    let s = engine.render_snippet(std::sync::Arc::new(pdf), spec).unwrap();
+    assert_eq!((s.w, s.h, s.rgba.len()), (120, 90, 120 * 90 * 4));
+    // Device (70, 50) is ink; (100.., ..) and (.., 100..) are not.
+    assert_eq!(snip_px(&s, 10, 10), [255, 0, 0, 255]);
+    assert_eq!(snip_px(&s, 39, 59), [255, 0, 0, 255]);
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let ink = x + 60 < 100 && y + 40 < 100;
+            let a = snip_px(&s, x, y)[3];
+            assert_eq!(a, if ink { 255 } else { 0 }, "pixel ({x}, {y}) of the crop");
+        }
+    }
+}
+
+#[test]
 fn a_damaged_snippet_is_an_error() {
     let engine = Engine::start().unwrap();
     let bad = std::sync::Arc::new(b"%PDF-1.7 garbage".to_vec());
