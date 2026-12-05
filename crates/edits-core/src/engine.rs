@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::docs::{Docs, OpenDoc, Stamp, load_library};
 use crate::library::find_pdfium_dir;
 use crate::queue::{Priority, Queue};
+use crate::snippet::{SNIPPET_PRIORITY, Snippet, SnippetSpec};
 use crate::worker::{Worker, WorkerCommand};
 
 /// Identifies an open document. Assigned when the open is submitted.
@@ -161,10 +162,32 @@ type Reply<T> = Box<dyn FnOnce(Result<T, EngineError>) + Send>;
 type Call = Box<dyn FnOnce(Result<&mut OpenDoc, EngineError>) + Send>;
 
 enum Job {
-    Open { doc: DocId, path: PathBuf, password: Option<String>, reply: Reply<DocInfo> },
-    Close { doc: DocId },
-    Render { spec: RenderSpec, submitted: Instant, reply: Reply<Tile> },
-    Call { doc: DocId, call: Call },
+    Open {
+        doc: DocId,
+        path: PathBuf,
+        password: Option<String>,
+        reply: Reply<DocInfo>,
+    },
+    Close {
+        doc: DocId,
+    },
+    Render {
+        spec: RenderSpec,
+        submitted: Instant,
+        reply: Reply<Tile>,
+    },
+    Call {
+        doc: DocId,
+        call: Call,
+    },
+    /// A snippet PDF, loaded, drawn and dropped on the render thread. Never
+    /// offloaded to a worker.
+    Snippet {
+        pdf: Arc<Vec<u8>>,
+        spec: SnippetSpec,
+        submitted: Instant,
+        reply: Reply<Snippet>,
+    },
 }
 
 impl Job {
@@ -173,6 +196,7 @@ impl Job {
             Job::Open { reply, .. } => reply(Err(err)),
             Job::Render { reply, .. } => reply(Err(err)),
             Job::Call { call, .. } => call(Err(err)),
+            Job::Snippet { reply, .. } => reply(Err(err)),
             Job::Close { .. } => {}
         }
     }
@@ -652,6 +676,32 @@ impl Engine {
         Ok(out)
     }
 
+    /// Queues drawing a snippet PDF's first page on a transparent bitmap, at
+    /// [`SNIPPET_PRIORITY`]. `reply` runs on the render thread, or at once
+    /// if `spec` is invalid.
+    pub fn render_snippet_with(
+        &self,
+        pdf: Arc<Vec<u8>>,
+        spec: SnippetSpec,
+        reply: impl FnOnce(Result<Snippet, EngineError>) + Send + 'static,
+    ) -> Ticket {
+        if let Err(e) = spec.validate() {
+            reply(Err(e));
+            return 0;
+        }
+        let submitted = Instant::now();
+        self.submit(SNIPPET_PRIORITY, |_| Job::Snippet { pdf, spec, submitted, reply: Box::new(reply) })
+    }
+
+    /// Renders a snippet and waits for the result.
+    pub fn render_snippet(&self, pdf: Arc<Vec<u8>>, spec: SnippetSpec) -> Result<Snippet, EngineError> {
+        let (tx, rx) = mpsc::channel();
+        self.render_snippet_with(pdf, spec, move |r| {
+            let _ = tx.send(r);
+        });
+        rx.recv().map_err(|_| EngineError::Stopped)?
+    }
+
     /// Runs `f` on the render thread with document `doc` and waits for its result.
     fn call<R: Send + 'static>(
         &self,
@@ -1010,6 +1060,13 @@ impl RenderThread {
                     queued_us,
                     render_us: total_us.saturating_sub(load_us),
                 }))
+            }
+            Job::Snippet { pdf, spec, submitted, reply } => {
+                let queued_us = submitted.elapsed().as_micros() as u64;
+                let start = Instant::now();
+                let result = self.docs.render_snippet(&pdf, &spec);
+                let render_us = start.elapsed().as_micros() as u64;
+                reply(result.map(|(w, h, rgba)| Snippet { w, h, rgba, render_us, queued_us }))
             }
         }
     }
