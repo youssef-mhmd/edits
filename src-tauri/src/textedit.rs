@@ -41,7 +41,7 @@ impl LiveAffine {
 pub struct Readers(Mutex<HashMap<DocId, u32>>);
 
 /// The message when a reader meets an open block.
-const BLOCK_OPEN: &str = "a paragraph is open for editing: finish it first";
+const BLOCK_OPEN: &str = "The reader is editing a paragraph in this tab. Reading tools work again once they finish it.";
 
 impl Readers {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, u32>> {
@@ -285,6 +285,35 @@ pub struct LiveView {
     pub msg: u64,
     pub set_ms: f64,
     pub render_ms: f64,
+    /// The snippet could not be drawn or posted: keep the last one.
+    #[serde(default)]
+    pub render_failed: bool,
+    /// The front end's number for this request, sent back.
+    pub seq: u64,
+}
+
+/// A paragraph command that failed. When it still changed what the page
+/// shows (a block closed), `changed` names the pages to draw again.
+#[derive(Serialize)]
+pub struct ParaError {
+    pub message: String,
+    pub changed: Option<Box<Changed>>,
+}
+
+impl From<String> for ParaError {
+    fn from(message: String) -> Self {
+        ParaError { message, changed: None }
+    }
+}
+
+/// Runs a paragraph command on the session: `f` gives either the answer or
+/// a failure with the pages it changed.
+async fn para_session<R: Send + 'static>(
+    app: tauri::AppHandle,
+    doc: DocId,
+    f: impl FnOnce(&edits_core::Engine, &mut edits_edit::Session) -> Result<Result<R, ParaError>, String> + Send + 'static,
+) -> Result<R, ParaError> {
+    with_session(app, doc, f).await?
 }
 
 const NOT_OPEN: &str = "no paragraph is open";
@@ -296,11 +325,11 @@ fn ms(t: Instant) -> f64 {
 /// Opens paragraph `id` on `page` for typing: the page is drawn again
 /// without it (the hole), outside the undo history.
 #[tauri::command]
-pub async fn para_open(app: tauri::AppHandle, doc: DocId, page: u32, id: String) -> Result<LiveOpenView, String> {
+pub async fn para_open(app: tauri::AppHandle, doc: DocId, page: u32, id: String) -> Result<LiveOpenView, ParaError> {
     let a = app.clone();
-    with_session(app, doc, move |engine, s| {
+    para_session(app, doc, move |engine, s| {
         if !a.state::<Readers>().idle(doc) {
-            return Err("the document is being read (an export or an agent): try again when that is done".into());
+            return Err("the document is being read (an export, OCR or an agent): try again when that is done".into());
         }
         let f = engine.to_fractions(doc, page, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]).map_err(|e| e.to_string())?;
         let to_frac = affine_from(f[0], f[1], f[2]);
@@ -308,18 +337,19 @@ pub async fn para_open(app: tauri::AppHandle, doc: DocId, page: u32, id: String)
         let block = match s.open_live(page, &id) {
             Ok(b) => b,
             Err(e) => {
-                // A block open before was closed: show its page whole again.
-                if let Some(p) = before {
-                    changed(engine, doc, s, vec![p], None)?;
-                }
-                return Err(e.to_string());
+                // A block open before was closed: its page is whole again.
+                let changed = match before {
+                    Some(p) => Some(Box::new(changed(engine, doc, s, vec![p], None)?)),
+                    None => None,
+                };
+                return Ok(Err(ParaError { message: e.to_string(), changed }));
             }
         };
         a.state::<LiveAffine>().lock().insert(doc, (block.page, to_frac));
         let mut pages = vec![block.page];
         pages.extend(before.filter(|p| *p != block.page));
         let changed = changed(engine, doc, s, pages, None)?;
-        Ok(LiveOpenView { changed, text: block.text, rtl: block.rtl, to_frac })
+        Ok(Ok(LiveOpenView { changed, text: block.text, rtl: block.rtl, to_frac }))
     })
     .await
 }
@@ -338,6 +368,7 @@ pub async fn para_live(
     page_w: u32,
     page_h: u32,
     msg: u64,
+    seq: u64,
 ) -> Result<LiveView, String> {
     let t0 = Instant::now();
     let a = app.clone();
@@ -352,7 +383,17 @@ pub async fn para_live(
     .await?;
     let set_ms = ms(t0);
     let over = set.over.iter().map(|r| to_fracs(&map, *r)).collect();
-    let mut view = LiveView { area: [0; 4], caret: set.caret, over, subs: set.subs, msg: 0, set_ms, render_ms: 0.0 };
+    let mut view = LiveView {
+        area: [0; 4],
+        caret: set.caret,
+        over,
+        subs: set.subs,
+        msg: 0,
+        set_ms,
+        render_ms: 0.0,
+        render_failed: false,
+        seq,
+    };
     // Rendered after the session's lock is let go.
     let job = crop(&map, set.area, page_w, page_h, 2).zip(set.pdf);
     #[cfg(windows)]
@@ -361,23 +402,42 @@ pub async fn para_live(
         let engine = app.state::<crate::AppState>().engine.clone();
         let snip = tauri::async_runtime::spawn_blocking(move || engine.render_snippet(pdf, spec))
             .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
         view.render_ms = ms(t1);
-        let meta = format!(
-            r#"{{"id":{msg},"w":{},"h":{},"render_us":{},"queued_us":{}}}"#,
-            snip.w, snip.h, snip.render_us, snip.queued_us
-        );
-        view.area = [spec.x, spec.y, snip.w, snip.h];
-        let rgba = snip.rgba;
-        webview
-            .with_webview(move |pw| {
-                if let Err(e) = crate::shm::post_rgba(pw, &rgba, &meta) {
-                    log::error!("posting shared buffer failed: {e}");
+        match snip {
+            Ok(snip) => {
+                let meta = format!(
+                    r#"{{"id":{msg},"w":{},"h":{},"render_us":{},"queued_us":{}}}"#,
+                    snip.w, snip.h, snip.render_us, snip.queued_us
+                );
+                let (w, h, rgba) = (snip.w, snip.h, snip.rgba);
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let posted = webview
+                    .with_webview(move |pw| {
+                        let _ = tx.send(crate::shm::post_rgba(pw, &rgba, &meta).map_err(|e| e.to_string()));
+                    })
+                    .map_err(|e| e.to_string());
+                let posted = match posted {
+                    Ok(()) => rx.await.unwrap_or_else(|_| Err("the window went away".into())),
+                    Err(e) => Err(e),
+                };
+                match posted {
+                    Ok(()) => {
+                        view.area = [spec.x, spec.y, w, h];
+                        view.msg = msg;
+                    }
+                    Err(e) => {
+                        log::error!("posting a snippet failed: {e}");
+                        view.render_failed = true;
+                    }
                 }
-            })
-            .map_err(|e| e.to_string())?;
-        view.msg = msg;
+            }
+            Err(e) => {
+                log::error!("drawing a snippet failed: {e}");
+                view.render_failed = true;
+            }
+        }
     }
     #[cfg(not(windows))]
     let _ = (&webview, job, msg);
@@ -392,14 +452,16 @@ pub async fn para_commit(
     doc: DocId,
     text: Option<String>,
     style: Option<StylePatch>,
-) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
+) -> Result<Changed, ParaError> {
+    para_session(app, doc, move |engine, s| {
         let page = s.live_page().ok_or(NOT_OPEN)?;
         let r = s.commit_live(text.as_deref(), style.as_ref());
         // Shown either way: a refused commit still closes the block.
         let c = changed(engine, doc, s, vec![page], None)?;
-        r.map_err(|e| e.to_string())?;
-        Ok(c)
+        Ok(match r {
+            Ok(()) => Ok(c),
+            Err(e) => Err(ParaError { message: e.to_string(), changed: Some(Box::new(c)) }),
+        })
     })
     .await
 }
@@ -452,6 +514,18 @@ mod tests {
         // Under /Rotate 90 or 270 the corners arrive swapped.
         assert_eq!(rect_from_corners([0.9, 0.1], [0.7, 0.3]), [0.7, 0.1, 0.9, 0.3]);
         assert_eq!(rect_from_corners([0.1, 0.2], [0.5, 0.6]), [0.1, 0.2, 0.5, 0.6]);
+    }
+
+    #[test]
+    fn a_failed_commit_names_the_pages_to_draw() {
+        let status = edits_edit::Status { dirty: false, can_undo: false, can_redo: false };
+        let c = Changed { status, pages: vec![3], id: None, info: None };
+        let e = ParaError { message: "refused".into(), changed: Some(Box::new(c)) };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["message"], "refused");
+        assert_eq!(v["changed"]["pages"], serde_json::json!([3]));
+        let v = serde_json::to_value(ParaError::from("no paragraph is open".to_string())).unwrap();
+        assert!(v["changed"].is_null());
     }
 
     #[test]

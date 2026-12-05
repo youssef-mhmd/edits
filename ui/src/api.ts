@@ -755,24 +755,60 @@ export interface LiveView {
   msg: number;
   set_ms: number;
   render_ms: number;
+  /** The snippet could not be drawn: keep the last one. */
+  render_failed: boolean;
+  /** The `seq` the request was sent with. */
+  seq: number;
+}
+/** A paragraph command that failed; `changed` (when not null) names pages
+ * the failure still drew again (a block closed). */
+export class ParaFailed extends Error {
+  constructor(
+    message: string,
+    readonly changed: Changed | null,
+  ) {
+    super(message);
+  }
+  toString() {
+    return this.message;
+  }
+}
+/** Runs a paragraph command; on failure, `redraw` gets the pages it still
+ * changed before the error is thrown. */
+async function para<T>(
+  cmd: string,
+  args: Record<string, unknown>,
+  redraw?: (c: Changed) => void,
+): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    const err = e as { message?: string; changed?: Changed | null } | string;
+    if (typeof err === "string") throw new ParaFailed(err, null);
+    const changed = err.changed ?? null;
+    if (changed && redraw) redraw(changed);
+    throw new ParaFailed(err.message ?? String(e), changed);
+  }
 }
 /** Opens a paragraph for typing: its page is drawn without it (no undo step). */
-export const paraOpen = (doc: number, page: number, id: string) =>
-  invoke<LiveOpen>("para_open", { doc, page, id });
-/** Lays the open block out with `text`; its pixels come as a shared buffer (`tile`, null when nothing is drawn). */
+export const paraOpen = (doc: number, page: number, id: string, redraw?: (c: Changed) => void) =>
+  para<LiveOpen>("para_open", { doc, page, id }, redraw);
+/** Lays the open block out with `text`; its pixels come as a shared buffer
+ * (`tile`, null when nothing is drawn). `seq` comes back in the view. */
 export async function paraLive(
   doc: number,
   text: string,
   style: ParaStylePatch | null,
   pageW: number,
   pageH: number,
+  seq: number,
 ): Promise<{ view: LiveView; tile: Promise<TileData> | null }> {
   const t0 = performance.now();
   const msg = webview2 ? nextShmId++ : 0;
   const done = msg ? new Promise<TileData>((resolve) => pendingShm.set(msg, { t0, resolve })) : null;
   let view: LiveView;
   try {
-    view = await invoke<LiveView>("para_live", { doc, text, style, pageW, pageH, msg });
+    view = await invoke<LiveView>("para_live", { doc, text, style, pageW, pageH, msg, seq });
   } catch (e) {
     if (msg) pendingShm.delete(msg);
     throw e;
@@ -783,9 +819,14 @@ export async function paraLive(
   }
   return { view, tile: done };
 }
-/** Closes the open paragraph with `text` and `style` (null: as they are); one undo step. */
-export const paraCommit = (doc: number, text: string | null, style: ParaStylePatch | null) =>
-  invoke<Changed>("para_commit", { doc, text, style });
+/** Closes the open paragraph with `text` and `style` (null: as they are);
+ * one undo step. A refused commit still closes it: `redraw` gets its page. */
+export const paraCommit = (
+  doc: number,
+  text: string | null,
+  style: ParaStylePatch | null,
+  redraw?: (c: Changed) => void,
+) => para<Changed>("para_commit", { doc, text, style }, redraw);
 /** Closes the open paragraph without a change. */
 export const paraCancel = (doc: number) => invoke<Changed>("para_cancel", { doc });
 /** Starts a new paragraph at a line (one undo step). */

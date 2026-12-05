@@ -178,6 +178,9 @@ fn read_page(
     }))
 }
 
+/// How long a page waits before it is tried again while a paragraph is open.
+const DEFER: Duration = Duration::from_millis(250);
+
 fn run_thread(app: tauri::AppHandle) {
     let ocr = app.state::<OcrState>();
     let engine = app.state::<crate::AppState>().engine.clone();
@@ -206,7 +209,23 @@ fn run_thread(app: tauri::AppHandle) {
         };
         let Some((doc, run, page, options, skip_text, keys)) = next else { continue };
         idle_since = Instant::now();
+        // A page is never read with a paragraph's hole in it: while the
+        // reader edits one, the page waits at the end of the list.
+        let reading = match page {
+            Some(p) => match crate::textedit::reading(&app, doc) {
+                Ok(r) => Some(r),
+                Err(_) => {
+                    if let Some(j) = ocr.lock().jobs.iter_mut().find(|j| j.run == run) {
+                        j.todo.push_back(p);
+                    }
+                    std::thread::sleep(DEFER);
+                    continue;
+                }
+            },
+            None => None,
+        };
         let result = page.map(|p| read_page(&engine, &ocr.models, doc, p, &options.options(), skip_text));
+        drop(reading);
 
         let mut g = ocr.lock();
         let Some(j) = g.jobs.iter_mut().find(|j| j.run == run) else {
