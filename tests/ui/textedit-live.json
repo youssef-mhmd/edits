@@ -122,5 +122,17 @@
     "log": "['9 saved text', __w.some(q => q.text.endsWith(' x'))]",
     "expect": ["9 saved text", true],
     "shot": "live-5-saved"
+  },
+  {
+    "eval": "(() => { const [x, y] = __open(); const el = document.elementFromPoint(x, y); const click = () => { for (const type of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })); }; click(); setTimeout(click, 30); return 1; })()",
+    "wait": 1000,
+    "log": "['10 two clicks', document.querySelectorAll('.tedit.live').length, document.querySelectorAll('.tsnip').length <= 1]",
+    "expect": ["10 two clicks", 1, true]
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['10 escaped', document.querySelectorAll('.tedit').length, document.querySelectorAll('.tsnip').length, __viewer.textEdits.busy]",
+    "expect": ["10 escaped", 0, 0, false]
   }
 ]

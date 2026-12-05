@@ -1406,6 +1406,11 @@ export class Viewer {
     const at = this.pointToPage(e.clientX, e.clientY);
     if (!at) return;
     e.preventDefault();
+    // A press inside the paragraph being typed keeps the focus in its editor.
+    if (this._tool === "etext" && !e.altKey && this.textEdits.holds(at.page, at.fx, at.fy)) {
+      void this.textEdits.down(at.page, at.fx, at.fy);
+      return;
+    }
     this.scroller.focus();
     if (this._tool === "etext") {
       if (!this.editor) return;

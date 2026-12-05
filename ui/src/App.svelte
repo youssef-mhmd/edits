@@ -2279,7 +2279,7 @@
             <Icon name="save" size={18} />
           </button>
           <button
-            disabled={!active?.canUndo}
+            disabled={!active?.canUndo && !editPara}
             onclick={undo}
             title={t("edit.undoTitle")}
             aria-label={t("edit.undo")}

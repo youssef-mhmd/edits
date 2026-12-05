@@ -178,8 +178,8 @@ export class TextEdits {
   private stats: Stats = { sent: 0, drawn: 0, stale: 0, lat: [] };
   /** The last open paragraph's text drawn last (kept after it closes, for tests). */
   private drawnText: string | null = null;
-  /** A paragraph is being opened: no outlines meanwhile. */
-  private opening = false;
+  /** A paragraph being opened: no outlines meanwhile, and a close waits for it. */
+  private opening: Promise<void> | null = null;
 
   constructor(private host: TextEditHost) {}
 
@@ -271,9 +271,8 @@ export class TextEdits {
    * paragraph there; on a first line, joins that paragraph to the one right
    * above it. */
   regroup(page: number, fx: number, fy: number): Promise<void> {
-    const closed = this.finish();
     return this.serial(async () => {
-      await closed;
+      await this.finish();
       let paras: ParagraphView[];
       try {
         paras = await this.paragraphs(page);
@@ -308,9 +307,14 @@ export class TextEdits {
 
   /** Opens the paragraph under the pointer for writing. */
   down(page: number, fx: number, fy: number): Promise<void> {
-    const closed = this.finish();
     return this.serial(async () => {
-      await closed;
+      // A press inside the open paragraph keeps it open (a second click
+      // while it was opening, too).
+      if (this.holds(page, fx, fy)) {
+        this.editing?.area.focus();
+        return;
+      }
+      await this.finish();
       let p: ParagraphView | null;
       try {
         p = await this.at(page, fx, fy);
@@ -333,6 +337,17 @@ export class TextEdits {
     });
   }
 
+  /** The open paragraph is under (fx, fy) on `page`. */
+  holds(page: number, fx: number, fy: number): boolean {
+    const ed = this.editing;
+    return !!ed?.live && ed.page === page && lineAt([ed.para], fx, fy) !== null;
+  }
+
+  /** Waits until no paragraph is being opened. */
+  private async opened(): Promise<void> {
+    while (this.opening) await this.opening.catch(() => {});
+  }
+
   /** The note that names the fonts the text is set in. */
   private makeNote(p: ParagraphView): HTMLDivElement {
     const note = document.createElement("div");
@@ -346,6 +361,8 @@ export class TextEdits {
   private keys(area: HTMLTextAreaElement, escape: () => void) {
     area.addEventListener("keydown", (e) => {
       e.stopPropagation();
+      // Keys that end an IME's composition are its own.
+      if (e.isComposing) return;
       if (e.key === "Escape") escape();
       else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void this.finish();
     });
@@ -359,11 +376,12 @@ export class TextEdits {
   private async openLive(page: number, p: ParagraphView) {
     if (!this.host.layer(page)) return;
     this.clearHover();
-    this.opening = true;
+    const run = this.openLiveNow(page, p);
+    this.opening = run;
     try {
-      await this.openLiveNow(page, p);
+      await run;
     } finally {
-      this.opening = false;
+      if (this.opening === run) this.opening = null;
     }
   }
 
@@ -424,6 +442,8 @@ export class TextEdits {
       size: null,
     };
     const ed: Editing = { page, para: p, area, note, style: {}, live };
+    // Never two editors: one left open is taken away (its block is gone in Rust).
+    if (this.editing) this.drop(this.editing);
     this.editing = ed;
     this.stats = { sent: 0, drawn: 0, stale: 0, lat: [] };
     this.drawnText = null;
@@ -686,6 +706,9 @@ export class TextEdits {
   /** Ends writing; gives the paragraph its new text if it changed. The
    * promise settles once that change is shown (print and save wait for it). */
   finish(): Promise<void> {
+    // A paragraph still opening is opened first, then closed: print and
+    // save never see its hole.
+    if (this.opening) return this.opened().then(() => this.finish());
     const ed = this.editing;
     if (!ed) return this.closing;
     this.editing = null;
@@ -713,16 +736,21 @@ export class TextEdits {
         const c = await paraCommit(doc, sameText ? null : text, style, (c) => this.host.changed(c));
         this.forget([ed.page]);
         this.host.changed(c);
-      } finally {
-        this.host.editing(null);
         // The page is drawn again under it meanwhile.
         setTimeout(() => live.snip.remove(), LINGER);
+      } catch (e) {
+        // Refused: the page shows the paragraph as it was, so the new text goes at once.
+        live.snip.remove();
+        throw e;
+      } finally {
+        this.host.editing(null);
       }
     });
   }
 
   /** Escape: the paragraph goes back as it was. */
   private cancel(): Promise<void> {
+    if (this.opening) return this.opened().then(() => this.cancel());
     const ed = this.editing;
     if (!ed?.live) return this.closing;
     this.editing = null;
@@ -743,9 +771,7 @@ export class TextEdits {
   private closedOutside(ed: Editing): Promise<void> {
     if (this.editing !== ed) return this.closing;
     this.editing = null;
-    ed.area.remove();
-    ed.note.remove();
-    ed.live?.snip.remove();
+    this.drop(ed);
     return this.closeWith(async () => {
       try {
         // Nothing is open: this only reads the status. Its page is drawn again.
@@ -757,8 +783,15 @@ export class TextEdits {
     });
   }
 
+  /** Takes an editor's pieces off the page, writing nothing. */
+  private drop(ed: Editing) {
+    ed.area.remove();
+    ed.note.remove();
+    ed.live?.snip.remove();
+  }
+
   get busy() {
-    return this.editing !== null || this.closingNow > 0;
+    return this.editing !== null || this.opening !== null || this.closingNow > 0;
   }
 
   /** Speed of the open (or last) paragraph's drawing, in ms. */
