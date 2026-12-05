@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::fonts::own::OwnFont;
+use super::fonts::{FaceRef, FontResolver};
 use super::read::join_ranges;
 use crate::session::{OrigLine, ParaStyle, TextEdit};
 
@@ -41,7 +42,7 @@ pub(crate) fn local_lines(e: &TextEdit) -> Option<Vec<String>> {
 /// A line set in the file's own font: its words with where they start.
 pub(crate) struct OwnLine {
     pub(crate) text: String,
-    pub(crate) words: Vec<(f32, Vec<(u32, f32)>)>,
+    pub(crate) words: Vec<(f32, OwnWord)>,
 }
 
 /// Breaks `text` into lines within the paragraph's width and lines them up
@@ -51,6 +52,7 @@ pub(crate) fn own_layout(
     text: &str,
     style: &ParaStyle,
     own: &OwnFont,
+    fonts: &FontResolver,
     orig: &[OrigLine],
     fixed: Option<&[String]>,
 ) -> Option<Vec<OwnLine>> {
@@ -65,7 +67,8 @@ pub(crate) fn own_layout(
             if !own.sets(&line.text) {
                 continue;
             }
-            let words: Vec<OwnWord> = line.text.split_whitespace().map(|w| OwnWord::new(w, own, style.size)).collect();
+            let words: Vec<OwnWord> =
+                line.text.split_whitespace().map(|w| OwnWord::new(w, fonts, own, style.size)).collect();
             let natural = words.iter().map(|w| w.width).sum::<f32>() + space * words.len().saturating_sub(1) as f32;
             let indent = if k == 0 { style.indent } else { 0.0 };
             wider.width = wider.width.max(natural + indent);
@@ -85,9 +88,13 @@ pub(crate) fn own_layout(
     let mut lines = match fixed {
         // The file's lines, one changed: each must fit as it is.
         Some(fixed) => {
+            // A justified line squeezes as hard as it would to save a line,
+            // so a change keeps the other lines where they are.
+            let tightest = if justify { tightest.min(space * SQUEEZE) } else { tightest };
             let mut out = Vec::new();
             for (k, t) in fixed.iter().enumerate() {
-                let words: Vec<OwnWord> = t.split_whitespace().map(|w| OwnWord::new(w, own, style.size)).collect();
+                let words: Vec<OwnWord> =
+                    t.split_whitespace().map(|w| OwnWord::new(w, fonts, own, style.size)).collect();
                 let first = k == 0 || orig.get(k - 1).is_some_and(|o| o.forced);
                 let need = words.iter().map(|w| w.width).sum::<f32>() + tightest * words.len().saturating_sub(1) as f32;
                 let room = style.width.max(1.0) - if first { style.indent } else { 0.0 };
@@ -99,12 +106,12 @@ pub(crate) fn own_layout(
             }
             out
         }
-        None => own_break(text, style, own, orig, tightest),
+        None => own_break(text, style, own, fonts, orig, tightest),
     };
     // A line more than the file had would run into what follows: squeeze
     // harder if that saves it.
     if fixed.is_none() && justify && !orig.is_empty() && lines.len() > orig.len() {
-        let tight = own_break(text, style, own, orig, space * SQUEEZE);
+        let tight = own_break(text, style, own, fonts, orig, space * SQUEEZE);
         if tight.len() < lines.len() {
             lines = tight;
         }
@@ -124,49 +131,84 @@ pub(crate) fn own_layout(
         };
         let mut x = start;
         let mut placed = Vec::new();
-        for w in &line {
-            placed.push((x, w.codes.clone()));
-            x += w.width + gap;
+        for w in line {
+            let next = x + w.width + gap;
+            placed.push((x, w));
+            x = next;
         }
-        let text = line.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        let text = placed.iter().map(|(_, w)| w.text.as_str()).collect::<Vec<_>>().join(" ");
         out.push(OwnLine { text, words: placed });
     }
     Some(out)
 }
 
-/// A word set in the file's own font.
+/// A piece of a word, in one face.
+#[derive(Clone)]
+pub(crate) enum Piece {
+    /// Codes in the file's own font, each with the kern after it (a share of the size).
+    Own(Vec<(u32, f32)>),
+    /// Glyphs shaped in another face at `size` points; x from the piece's start.
+    Face { font: edits_text::FontId, size: f32, glyphs: Vec<edits_text::Glyph>, width: f32 },
+}
+
+/// A word set in the file's own font, with the letters it lacks in other
+/// faces: its pieces, each with where it starts from the word's start.
 #[derive(Clone)]
 pub(crate) struct OwnWord {
     pub(crate) text: String,
-    /// Codes, each with the kern after it (a share of the size).
-    pub(crate) codes: Vec<(u32, f32)>,
+    pub(crate) pieces: Vec<(f32, Piece)>,
     pub(crate) width: f32,
 }
 
 impl OwnWord {
-    /// A word in codes: the page's ligatures where they fit, then the
-    /// characters one by one, kerned as the page kerns them.
-    pub(crate) fn new(text: &str, own: &OwnFont, size: f32) -> OwnWord {
-        let chars: Vec<char> = text.chars().collect();
-        let mut codes: Vec<(u32, f32)> = Vec::with_capacity(chars.len());
-        let mut i = 0;
-        while i < chars.len() {
-            if let Some((lig, code)) = own.ligatures.iter().find(|(l, _)| chars[i..].starts_with(l)) {
-                codes.push((*code, 0.0));
-                i += lig.len();
-                continue;
-            }
-            if let Some(&code) = own.chars.get(&chars[i]) {
-                codes.push((code, 0.0));
-            }
-            i += 1;
+    /// A word cut where the fallback chain changes face. Letters of the
+    /// file's font take the page's ligatures where they fit, then go one by
+    /// one, kerned as the page kerns them; there is no kern across a piece's
+    /// end. The others are shaped in their face, scaled to match.
+    pub(crate) fn new(text: &str, fonts: &FontResolver, own: &OwnFont, size: f32) -> OwnWord {
+        let mut pieces = Vec::new();
+        let mut x = 0.0;
+        for run in fonts.runs(text) {
+            let part = &text[run.range.clone()];
+            let (piece, width) = match fonts.face(run.source) {
+                FaceRef::Face { id, .. } => {
+                    let size = size * run.scale;
+                    let (glyphs, width) = edits_text::shape_text(part, false, size, id);
+                    (Piece::Face { font: id, size, glyphs, width }, width)
+                }
+                FaceRef::Own(_) => {
+                    let codes = own_codes(part, own);
+                    let width = codes.iter().map(|&(c, kern)| own.advance(c, size) + kern * size).sum();
+                    (Piece::Own(codes), width)
+                }
+            };
+            pieces.push((x, piece));
+            x += width;
         }
-        for k in 1..codes.len() {
-            codes[k - 1].1 = own.kerns.get(&(codes[k - 1].0, codes[k].0)).copied().unwrap_or(0.0);
-        }
-        let width = codes.iter().map(|&(c, kern)| own.advance(c, size) + kern * size).sum();
-        OwnWord { text: text.to_string(), codes, width }
+        OwnWord { text: text.to_string(), pieces, width: x }
     }
+}
+
+/// `text` in the own font's codes: ligatures, then letters, kerned.
+fn own_codes(text: &str, own: &OwnFont) -> Vec<(u32, f32)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut codes: Vec<(u32, f32)> = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some((lig, code)) = own.ligatures.iter().find(|(l, _)| chars[i..].starts_with(l)) {
+            codes.push((*code, 0.0));
+            i += lig.len();
+            continue;
+        }
+        if let Some(&code) = own.chars.get(&chars[i]) {
+            codes.push((code, 0.0));
+        }
+        i += 1;
+    }
+    for k in 1..codes.len() {
+        codes[k - 1].1 = own.kerns.get(&(codes[k - 1].0, codes[k].0)).copied().unwrap_or(0.0);
+    }
+    codes
 }
 
 /// A line's words, whether it starts a paragraph and whether it ends one.
@@ -179,6 +221,7 @@ pub(crate) fn own_break(
     text: &str,
     style: &ParaStyle,
     own: &OwnFont,
+    fonts: &FontResolver,
     orig: &[OrigLine],
     tightest: f32,
 ) -> Vec<BrokenLine> {
@@ -189,7 +232,7 @@ pub(crate) fn own_break(
     let mut out: Vec<BrokenLine> = Vec::new();
     for para in text.split('\n') {
         let mut queue: std::collections::VecDeque<OwnWord> =
-            para.split_whitespace().map(|w| OwnWord::new(w, own, size)).collect();
+            para.split_whitespace().map(|w| OwnWord::new(w, fonts, own, size)).collect();
         let mut cur: Vec<OwnWord> = Vec::new();
         let mut used = 0.0;
         let mut first = true;
@@ -205,10 +248,10 @@ pub(crate) fn own_break(
             if hyphen && let Some(&at) = breaks.get(&w.text) {
                 let head: String = w.text.chars().take(at).chain(['-']).collect();
                 let tail: String = w.text.chars().skip(at).collect();
-                let head = OwnWord::new(&head, own, size);
+                let head = OwnWord::new(&head, fonts, own, size);
                 if used + tightest + head.width <= room + 0.01 {
                     cur.push(head);
-                    queue.push_front(OwnWord::new(&tail, own, size));
+                    queue.push_front(OwnWord::new(&tail, fonts, own, size));
                     out.push((std::mem::take(&mut cur), first, false));
                     first = false;
                     used = 0.0;

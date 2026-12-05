@@ -1,11 +1,14 @@
 //! Content operators for text set in the file's own font.
 
-use super::breaks::OwnLine;
+use super::breaks::{OwnLine, Piece};
 use super::fonts::own::OwnFont;
 use crate::session::ParaStyle;
 
 /// The resource-name prefix of fonts for edited text.
 pub(crate) const FONT_RES: &str = "EditsE";
+
+/// A block of set text: layout, left, top, width, colour (as `edits_text::Blocks`).
+pub(crate) type Block = (edits_text::Layout, f32, f32, f32, [f32; 3]);
 
 /// A PDF name, with the characters names cannot hold written as #xx.
 pub(crate) fn pdf_name(n: &[u8]) -> String {
@@ -20,8 +23,10 @@ pub(crate) fn pdf_name(n: &[u8]) -> String {
     s
 }
 
-/// Content operators for lines set in the file's own font, each with its baseline.
-pub(crate) fn own_ops(lines: &[(&OwnLine, f32)], own: &OwnFont, style: &ParaStyle) -> String {
+/// Content operators for lines set in the file's own font, each with its
+/// baseline, and the pieces in other faces as one-line blocks (embedded as
+/// subsets by `edits_text::pdf_text_fonts`).
+pub(crate) fn own_ops(lines: &[(&OwnLine, f32)], own: &OwnFont, style: &ParaStyle) -> (String, Vec<Block>) {
     use std::fmt::Write;
     let [r, g, b] = style.color;
     let mut ops = format!("BT\n{} {} Tf\n{r} {g} {b} rg\n", pdf_name(&own.key), style.size);
@@ -30,32 +35,71 @@ pub(crate) fn own_ops(lines: &[(&OwnLine, f32)], own: &OwnFont, style: &ParaStyl
     }
     let space = own.chars.get(&' ').map(|&c| own.font.code_bytes(c));
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    let mut blocks = Vec::new();
     for (line, baseline) in lines {
-        for (k, (x, codes)) in line.words.iter().enumerate() {
-            // Runs of codes between kerns; a kern is a TJ number, in
-            // thousandths of the size, the other way round.
-            let mut parts = String::new();
-            let mut bytes: Vec<u8> = Vec::new();
-            for &(code, kern) in codes {
-                bytes.extend(own.font.code_bytes(code));
-                if kern.abs() > 1e-5 {
-                    let _ = write!(parts, "<{}> {} ", hex(&bytes), -kern * 1000.0 / own.h_scale);
-                    bytes.clear();
-                }
-            }
+        for (k, (x, word)) in line.words.iter().enumerate() {
             // A space after the word (the next word is placed by itself), so
             // other readers find the words when they read the text.
-            if k + 1 < line.words.len()
+            let spaced = k + 1 < line.words.len() && space.is_some();
+            for (j, (dx, piece)) in word.pieces.iter().enumerate() {
+                match piece {
+                    Piece::Own(codes) => {
+                        // Runs of codes between kerns; a kern is a TJ number,
+                        // in thousandths of the size, the other way round.
+                        let mut parts = String::new();
+                        let mut bytes: Vec<u8> = Vec::new();
+                        for &(code, kern) in codes {
+                            bytes.extend(own.font.code_bytes(code));
+                            if kern.abs() > 1e-5 {
+                                let _ = write!(parts, "<{}> {} ", hex(&bytes), -kern * 1000.0 / own.h_scale);
+                                bytes.clear();
+                            }
+                        }
+                        if spaced
+                            && j + 1 == word.pieces.len()
+                            && let Some(sp) = &space
+                        {
+                            bytes.extend(sp);
+                        }
+                        if !bytes.is_empty() {
+                            let _ = write!(parts, "<{}>", hex(&bytes));
+                        }
+                        if !parts.is_empty() {
+                            let x = x + dx;
+                            let _ = writeln!(ops, "1 0 0 1 {x:.3} {baseline:.3} Tm [{}] TJ", parts.trim_end());
+                        }
+                    }
+                    Piece::Face { font, size, glyphs, width } => {
+                        let line = edits_text::Line {
+                            glyphs: glyphs.clone(),
+                            width: *width,
+                            rtl: false,
+                            first: true,
+                            last: true,
+                        };
+                        let layout = edits_text::Layout {
+                            lines: vec![line],
+                            size: *size,
+                            leading: *size,
+                            width: *width,
+                            font: *font,
+                            align: edits_text::Align::Left,
+                            indent: 0.0,
+                        };
+                        let top = baseline + layout.first_baseline();
+                        blocks.push((layout, x + dx, top, *width, style.color));
+                    }
+                }
+            }
+            // A word that ends in another face: the space on its own.
+            if spaced
+                && !matches!(word.pieces.last(), Some((_, Piece::Own(_))))
                 && let Some(sp) = &space
             {
-                bytes.extend(sp);
+                let _ = writeln!(ops, "1 0 0 1 {:.3} {baseline:.3} Tm [<{}>] TJ", x + word.width, hex(sp));
             }
-            if !bytes.is_empty() {
-                let _ = write!(parts, "<{}>", hex(&bytes));
-            }
-            let _ = writeln!(ops, "1 0 0 1 {x:.3} {baseline:.3} Tm [{}] TJ", parts.trim_end());
         }
     }
     ops.push_str("ET\n");
-    ops
+    (ops, blocks)
 }

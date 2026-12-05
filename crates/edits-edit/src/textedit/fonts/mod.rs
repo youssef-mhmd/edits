@@ -2,9 +2,6 @@
 //! (`installed`, `metric`, `script`), and the chain that picks one for each
 //! piece of new text (`FontResolver`, spec 5.3).
 
-// The writer does not use the chain yet; remove this when it does.
-#![allow(dead_code)]
-
 pub(crate) mod installed;
 pub(crate) mod metric;
 pub(crate) mod own;
@@ -29,6 +26,9 @@ pub(crate) enum Coverage {
 
 /// What a source is asked about: the unit the character is in (a cluster,
 /// or a whole word of a joining script), its script and the style.
+// No source reads these yet: they are the trait's contract for the sources
+// that learn forms of joining scripts (stage 5).
+#[allow(dead_code)]
 pub(crate) struct Context<'a> {
     pub(crate) unit: &'a str,
     pub(crate) script: Script,
@@ -40,7 +40,12 @@ pub(crate) struct Context<'a> {
 #[derive(Clone)]
 pub(crate) enum FaceRef {
     Own(Arc<OwnFont>),
-    Face { id: edits_text::FontId, family: String },
+    // `family` is read by `substitutions` (below).
+    Face {
+        id: edits_text::FontId,
+        #[allow(dead_code)]
+        family: String,
+    },
 }
 
 impl FaceRef {
@@ -53,6 +58,7 @@ impl FaceRef {
     }
 
     /// The family the interface names (Plex's source names Plex).
+    #[allow(dead_code)] // Used by `substitutions` (below).
     fn family(&self) -> String {
         match self {
             FaceRef::Own(own) => own.font.name.clone(),
@@ -232,6 +238,8 @@ impl FontResolver {
 
     /// Each fallback face `runs` uses for `text`, in source order, with the
     /// letters it sets (whitespace left out, in order of first use).
+    // The editor's note (Task 9) reads this; until then only the tests do.
+    #[allow(dead_code)]
     pub(crate) fn substitutions(&self, text: &str) -> Vec<Substitution> {
         let mut chars: Vec<String> = vec![String::new(); self.sources.len()];
         let mut used = vec![false; self.sources.len()];

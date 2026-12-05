@@ -22,10 +22,11 @@ use crate::content::layout::{FieldBox, GlyphRef, Layout, layout_with};
 use crate::content::{Element, PageContent, StreamId, page_content, rewrite::rewrite_page_with};
 use crate::pdf::{Dict, Obj, Ref};
 use crate::textedit::breaks::{OwnLine, local_lines, own_layout};
-use crate::textedit::fonts::own::OwnFonts;
+use crate::textedit::fonts::FontResolver;
+use crate::textedit::fonts::own::{OWN_SHARE, OwnFont, OwnFonts, own_share};
 use crate::textedit::group::{self, GroupOverride};
 use crate::textedit::read::read_paragraphs;
-use crate::textedit::write::{FONT_RES, own_ops};
+use crate::textedit::write::{Block, FONT_RES, own_ops};
 
 /// How a paragraph is set, in PDF user space of its page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -222,8 +223,6 @@ pub struct ParaLine {
     pub bbox: [f32; 4],
 }
 
-/// A block of set text: layout, left, top, width, colour (as `edits_text::Blocks`).
-type Block = (edits_text::Layout, f32, f32, f32, [f32; 3]);
 type BlockRef<'a> = (&'a edits_text::Layout, f32, f32, f32, [f32; 3]);
 
 /// A page's content edits: its dictionary in `Out::objects`, its base page,
@@ -493,6 +492,29 @@ impl Session {
         Ok(())
     }
 
+    /// The fallback chain for edit `e`, and the file's own font when the
+    /// edit is set in it. The own path is taken when the font can be used,
+    /// the face is the one the file has, the block reads left to right, it
+    /// is not a scan, and the font sets at least `OWN_SHARE` of the new
+    /// text; then only the letters it lacks fall back. Otherwise the
+    /// installed path sets the whole block. The only place that chooses.
+    fn resolver_for(&self, own_fonts: &mut OwnFonts, e: &TextEdit) -> (FontResolver, Option<Arc<OwnFont>>) {
+        let same_face = e
+            .orig_style
+            .as_ref()
+            .is_none_or(|o| o.family == e.style.family && o.bold == e.style.bold && o.italic == e.style.italic);
+        let own = e
+            .style
+            .own
+            // Right to left, letters join by shaping: a file's subset has no
+            // shaping rules, and its map often names one letter for all its
+            // forms. The installed font is used.
+            .filter(|_| same_face && !e.style.rtl && e.scan.is_none())
+            .and_then(|k| own_fonts.get(&self.base, k))
+            .filter(|o| own_share(o, &e.text) >= OWN_SHARE);
+        (FontResolver::for_block(own.clone(), &e.style, &e.text), own)
+    }
+
     /// Writes the text and object edits of the pages in `pages` (where each
     /// page dictionary is in `out.objects`, its base page, its text edits and
     /// its object edits).
@@ -538,21 +560,7 @@ impl Session {
                         let _ = writeln!(cover, "{} {} {} {} re f", c[0], c[1], c[2] - c[0], c[3] - c[1]);
                     }
                 }
-                // The file's own font, unless another face was chosen or the
-                // text has characters it cannot draw.
-                let same_face = e
-                    .orig_style
-                    .as_ref()
-                    .is_none_or(|o| o.family == e.style.family && o.bold == e.style.bold && o.italic == e.style.italic);
-                let own = e
-                    .style
-                    .own
-                    // Right to left, letters join by shaping: a file's subset
-                    // has no shaping rules, and its map often names one letter
-                    // for all its forms. The installed font is used.
-                    .filter(|_| same_face && !e.style.rtl && e.scan.is_none())
-                    .and_then(|k| own_fonts.get(&self.base, k))
-                    .filter(|o| o.sets(&e.text));
+                let (fonts, own) = self.resolver_for(&mut own_fonts, e);
                 // The file's own lines must fit again in the installed face,
                 // which may set wider than the file's: grown on the side the
                 // text is not lined up on.
@@ -611,9 +619,10 @@ impl Session {
                 };
                 let (own_lines, lay) = match &own {
                     Some(o) => {
-                        match fixed.as_deref().and_then(|fx| own_layout(&e.text, &e.style, o, &e.lines, Some(fx))) {
+                        let layout = |fx| own_layout(&e.text, &e.style, o, &fonts, &e.lines, fx);
+                        match fixed.as_deref().and_then(|fx| layout(Some(fx))) {
                             Some(lines) => (lines, None),
-                            None => (own_layout(&e.text, &e.style, o, &e.lines, None).unwrap_or_default(), None),
+                            None => (layout(None).unwrap_or_default(), None),
                         }
                     }
                     None => (Vec::new(), Some(installed(fixed.as_deref()))),
@@ -651,7 +660,9 @@ impl Session {
                     (Some(o), _) => {
                         let set: Vec<(&OwnLine, f32)> = changed.iter().map(|&k| (&own_lines[k], baseline(k))).collect();
                         if !set.is_empty() {
-                            own_text.push_str(&own_ops(&set, o, &e.style));
+                            let (ops, pieces) = own_ops(&set, o, &e.style);
+                            own_text.push_str(&ops);
+                            blocks.extend(pieces);
                         }
                     }
                     (None, Some(lay)) => {
@@ -846,13 +857,199 @@ mod tests {
         let first = after.iter().find(|g| g.0 == "T").unwrap();
         assert!((first.1 - 72.0).abs() < 0.01 && (first.2 - 700.0).abs() < 0.01, "{first:?}");
 
-        // A character Helvetica's encoding does not have: the installed font.
+        // A character Helvetica's encoding does not have: it falls back to
+        // an installed face.
         let mut s = crate::Session::open(&path).unwrap();
         s.set_paragraph_text(0, &p.id, "The quick fox \u{2192} the lazy dog.").unwrap();
         let out = path.with_file_name("text-own-arrow.pdf");
         s.save(&out).unwrap();
         let runs = fonts_of(&out);
         assert!(runs.iter().any(|(k, _)| k.starts_with(FONT_RES)), "{runs:?}");
+    }
+
+    /// A glyph's text, origin and advance.
+    type G = (String, f32, f32, f32);
+
+    /// The page's text runs: font resource name, size and glyphs.
+    fn glyph_runs(path: &std::path::Path) -> Vec<(String, f32, Vec<G>)> {
+        let f = PdfFile::open(FileSource::open(path).unwrap()).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        c.runs()
+            .map(|r| {
+                let glyphs = r.glyphs.iter().map(|g| (g.text.clone(), g.x, g.y, g.adv)).collect();
+                (String::from_utf8_lossy(&r.font_key).into_owned(), r.size, glyphs)
+            })
+            .collect()
+    }
+
+    const TWO_LINES: &[u8] =
+        b"BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET";
+
+    /// The two-line Helvetica paragraph with `ch` typed after "dog"'s "d",
+    /// saved; the saved file.
+    fn saved_with_letter(name: &str, ch: char) -> std::path::PathBuf {
+        let path = temp(&format!("{name}.pdf"), &pdf_with(TWO_LINES, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let text = p.text.replace("dog", &format!("d{ch}og"));
+        s.set_paragraph_text(0, &p.id, &text).unwrap();
+        let out = path.with_file_name(format!("{name}-saved.pdf"));
+        s.save(&out).unwrap();
+        out
+    }
+
+    #[test]
+    fn one_missing_letter_keeps_the_rest_in_the_files_font() {
+        let out = saved_with_letter("text-one-missing", '\u{15F}');
+        let runs = glyph_runs(&out);
+        let mut fallback = 0;
+        for (key, _, glyphs) in &runs {
+            for (t, ..) in glyphs.iter().filter(|g| !g.0.trim().is_empty()) {
+                if t == "\u{15F}" {
+                    assert!(key.starts_with(FONT_RES), "the missing letter falls back: {runs:?}");
+                } else {
+                    assert_eq!(key, "F1", "{t:?} stays in the file's font: {runs:?}");
+                }
+            }
+            if glyphs.iter().any(|g| g.0 == "\u{15F}") {
+                fallback += 1;
+            }
+        }
+        assert_eq!(fallback, 1, "one run holds the letter: {runs:?}");
+        let text: String = runs.iter().flat_map(|r| r.2.iter().map(|g| g.0.as_str())).collect();
+        assert!(text.contains("lazy") && text.contains("og."), "{text}");
+    }
+
+    #[test]
+    fn a_fallback_letter_sits_on_the_line_in_the_runs_size() {
+        let out = saved_with_letter("text-fallback-line", '\u{15F}');
+        let runs = glyph_runs(&out);
+        let (_, size, glyphs) = runs.iter().find(|r| r.2.iter().any(|g| g.0 == "\u{15F}")).unwrap();
+        let s = glyphs.iter().find(|g| g.0 == "\u{15F}").unwrap();
+        assert!((s.2 - 688.0).abs() < 0.01, "on the second line's baseline: {s:?}");
+        // Its neighbours, in the file's font.
+        let on_line: Vec<&G> = runs
+            .iter()
+            .filter(|r| r.0 == "F1")
+            .flat_map(|r| r.2.iter())
+            .filter(|g| (g.2 - 688.0).abs() < 0.01)
+            .collect();
+        let d = on_line.iter().filter(|g| g.0 == "d").map(|g| g.1).fold(f32::MIN, f32::max);
+        let o = on_line.iter().filter(|g| g.0 == "o").map(|g| g.1).fold(f32::MAX, f32::min);
+        assert!(d > f32::MIN && o < f32::MAX, "its neighbours are in the file's font: {runs:?}");
+        assert!(d < s.1 && s.1 < o, "between its neighbours: d {d}, \u{15F} {}, o {o}", s.1);
+        assert!((0.8..=1.25).contains(&(size / 10.0)), "matched size: {size}");
+    }
+
+    #[test]
+    fn fallback_faces_are_embedded_as_subsets_with_to_unicode() {
+        let out = saved_with_letter("text-fallback-embed", '\u{15F}');
+        let runs = glyph_runs(&out);
+        let key = runs.iter().find(|r| r.2.iter().any(|g| g.0 == "\u{15F}")).map(|r| r.0.clone()).unwrap();
+        assert!(key.starts_with(FONT_RES), "{key}");
+        let f = PdfFile::open(FileSource::open(&out).unwrap()).unwrap();
+        let page = f.get(f.pages().unwrap()[0]).unwrap();
+        let dict = |o: &Obj| f.resolve(o).unwrap().as_dict().cloned().unwrap();
+        let page = page.as_dict().unwrap();
+        let res = dict(page.get(b"Resources").unwrap());
+        let fonts = dict(res.get(b"Font").unwrap());
+        let font = dict(fonts.get(key.as_bytes()).unwrap());
+        assert_eq!(font.name(b"Subtype"), Some(&b"Type0"[..]));
+        let base = font.name(b"BaseFont").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap();
+        let tag: Vec<char> = base.chars().take(7).collect();
+        assert!(
+            tag.len() == 7 && tag[..6].iter().all(|c| c.is_ascii_uppercase()) && tag[6] == '+',
+            "a subset name: {base}"
+        );
+        assert!(font.get(b"ToUnicode").is_some(), "a ToUnicode map");
+        let kids = f.resolve(font.get(b"DescendantFonts").unwrap()).unwrap();
+        let cid = dict(&kids.as_array().unwrap()[0]);
+        assert_eq!(cid.name(b"Subtype"), Some(&b"CIDFontType2"[..]));
+        let desc = dict(cid.get(b"FontDescriptor").unwrap());
+        assert!(desc.get(b"FontFile2").is_some(), "the program is embedded");
+    }
+
+    #[test]
+    fn a_fallback_letter_in_a_justified_line_keeps_the_width() {
+        let src = b"BT /F1 10 Tf 2.78 Tw 72 700 Td (aaaa aaaa aaaa) Tj ET BT /F1 10 Tf 0 Tw 72 688 Td (bbbbbbbbbbbbbb) Tj ET \
+            BT /F1 10 Tf 72 676 Td (end) Tj ET";
+        let path = temp("text-justify-fallback.pdf", &pdf_with(src, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert_eq!(p.style.align, "justify", "{:?}", p.style);
+        let text = p.text.replacen("aaaa", "a\u{15F}aaa", 1);
+        s.set_paragraph_text(0, &p.id, &text).unwrap();
+        let out = path.with_file_name("text-justify-fallback-saved.pdf");
+        s.save(&out).unwrap();
+        let (x0, x1) = (p.style.x - 0.5, p.style.x + p.style.width + 0.5);
+        let runs = glyph_runs(&out);
+        let others = runs.iter().filter(|r| r.0 != "F1").flat_map(|r| r.2.iter()).filter(|g| g.0 != "\u{15F}");
+        assert_eq!(others.count(), 0, "only the missing letter falls back: {runs:?}");
+        let glyphs: Vec<G> = runs.into_iter().flat_map(|r| r.2).filter(|g| !g.0.trim().is_empty()).collect();
+        assert!(glyphs.iter().any(|g| g.0 == "\u{15F}"), "{glyphs:?}");
+        for g in &glyphs {
+            assert!(g.1 >= x0 && g.1 + g.3 <= x1, "{g:?} inside [{x0}, {x1}]");
+        }
+    }
+
+    #[test]
+    fn a_letter_no_font_has_still_saves() {
+        let out = saved_with_letter("text-no-font", '\u{E000}');
+        let runs = glyph_runs(&out);
+        for (key, _, glyphs) in &runs {
+            for (t, ..) in glyphs.iter().filter(|g| !g.0.trim().is_empty() && g.0 != "\u{E000}") {
+                assert_eq!(key, "F1", "{t:?} stays in the file's font: {runs:?}");
+            }
+        }
+    }
+
+    /// Recovery written by 1.0 (tag v1.0.0): one text edit, with only the
+    /// fields that version wrote. PATH, SIZE and TIME are filled in.
+    const RECOVERY_1_0: &str = r#"{
+        "path": "PATH", "stamp": [SIZE, TIME], "written": 0,
+        "entries": {}, "imported": [],
+        "undo": [[1, {"Pages": {"from": 0, "to": 1}}]], "redo": [],
+        "next_id": 0, "next_seq": 1, "saved_at": 0,
+        "orders": [
+            [{"key": 0, "src": {"Base": 0}, "turn": 0, "crop": null, "decor": [], "ocr": null, "items": null,
+              "text": null, "objects": null, "links": null}],
+            [{"key": 0, "src": {"Base": 0}, "turn": 0, "crop": null, "decor": [], "ocr": null, "items": null,
+              "text": 0, "objects": null, "links": null}]
+        ],
+        "order_at": 1, "next_key": 1, "images": [], "foreign": [], "decors": [], "ocr": [], "item_lists": [],
+        "text_lists": [[{
+            "id": "0.3.0",
+            "lines": [{"text": "Old words", "baseline": 700.0,
+                       "glyphs": [[0,3,0],[0,3,1],[0,3,2],[0,3,3],[0,3,4],[0,3,5],[0,3,6],[0,3,7],[0,3,8]],
+                       "forced": false, "bbox": [72.0, 697.0, 115.0, 708.0]}],
+            "text": "New words",
+            "style": {"x": 72.0, "indent": 0.0, "baseline": 700.0, "width": 43.36, "size": 10.0,
+                      "spacing": 12.0, "align": "left", "color": [0.0, 0.0, 0.0], "family": "Arial",
+                      "bold": false, "italic": false, "pdf_font": "Helvetica", "rtl": false, "own": [0, 3, 0]},
+            "orig_style": null, "scan": null
+        }]],
+        "object_lists": [], "link_lists": [], "outlines": [], "outline_at": null, "next_item": 0,
+        "field_values": [], "flattened": false, "props": [], "props_at": null
+    }"#;
+
+    #[test]
+    fn recovery_from_1_0_still_loads() {
+        let path = temp("text-recovery-1-0.pdf", &pdf_with(b"BT /F1 10 Tf 72 700 Td (Old words) Tj ET", HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert_eq!(p.id, "0.3.0", "the keys the JSON names");
+        let (size, time) = super::super::stamp_of(&path).unwrap();
+        let json = RECOVERY_1_0
+            .replace("PATH", &path.display().to_string().replace('\\', "/"))
+            .replace("SIZE", &size.to_string())
+            .replace("TIME", &time.to_string());
+        let r: super::super::Recovery = serde_json::from_str(&json).unwrap();
+        s.restore(r).unwrap();
+        assert!(s.paragraphs(0).unwrap().iter().any(|q| q.edited && q.text == "New words"));
+        let out = path.with_file_name("text-recovery-1-0-saved.pdf");
+        s.save(&out).unwrap();
+        let text: String = glyphs_of(&out).iter().map(|g| g.0.as_str()).collect();
+        assert!(text.contains("New") && text.contains("words") && !text.contains("Old"), "{text}");
     }
 
     #[test]

@@ -672,7 +672,7 @@ pub fn text_edit(
     if missing.is_empty() {
         println!("set in the file's font {}", p.style.pdf_font);
     } else {
-        println!("set in {} (not in the file's font: {missing:?})", p.style.family);
+        println!("not in the file's font {}: {missing:?} (installed family {})", p.style.pdf_font, p.style.family);
     }
     println!("changed pixels: {inside} inside the paragraph, {outside} outside it");
     Ok(outside == 0)
@@ -689,9 +689,7 @@ const FONT_RES: &str = "EditsE";
 /// paragraph forces the part of the text that needs it out of that font.
 const MISSING: [char; 7] = ['\u{15F}', '\u{11F}', '\u{142}', '\u{151}', '\u{167}', '\u{14B}', '\u{20AC}'];
 
-/// What share of text must stay in the file's font after one missing letter
-/// (enforced from Task 7).
-#[allow(dead_code)]
+/// What share of text must stay in the file's font after one missing letter.
 const ONE_MISSING_GATE: f64 = 0.95;
 
 /// The first of `MISSING` that the font (`own_chars`) does not have.
@@ -903,10 +901,12 @@ pub fn own_check(dir: &Path) -> Res<bool> {
         100.0 * on as f64 / glyphs.max(1) as f64,
         100.0 * near as f64 / glyphs.max(1) as f64
     );
-    println!(
-        "one missing letter: {m_paras} paragraphs, {m_glyphs} glyphs, {:.1}% in the file's font",
-        100.0 * m_own as f64 / m_glyphs.max(1) as f64
-    );
+    let kept = m_own as f64 / m_glyphs.max(1) as f64;
+    println!("one missing letter: {m_paras} paragraphs, {m_glyphs} glyphs, {:.1}% in the file's font", 100.0 * kept);
+    if m_glyphs > 0 && kept < ONE_MISSING_GATE {
+        println!("FAIL  one missing letter: under {:.0}% in the file's font", 100.0 * ONE_MISSING_GATE);
+        ok = false;
+    }
     Ok(ok)
 }
 
