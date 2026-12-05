@@ -532,6 +532,39 @@ body,
   pointer-events: none;
 }
 
+/* The caret and the selection of the typed paragraph, from the engine's
+   layout. The caret blinks only while a paragraph is open (it exists only then). */
+.ilayer > .tcaret {
+  position: absolute;
+  background: var(--text);
+  pointer-events: none;
+  animation: tblink 1s step-end infinite;
+}
+
+@keyframes tblink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ilayer > .tcaret {
+    animation: none;
+  }
+}
+
+.ilayer > .tsel {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  pointer-events: none;
+}
+
+/* Where grown text runs over other content: named on hover. */
+.ilayer > .tover {
+  position: absolute;
+  background: color-mix(in srgb, var(--error) 30%, transparent);
+}
+
 .ilayer > .iedit.tedit {
   border-radius: 2px;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);

@@ -1407,8 +1407,9 @@ export class Viewer {
     if (!at) return;
     e.preventDefault();
     // A press inside the paragraph being typed keeps the focus in its editor.
+    // The caret goes where it was pressed, and a drag selects.
     if (this._tool === "etext" && !e.altKey && this.textEdits.holds(at.page, at.fx, at.fy)) {
-      void this.textEdits.down(at.page, at.fx, at.fy);
+      this.textEdits.press(at.page, at.fx, at.fy, e.shiftKey, (x, y) => this.pointToPage(x, y));
       return;
     }
     this.scroller.focus();

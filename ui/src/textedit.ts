@@ -28,6 +28,19 @@ import {
   type Substitution,
   type TileData,
 } from "./api";
+import {
+  frac,
+  lineEdge,
+  moveLine,
+  moveVisual,
+  moveWord,
+  offsetAt,
+  placeOf,
+  placeOn,
+  selectionBoxes,
+  unfrac,
+  type Place,
+} from "./caret";
 import { t, type Key } from "./i18n.svelte";
 import { iconSvg } from "./icons";
 
@@ -146,6 +159,12 @@ interface Live {
   lastDrawn: string | null;
   /** The page size the last request was sent for. */
   size: { w: number; h: number } | null;
+  /** Where the caret was put last (its x tells an offset's two places
+   * apart), and the x Up and Down keep. */
+  place: Place | null;
+  goal: number | null;
+  /** The caret, the selection and the overlaps, as drawn. */
+  marks: HTMLElement[];
 }
 
 interface Editing {
@@ -337,10 +356,191 @@ export class TextEdits {
     });
   }
 
-  /** The open paragraph is under (fx, fy) on `page`. */
+  /** The open paragraph is under (fx, fy) on `page`: one of its lines as
+   * last laid out (typed lines too), across the block's width. */
   holds(page: number, fx: number, fy: number): boolean {
     const ed = this.editing;
-    return !!ed?.live && ed.page === page && lineAt([ed.para], fx, fy) !== null;
+    const live = ed?.live;
+    if (!ed || !live || ed.page !== page) return false;
+    const c = live.caret;
+    if (!c) return lineAt([ed.para], fx, fy) !== null;
+    const [x, y] = unfrac(live.toFrac, fx, fy);
+    let left = Infinity;
+    let right = -Infinity;
+    for (const l of c.lines) {
+      left = Math.min(left, l.x, ...l.clusters.map((q) => q[2]));
+      right = Math.max(right, l.x, ...l.clusters.map((q) => q[3]));
+    }
+    return c.lines.some((l) => {
+      const lo = Math.min(l.top, l.bottom);
+      const hi = Math.max(l.top, l.bottom);
+      // A little room around, as for pointing at a line.
+      const slack = (hi - lo) * 0.25;
+      return y >= lo - slack && y <= hi + slack && x >= left - slack && x <= right + slack;
+    });
+  }
+
+  /** A press inside the open paragraph: the caret goes there (Shift
+   * extends the selection), and a drag extends it. `toPage` turns window
+   * pixels into a page point. */
+  press(
+    page: number,
+    fx: number,
+    fy: number,
+    shift: boolean,
+    toPage: (x: number, y: number) => { page: number; fx: number; fy: number } | null,
+  ) {
+    const ed = this.editing;
+    const live = ed?.live;
+    if (!ed || !live || ed.page !== page) return;
+    const area = ed.area;
+    area.focus();
+    const at = (x: number, y: number): Place | null => {
+      const c = live.caret;
+      return c ? offsetAt(c, ...unfrac(live.toFrac, x, y)) : null;
+    };
+    const p = at(fx, fy);
+    if (!p) return;
+    const anchor = shift ? anchorOf(area) : p.offset;
+    this.select(ed, anchor, p);
+    const move = (e: MouseEvent) => {
+      const q = toPage(e.clientX, e.clientY);
+      const r = q && q.page === page && this.editing === ed ? at(q.fx, q.fy) : null;
+      if (r && (r.offset !== live.place?.offset || r.x !== live.place?.x)) this.select(ed, anchor, r);
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  /** Sets the textarea's selection from `anchor` to the caret at `to`, and draws it. */
+  private select(ed: Editing, anchor: number, to: Place, goal: number | null = null) {
+    const live = ed.live!;
+    const area = ed.area;
+    const n = area.value.length;
+    const a = Math.min(anchor, n);
+    const f = Math.min(to.offset, n);
+    area.setSelectionRange(Math.min(a, f), Math.max(a, f), f < a ? "backward" : "forward");
+    live.place = { ...to, offset: f };
+    live.goal = goal;
+    this.drawMarks(ed);
+  }
+
+  /** The arrow keys, Home and End (Shift extends, Ctrl moves by word):
+   * the caret moves as the engine set the text. False for other keys. */
+  private move(ed: Editing, e: KeyboardEvent): boolean {
+    const live = ed.live;
+    const c = live?.caret;
+    if (!live || !c || e.altKey || e.metaKey) return false;
+    const area = ed.area;
+    const key = e.key;
+    const from = this.current(ed);
+    if (!from) return false;
+    const collapse = !e.shiftKey && area.selectionStart !== area.selectionEnd;
+    let to: Place;
+    let goal: number | null = null;
+    if (key === "ArrowLeft" || key === "ArrowRight") {
+      const dir = key === "ArrowRight" ? 1 : -1;
+      // Right reads on in a left-to-right paragraph, back in a right-to-left one.
+      const forward = dir > 0 !== c.rtl;
+      if (e.ctrlKey) to = placeOf(c, moveWord(area.value, from.offset, forward));
+      else if (collapse) {
+        // A selection collapses to its end on that side.
+        const o = forward ? area.selectionEnd : area.selectionStart;
+        to = placeOf(c, o);
+      } else to = moveVisual(c, from, dir);
+    } else if (key === "ArrowUp" || key === "ArrowDown") {
+      goal = live.goal ?? from.x;
+      to = moveLine(c, { ...from, x: goal }, key === "ArrowDown" ? 1 : -1);
+    } else if (key === "Home" || key === "End") {
+      const end = key === "End";
+      if (e.ctrlKey) to = placeOf(c, end ? area.value.length : 0);
+      else to = lineEdge(c, from, end, area.value);
+    } else return false;
+    this.select(ed, e.shiftKey ? anchorOf(area) : to.offset, to, goal);
+    return true;
+  }
+
+  /** Where the caret stands now: where it was put, if the textarea's caret
+   * is still there, else at the textarea's caret. */
+  private current(ed: Editing): Place | null {
+    const live = ed.live;
+    const c = live?.caret;
+    if (!live || !c) return null;
+    const focus = focusOf(ed.area);
+    const p = live.place;
+    if (p && p.offset === focus) {
+      const l = c.lines[p.line];
+      // The same line if it still holds the offset (a line's end is also the next one's start).
+      if (l && l.start <= focus && focus <= l.end) return placeOn(c, p.line, focus, p.x);
+      return placeOf(c, focus, p.x);
+    }
+    return placeOf(c, focus);
+  }
+
+  /** Draws the caret (or the selection) and the overlaps; the hidden
+   * textarea moves to the caret, so an IME's window opens beside it. */
+  private drawMarks(ed: Editing) {
+    const live = ed.live;
+    if (!live) return;
+    for (const m of live.marks) m.remove();
+    live.marks = [];
+    const c = live.caret;
+    const layer = ed.area.parentElement;
+    if (!c || !layer) return;
+    const m = live.toFrac;
+    const area = ed.area;
+    const marks: HTMLElement[] = [];
+    const box = (cls: string, r: number[]) => {
+      const [x0, y0] = frac(m, r[0], r[1]);
+      const [x1, y1] = frac(m, r[2], r[3]);
+      const el = document.createElement("div");
+      el.className = cls;
+      place(el, [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]);
+      marks.push(el);
+      return el;
+    };
+    const p = this.current(ed);
+    if (area.selectionStart !== area.selectionEnd) {
+      for (const r of selectionBoxes(c, area.selectionStart, area.selectionEnd)) box("tsel", r);
+    }
+    if (p) {
+      const l = c.lines[p.line];
+      const [ax, ay] = frac(m, p.x, l.bottom);
+      const [bx, by] = frac(m, p.x, l.top);
+      const s = area.style;
+      s.left = pct(Math.min(ax, bx));
+      s.top = pct(Math.min(ay, by));
+      if (area.selectionStart === area.selectionEnd) {
+        const el = document.createElement("div");
+        el.className = "tcaret";
+        const st = el.style;
+        st.left = pct(Math.min(ax, bx));
+        st.top = pct(Math.min(ay, by));
+        // A line 1.5 px across, along the line's height (sideways on turned pages).
+        if (Math.abs(bx - ax) < Math.abs(by - ay)) {
+          st.width = "1.5px";
+          st.height = pct(Math.abs(by - ay));
+        } else {
+          st.width = pct(Math.abs(bx - ax));
+          st.height = "1.5px";
+        }
+        marks.push(el);
+      }
+    }
+    for (const r of live.over) {
+      const el = document.createElement("div");
+      el.className = "tover";
+      el.title = t("etext.over");
+      place(el, r);
+      marks.push(el);
+    }
+    // Under the textarea: it stays last.
+    for (const el of marks) layer.insertBefore(el, area);
+    live.marks = marks;
   }
 
   /** Waits until no paragraph is being opened. */
@@ -440,6 +640,9 @@ export class TextEdits {
       subs: [],
       lastDrawn: null,
       size: null,
+      place: null,
+      goal: null,
+      marks: [],
     };
     const ed: Editing = { page, para: p, area, note, style: {}, live };
     // Never two editors: one left open is taken away (its block is gone in Rust).
@@ -453,10 +656,25 @@ export class TextEdits {
       live.waiting.push({ n: live.change, t: performance.now() });
       this.fontNote();
       this.send(ed);
+      // With the last map until the new layout comes.
+      live.goal = null;
+      this.drawMarks(ed);
     };
     area.addEventListener("input", change);
     area.addEventListener("compositionupdate", change);
     this.keys(area, () => void this.cancel());
+    area.addEventListener("keydown", (e) => {
+      if (e.isComposing || this.editing !== ed) return;
+      if (this.move(ed, e)) e.preventDefault();
+    });
+    // The selection changed some other way (Ctrl+A, undo, Backspace).
+    const sync = () => {
+      if (this.editing !== ed || live.place?.offset === focusOf(area)) return;
+      live.goal = null;
+      this.drawMarks(ed);
+    };
+    area.addEventListener("keyup", sync);
+    area.addEventListener("selectionchange", sync);
     this.fontNote();
     area.focus();
     this.host.editing(p);
@@ -520,6 +738,7 @@ export class TextEdits {
     live.over = view.over;
     live.subs = view.subs;
     this.fontNote();
+    this.drawMarks(ed);
     // Not drawn: the last snippet stays.
     if (view.render_failed) {
       data?.release?.();
@@ -714,6 +933,7 @@ export class TextEdits {
     this.editing = null;
     ed.area.remove();
     ed.note.remove();
+    for (const m of ed.live?.marks ?? []) m.remove();
     const text = ed.area.value.replace(/\s+$/, "");
     const live = ed.live;
     const base = live ? live.base : ed.para.text;
@@ -762,6 +982,7 @@ export class TextEdits {
         ed.area.remove();
         ed.note.remove();
         snip.remove();
+        for (const m of ed.live?.marks ?? []) m.remove();
         this.host.editing(null);
       }
     });
@@ -788,6 +1009,7 @@ export class TextEdits {
     ed.area.remove();
     ed.note.remove();
     ed.live?.snip.remove();
+    for (const m of ed.live?.marks ?? []) m.remove();
   }
 
   get busy() {
@@ -818,6 +1040,12 @@ export class TextEdits {
     return this.drawnText;
   }
 }
+
+/** The selection's moving end, and its fixed end. */
+const focusOf = (a: HTMLTextAreaElement) =>
+  a.selectionDirection === "backward" ? a.selectionStart : a.selectionEnd;
+const anchorOf = (a: HTMLTextAreaElement) =>
+  a.selectionDirection === "backward" ? a.selectionEnd : a.selectionStart;
 
 function inBar(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(BAR) !== null;

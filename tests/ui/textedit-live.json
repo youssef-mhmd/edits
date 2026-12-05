@@ -134,5 +134,143 @@
     "wait": 1200,
     "log": "['10 escaped', document.querySelectorAll('.tedit').length, document.querySelectorAll('.tsnip').length, __viewer.textEdits.busy]",
     "expect": ["10 escaped", 0, 0, false]
+  },
+  {
+    "eval": "window.__A = String.fromCharCode(0x633, 0x644, 0x627, 0x645); window.__mixed = 'abc ' + __A + ' def'; window.__area = () => document.querySelector('.tedit'); window.__sel = () => [__area().selectionStart, __area().selectionEnd]; window.__cx = () => { const c = document.querySelector('.tcaret'); return c ? c.getBoundingClientRect().left : null; }; window.__ink = (top = -Infinity, bottom = Infinity) => { const c = document.querySelector('.tsnip'); const r = c.getBoundingClientRect(); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const kx = r.width / c.width, ky = r.height / c.height; let lo = Infinity, hi = -Infinity; for (let y = 0; y < c.height; y++) { const cy = r.top + (y + 0.5) * ky; if (cy < top || cy > bottom) continue; for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4 + 3] > 96) { lo = Math.min(lo, x); hi = Math.max(hi, x); } } return [r.left + lo * kx, r.left + (hi + 1) * kx]; }; window.__band = () => { const r = document.querySelector('.tcaret').getBoundingClientRect(); return [r.top, r.bottom]; }; window.__press = () => { window.__run.push([__sel()[0], __cx()]); return __run.length; }; 1"
+  },
+  {
+    "drag": "__open()",
+    "wait": 800
+  },
+  {
+    "eval": "var a = __area(); a.value = __mixed; a.dispatchEvent(new Event('input')); 1",
+    "wait": 600,
+    "log": "['11 mixed', __area().value.length, __viewer.textEdits.caret?.lines.length]",
+    "expect": ["11 mixed", 12, 1]
+  },
+  {
+    "eval": "__area().setSelectionRange(3, 3); window.__run = []; 1",
+    "wait": 400
+  },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  {
+    "log": "['11 right', __run.map((r) => r[0]), __run.every((r, i) => i === 0 || r[1] > __run[i - 1][1])]",
+    "expect": ["11 right", [4, 7, 6, 5, 4, 9], true]
+  },
+  {
+    "eval": "window.__run = []; 1",
+    "log": "__run.length"
+  },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  {
+    "log": "['12 left', __run.map((r) => r[0]), __run.every((r, i) => i === 0 || r[1] < __run[i - 1][1])]",
+    "expect": ["12 left", [8, 5, 6, 7, 8, 3], true]
+  },
+  {
+    "key": "Home",
+    "wait": 60,
+    "log": "['13 home', __sel()[0], __cx(), __ink()]"
+  },
+  {
+    "log": "['13 home', __sel()[0], Math.abs(__cx() - __ink()[0]) <= 1]",
+    "expect": ["13 home", 0, true]
+  },
+  {
+    "key": "End",
+    "wait": 60,
+    "log": "['13 end', __sel()[0], __cx(), __ink()]"
+  },
+  {
+    "log": "['13 end', __sel()[0], Math.abs(__cx() - __ink()[1]) <= 1]",
+    "expect": ["13 end", 12, true]
+  },
+  {
+    "eval": "__area().setSelectionRange(3, 3); 1",
+    "wait": 100
+  },
+  { "key": "ArrowRight", "shift": true, "wait": 60 },
+  { "key": "ArrowRight", "shift": true, "wait": 60 },
+  { "key": "ArrowRight", "shift": true, "wait": 60 },
+  {
+    "log": "[...document.querySelectorAll('.tsel')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.left * 10) / 10, Math.round(r.right * 10) / 10]; })"
+  },
+  {
+    "log": "['14 shift', __sel(), document.querySelectorAll('.tsel').length]",
+    "expect": ["14 shift", [3, 6], 2]
+  },
+  {
+    "eval": "var a = __area(); var more = ''; while (more.length < __p.text.length * 5) more += ' the text goes on and on'; a.value = a.value + more; a.setSelectionRange(a.value.length, a.value.length); a.dispatchEvent(new Event('input')); 1",
+    "wait": 600,
+    "log": "['15 over', document.querySelectorAll('.tover').length, document.querySelector('.tover')?.title]"
+  },
+  {
+    "log": "['15 over', document.querySelectorAll('.tover').length >= 1]",
+    "expect": ["15 over", true],
+    "shot": "live-4-over"
+  },
+  {
+    "drag": "(() => { const e = __viewer.textEdits; const l = e.caret.lines[Math.min(e.caret.lines.length - 1, __p.lines.length + 1)]; const m = e.toFrac; const x = (l.clusters[0][2] + l.clusters[0][3]) / 2 + 0.01, y = (l.top + l.bottom) / 2; const [px, py] = __pp(0, m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]); window.__last = l; window.__at = [px, py, __viewer.scroller.getBoundingClientRect().bottom]; return [px, py, px, py]; })()",
+    "wait": 300,
+    "log": "__at"
+  },
+  {
+    "log": "(() => { const a = __area(); return ['15 click', document.querySelectorAll('.tedit.live').length, !!a && a.selectionStart === a.selectionEnd && a.selectionStart >= __last.start && a.selectionStart <= __last.end, !!document.querySelector('.tcaret')]; })()",
+    "expect": ["15 click", 1, true, true]
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['16 escaped', document.querySelectorAll('.tedit, .tcaret, .tsel, .tover').length, __viewer.textEdits.busy]",
+    "expect": ["16 escaped", 0, false]
+  },
+  {
+    "mcp": [
+      {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "ui-test", "version": "1"}}},
+      {"jsonrpc": "2.0", "method": "notifications/initialized"},
+      {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "open", "arguments": {"path": "corpus/files/word/ar-report-arial.pdf"}}}
+    ],
+    "wait": 4000
+  },
+  {
+    "eval": "__viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => window.__p = p.find(q => !q.refused && !q.mixed && q.rtl && q.lines.length >= 2)); 1",
+    "wait": 2500,
+    "log": "['17 arabic', __p.rtl, __p.lines.length >= 2]",
+    "expect": ["17 arabic", true, true]
+  },
+  {
+    "drag": "__open()",
+    "wait": 2500,
+    "log": "['17 open', !!__area(), document.querySelector('.toast')?.textContent ?? 'no error']",
+    "expect": ["17 open", true, "no error"]
+  },
+  {
+    "eval": "__area().setSelectionRange(3, 3); 1",
+    "wait": 100
+  },
+  {
+    "key": "Home",
+    "wait": 60,
+    "log": "['17 home', __sel()[0], __cx(), __ink(...__band())]"
+  },
+  {
+    "log": "['17 home', __sel()[0], Math.abs(__cx() - __ink(...__band())[1]) <= 1]",
+    "expect": ["17 home", 0, true],
+    "shot": "live-6-rtl"
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['17 escaped', document.querySelectorAll('.tedit, .tcaret').length, __viewer.textEdits.busy]",
+    "expect": ["17 escaped", 0, false]
   }
 ]
