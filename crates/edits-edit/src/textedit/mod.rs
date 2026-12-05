@@ -4,6 +4,7 @@
 //! `Session` methods are in `session/text.rs`.
 
 pub(crate) mod breaks;
+pub(crate) mod caret;
 pub(crate) mod fonts;
 pub(crate) mod group;
 pub(crate) mod read;

@@ -686,6 +686,27 @@ impl Session {
         SetBlock { lines, texts, baselines, kept, x, width, own, fonts }
     }
 
+    /// Paragraph `id` of page `index` given `text` and `patch`, then
+    /// changed by `tweak`: the edit and its block as set (for tests).
+    #[cfg(test)]
+    pub(crate) fn block_for(
+        &self,
+        index: u32,
+        id: &str,
+        text: &str,
+        patch: Option<&StylePatch>,
+        tweak: impl FnOnce(&mut TextEdit),
+    ) -> (TextEdit, SetBlock) {
+        let (edits, at, _) = self.edit_of(index, id, Some(text), patch).unwrap();
+        let mut e = edits[at].clone();
+        tweak(&mut e);
+        let (n, _) = self.base_page_of(index).unwrap();
+        let c = page_content(&self.base, n).unwrap();
+        let own = self.own_font(&mut OwnFonts::new(&c), &e);
+        let set = self.set_block(&c, &e, own, &mut || [true; 2]);
+        (e, set)
+    }
+
     /// Writes the text and object edits of the pages in `pages` (where each
     /// page dictionary is in `out.objects`, its base page, its text edits and
     /// its object edits).

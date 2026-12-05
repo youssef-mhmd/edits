@@ -159,6 +159,10 @@ pub(crate) struct OwnWord {
     pub(crate) text: String,
     pub(crate) pieces: Vec<(f32, Piece)>,
     pub(crate) width: f32,
+    /// (byte offset in `text`, x from the word's start) at each cluster
+    /// boundary, the word's end included; in logical order. In a piece
+    /// set right to left a cluster starts at its right edge.
+    pub(crate) edges: Vec<(usize, f32)>,
 }
 
 impl OwnWord {
@@ -168,26 +172,53 @@ impl OwnWord {
     /// end. The others are shaped in their face, scaled to match.
     pub(crate) fn new(text: &str, fonts: &FontResolver, own: &OwnFont, size: f32) -> OwnWord {
         let mut pieces = Vec::new();
+        let mut edges: Vec<(usize, f32)> = Vec::new();
+        // Grapheme starts: the caret stops at no other place in own codes.
+        let graphemes: Vec<usize> = edits_text::clusters(text).into_iter().map(|r| r.start).collect();
         let mut x = 0.0;
         for run in fonts.runs(text) {
             let part = &text[run.range.clone()];
+            let base = run.range.start;
             let (piece, width) = match fonts.face(run.source) {
                 FaceRef::Face { id, .. } => {
                     let size = size * run.scale;
                     let rtl = right_to_left(part);
                     let (glyphs, width) = edits_text::shape_text(part, rtl, size, id);
+                    // Each cluster's left and right edges, by its start.
+                    let mut spans: std::collections::BTreeMap<usize, (f32, f32)> = Default::default();
+                    for g in &glyphs {
+                        let adv = edits_text::advance(g.font, g.id) * size * g.scale;
+                        let e = spans.entry(g.cluster).or_insert((f32::MAX, f32::MIN));
+                        e.0 = e.0.min(g.x);
+                        e.1 = e.1.max(g.x + adv);
+                    }
+                    edges.push((base, x + if rtl { width } else { 0.0 }));
+                    for (&c, &(x0, x1)) in spans.iter().filter(|&(&c, _)| c > 0) {
+                        edges.push((base + c, x + if rtl { x1 } else { x0 }));
+                    }
+                    edges.push((base + part.len(), x + if rtl { 0.0 } else { width }));
                     (Piece::Face { font: id, size, glyphs, width, rtl }, width)
                 }
                 FaceRef::Own(_) => {
-                    let codes = own_codes(part, own);
-                    let width = codes.iter().map(|&(c, kern)| own.advance(c, size) + kern * size).sum();
-                    (Piece::Own(codes), width)
+                    let placed = own_codes_at(part, own);
+                    let mut at = x;
+                    edges.push((base, x));
+                    for &(c, kern, start) in &placed {
+                        if start > 0 && graphemes.binary_search(&(base + start)).is_ok() {
+                            edges.push((base + start, at));
+                        }
+                        at += own.advance(c, size) + kern * size;
+                    }
+                    edges.push((base + part.len(), at));
+                    let codes: Vec<(u32, f32)> = placed.iter().map(|&(c, k, _)| (c, k)).collect();
+                    (Piece::Own(codes), at - x)
                 }
             };
             pieces.push((x, piece));
             x += width;
         }
-        OwnWord { text: text.to_string(), pieces, width: x }
+        edges.dedup();
+        OwnWord { text: text.to_string(), pieces, width: x, edges }
     }
 }
 
@@ -205,19 +236,21 @@ fn right_to_left(text: &str) -> bool {
     )
 }
 
-/// `text` in the own font's codes: ligatures, then letters, kerned.
-fn own_codes(text: &str, own: &OwnFont) -> Vec<(u32, f32)> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut codes: Vec<(u32, f32)> = Vec::with_capacity(chars.len());
+/// `text` in the own font's codes: ligatures, then letters, kerned; each
+/// with the byte where its text starts.
+fn own_codes_at(text: &str, own: &OwnFont) -> Vec<(u32, f32, usize)> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let only: Vec<char> = chars.iter().map(|&(_, c)| c).collect();
+    let mut codes: Vec<(u32, f32, usize)> = Vec::with_capacity(chars.len());
     let mut i = 0;
     while i < chars.len() {
-        if let Some((lig, code)) = own.ligatures.iter().find(|(l, _)| chars[i..].starts_with(l)) {
-            codes.push((*code, 0.0));
+        if let Some((lig, code)) = own.ligatures.iter().find(|(l, _)| only[i..].starts_with(l)) {
+            codes.push((*code, 0.0, chars[i].0));
             i += lig.len();
             continue;
         }
-        if let Some(&code) = own.chars.get(&chars[i]) {
-            codes.push((code, 0.0));
+        if let Some(&code) = own.chars.get(&chars[i].1) {
+            codes.push((code, 0.0, chars[i].0));
         }
         i += 1;
     }

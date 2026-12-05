@@ -32,6 +32,7 @@ mod protect;
 mod redact;
 mod scan;
 mod text;
+pub use crate::textedit::caret::{Caret, CaretLine};
 pub use bookmarks::{Bookmark, BookmarkOp};
 pub use clean::{Clean, Cleaned, DocProperties, HiddenData, Properties};
 pub use compress::{CompressLevel, Compressed};
@@ -42,6 +43,8 @@ pub use links::{LinkChange, LinkEdit, PageLink, Target};
 pub use objects::{ObjChange, ObjEdit, PageObject};
 pub use ocr::{OcrLayer, OcrWord};
 pub(crate) use pages::page_dict;
+#[cfg(test)]
+pub(crate) use pages::tests::temp;
 pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
 pub use protect::{Protection, SecurityInfo};
 pub use redact::Redacted;

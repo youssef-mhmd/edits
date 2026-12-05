@@ -144,6 +144,12 @@ pub fn get(id: FontId) -> &'static Font {
     r.fonts.get(id as usize).copied().unwrap_or(r.fonts[0])
 }
 
+/// The advance of glyph `glyph` of font `id`, a share of the em.
+pub fn advance(id: FontId, glyph: u16) -> f32 {
+    let f = get(id);
+    f.face.glyph_hor_advance(ttf_parser::GlyphId(glyph)).unwrap_or(0) as f32 / f.units_per_em
+}
+
 /// The bundled font.
 pub fn font() -> &'static Font {
     get(DEFAULT_FONT)
@@ -190,6 +196,9 @@ pub struct Glyph {
     /// The glyph is drawn at the layout's size times this (a [`FontSpan`]'s
     /// scale; 1 elsewhere).
     pub scale: f32,
+    /// Byte offset, in the text given to shaping or layout, of the cluster
+    /// the glyph belongs to.
+    pub cluster: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -357,7 +366,7 @@ fn shape_spans(text: &str, base: usize, spans: &[FontSpan], rtl: bool, size: f32
     let mut glyphs = Vec::new();
     let mut x = 0.0;
     for (s, e, f, k) in runs {
-        let (gs, w) = shape_one(&text[s..e], rtl, size * k, f);
+        let (gs, w) = shape_one(&text[s..e], base + s, rtl, size * k, f);
         glyphs.extend(gs.into_iter().map(|mut g| {
             g.x += x;
             g.scale = k;
@@ -368,7 +377,8 @@ fn shape_spans(text: &str, base: usize, spans: &[FontSpan], rtl: bool, size: f32
     (glyphs, x)
 }
 
-fn shape_one(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
+/// `at` is where `text` starts in the text laid out (for [`Glyph::cluster`]).
+fn shape_one(text: &str, at: usize, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
     let f = get(font);
     let scale = size / f.units_per_em;
     let mut buf = UnicodeBuffer::new();
@@ -396,6 +406,7 @@ fn shape_one(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32
             y: p.y_offset as f32 * scale,
             text: t,
             scale: 1.0,
+            cluster: at + c,
         });
         x += p.x_advance as f32 * scale;
     }
@@ -856,6 +867,18 @@ mod tests {
         // Written at the span's size.
         let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, [0.0; 3])]], "F");
         assert!(ops[0].contains("/F_1 11 Tf") && ops[0].contains("/F 10 Tf"), "{}", ops[0]);
+    }
+
+    #[test]
+    fn glyphs_carry_their_cluster() {
+        let text = "ab \u{644}\u{627}";
+        let l = layout_runs(text, &[], &Style::default(), 0.0);
+        let glyphs = &l.lines[0].glyphs;
+        assert!(glyphs.iter().all(|g| text.is_char_boundary(g.cluster) && g.cluster < text.len()), "{glyphs:?}");
+        // Lam and alef are drawn as one glyph, the cluster of the lam.
+        let lig: Vec<&Glyph> = glyphs.iter().filter(|g| g.text == "\u{644}\u{627}").collect();
+        assert_eq!(lig.len(), 1, "{glyphs:?}");
+        assert_eq!(lig[0].cluster, 3);
     }
 
     #[test]

@@ -13,8 +13,8 @@ mod textedit;
 
 pub use model::{Annot, AnnotId, Kind, pdf_date_now};
 pub use session::{
-    BookmarkOp, Clean, Cleaned, CompressLevel, Compressed, Decor, DocProperties, EditError, HiddenData, Item, ItemKind,
-    LinkChange, Listed, ObjChange, OcrLayer, OcrWord, Properties, Protection, Recovery, Redacted, ScanLook,
-    SecurityInfo, Session, Status, StylePatch, Substitution, TableItem, Target, TextItem, TextStyle, blank_pdf,
-    font_families, images_to_pdf, system_fonts, temp_path_for,
+    BookmarkOp, Caret, CaretLine, Clean, Cleaned, CompressLevel, Compressed, Decor, DocProperties, EditError,
+    HiddenData, Item, ItemKind, LinkChange, Listed, ObjChange, OcrLayer, OcrWord, Properties, Protection, Recovery,
+    Redacted, ScanLook, SecurityInfo, Session, Status, StylePatch, Substitution, TableItem, Target, TextItem,
+    TextStyle, blank_pdf, font_families, images_to_pdf, system_fonts, temp_path_for,
 };
