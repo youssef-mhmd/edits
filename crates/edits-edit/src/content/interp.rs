@@ -78,6 +78,7 @@ impl BBox {
 struct GState {
     ctm: Matrix,
     fill: [f32; 3],
+    paint: super::Paint,
     stroke: [f32; 3],
     font: Option<(Vec<u8>, Arc<Font>)>,
     size: f64,
@@ -94,6 +95,7 @@ impl GState {
         GState {
             ctm,
             fill: [0.0; 3],
+            paint: super::Paint::default(),
             stroke: [0.0; 3],
             font: None,
             size: 0.0,
@@ -262,18 +264,33 @@ impl<'f, S: Source> Interp<'f, S> {
                 }
             }
             // Colour, as RGB for the text runs.
-            b"g" => self.gs.fill = [n(0) as f32; 3],
+            b"g" => {
+                self.gs.fill = [n(0) as f32; 3];
+                self.gs.paint = paint(b"DeviceGray", op);
+            }
             b"G" => self.gs.stroke = [n(0) as f32; 3],
-            b"rg" => self.gs.fill = [n(0) as f32, n(1) as f32, n(2) as f32],
+            b"rg" => {
+                self.gs.fill = [n(0) as f32, n(1) as f32, n(2) as f32];
+                self.gs.paint = paint(b"DeviceRGB", op);
+            }
             b"RG" => self.gs.stroke = [n(0) as f32, n(1) as f32, n(2) as f32],
-            b"k" => self.gs.fill = cmyk(op),
+            b"k" => {
+                self.gs.fill = cmyk(op);
+                self.gs.paint = paint(b"DeviceCMYK", op);
+            }
             b"K" => self.gs.stroke = cmyk(op),
-            b"cs" => self.gs.fill = [0.0; 3],
+            b"cs" => {
+                self.gs.fill = [0.0; 3];
+                if let Some(Obj::Name(space)) = op.args.last() {
+                    self.gs.paint = super::Paint { space: space.clone(), args: Vec::new() };
+                }
+            }
             b"CS" => self.gs.stroke = [0.0; 3],
             b"sc" | b"scn" => {
                 if let Some(c) = colour(op) {
                     self.gs.fill = c;
                 }
+                self.gs.paint.args = op.args.clone();
             }
             b"SC" | b"SCN" => {
                 if let Some(c) = colour(op) {
@@ -509,6 +526,7 @@ impl<'f, S: Source> Interp<'f, S> {
             size: drawn as f32,
             mode: self.gs.mode,
             fill: self.gs.fill,
+            paint: self.gs.paint.clone(),
             matrix: start_trm,
             bbox: bbox.f32(),
             src,
@@ -615,6 +633,11 @@ fn cmyk(op: &Op) -> [f32; 3] {
     let v = op.nums(4).unwrap_or_else(|| vec![0.0; 4]);
     let k = v[3];
     [((1.0 - v[0]) * (1.0 - k)) as f32, ((1.0 - v[1]) * (1.0 - k)) as f32, ((1.0 - v[2]) * (1.0 - k)) as f32]
+}
+
+/// A device colour set by `g`, `rg` or `k`.
+fn paint(space: &[u8], op: &Op) -> super::Paint {
+    super::Paint { space: space.to_vec(), args: op.args.clone() }
 }
 
 /// A colour from sc/scn operands by their count (gray, RGB or CMYK).

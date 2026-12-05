@@ -16,8 +16,8 @@ use super::pages::{PageSlot, PageSrc};
 use super::text::{BlockRef, LIVE_LIST, StylePatch, Substitution, TextEdit, glyph_keys, subs_of};
 use super::{EditError, Session};
 use crate::content::layout::GlyphRef;
-use crate::content::{Element, PageContent, page_content};
-use crate::textedit::caret::{Caret, caret_of};
+use crate::content::{Element, PageContent, Paint, page_content};
+use crate::textedit::caret::{Caret, KeptGlyph, caret_with};
 use crate::textedit::fonts::own::{OwnFont, OwnFonts};
 use crate::textedit::preview::{SnippetBase, kept_ops, snippet_pdf};
 use crate::textedit::write::{FONT_RES, block_ops};
@@ -143,15 +143,18 @@ impl Session {
         // Read whatever the style: a later change may set it in the file's face again.
         let own = e.style.own.and_then(|k| OwnFonts::new(&content).get(&self.base, k));
         let mut keys: Vec<Vec<u8>> = own.iter().map(|o| o.key.clone()).collect();
+        let mut paints: Vec<Paint> = Vec::new();
         for g in e.lines.iter().flat_map(|l| l.glyphs.iter()).filter_map(|k| by_key.get(k)) {
-            if let Some(Element::Text(run)) = content.elements.get(g.el)
-                && !run.font_key.is_empty()
-                && !keys.contains(&run.font_key)
-            {
-                keys.push(run.font_key.clone());
+            if let Some(Element::Text(run)) = content.elements.get(g.el) {
+                if !run.font_key.is_empty() && !keys.contains(&run.font_key) {
+                    keys.push(run.font_key.clone());
+                }
+                if !paints.contains(&run.paint) {
+                    paints.push(run.paint.clone());
+                }
             }
         }
-        let base = SnippetBase::new(&self.base, n, &keys)?;
+        let base = SnippetBase::new(&self.base, n, &keys, &paints)?;
         Ok(LiveCache { content, base, own, reach: None, by_key })
     }
 
@@ -185,14 +188,11 @@ impl Session {
             })
         };
         let set = self.set_block(&cache.content, &e, cache.own.clone(), &mut reach);
-        let caret = caret_of(&set, &e);
-        let subs = subs_of(&set.fonts, &set.own, &e);
-        let set_us = t0.elapsed().as_micros() as u64;
-
-        let t1 = Instant::now();
-        let named =
-            |g: &GlyphRef| matches!(cache.content.elements.get(g.el), Some(Element::Text(r)) if !r.font_key.is_empty());
+        // Kept lines are copied when every glyph's font has a name and was
+        // copied; otherwise they are set again.
+        let named = |g: &GlyphRef| matches!(cache.content.elements.get(g.el), Some(Element::Text(r)) if cache.base.has_font(&r.font_key));
         let mut kept = Vec::new();
+        let mut kept_lines: Vec<Option<Vec<KeptGlyph>>> = Vec::with_capacity(set.kept.len());
         let mut changed = Vec::new();
         for (k, &keep) in set.kept.iter().enumerate() {
             let glyphs: Option<Vec<GlyphRef>> = e
@@ -201,10 +201,21 @@ impl Session {
                 .filter(|_| keep)
                 .map(|o| o.glyphs.iter().filter_map(|g| cache.by_key.get(g).copied()).collect());
             match glyphs {
-                Some(gs) if gs.iter().all(named) => kept.extend(gs),
-                _ => changed.push(k),
+                Some(gs) if gs.iter().all(named) => {
+                    kept_lines.push(Some(gs.iter().filter_map(|g| kept_glyph(&cache.content, g)).collect()));
+                    kept.extend(gs);
+                }
+                _ => {
+                    kept_lines.push(None);
+                    changed.push(k);
+                }
             }
         }
+        let caret = caret_with(&set, &e, &kept_lines);
+        let subs = subs_of(&set.fonts, &set.own, &e);
+        let set_us = t0.elapsed().as_micros() as u64;
+
+        let t1 = Instant::now();
         let (own_ops, blocks) = block_ops(&set, &e.style, &changed);
         let (ops, fonts) = if blocks.is_empty() {
             (String::new(), Vec::new())
@@ -215,6 +226,9 @@ impl Session {
         };
         let mut area: Option<[f32; 4]> = None;
         let mut any = false;
+        let mut grow = |b: [f32; 4]| {
+            area = Some(area.map_or(b, |a| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]));
+        };
         for l in &caret.lines {
             // The clusters' x range; an empty line's caret.
             let (x0, x1) = match l.clusters.first() {
@@ -224,13 +238,21 @@ impl Session {
                     l.clusters.iter().fold((c[2], c[3]), |(a, b), c| (a.min(c[2]), b.max(c[3])))
                 }
             };
-            let b = [x0, l.bottom, x1, l.top];
-            area = Some(area.map_or(b, |a| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]));
+            grow([x0, l.bottom, x1, l.top]);
+        }
+        // The kept glyphs' ink, which may reach past their lines' boxes.
+        for g in &kept {
+            if let Some(Element::Text(r)) = cache.content.elements.get(g.el)
+                && let Some(b) = r.glyphs.get(g.g).map(|x| x.bbox)
+                && b[2] > b[0]
+            {
+                grow(b);
+            }
         }
         let pad = 0.25 * e.style.size;
         let area = area.map_or([0.0; 4], |a| [a[0] - pad, a[1] - pad, a[2] + pad, a[3] + pad]);
         let pdf = any.then(|| {
-            let content = format!("{}{ops}{own_ops}", kept_ops(&cache.content, &kept));
+            let content = format!("{}{ops}{own_ops}", kept_ops(&cache.content, &cache.base, &kept));
             Arc::new(snippet_pdf(&cache.base, &content, &fonts))
         });
         let write_us = t1.elapsed().as_micros() as u64;
@@ -239,7 +261,21 @@ impl Session {
         }
         Ok(LiveSet { pdf, area, caret, over: Vec::new(), subs, set_us, write_us })
     }
+}
 
+/// Glyph `g` as the caret needs it (its edges along the baseline).
+fn kept_glyph(c: &PageContent, g: &GlyphRef) -> Option<KeptGlyph> {
+    let Some(Element::Text(run)) = c.elements.get(g.el) else { return None };
+    let glyph = run.glyphs.get(g.g)?;
+    Some(KeptGlyph {
+        text: glyph.text.clone(),
+        x0: glyph.x,
+        x1: glyph.x + glyph.adv,
+        mid: (glyph.bbox[0] + glyph.bbox[2]) / 2.0,
+    })
+}
+
+impl Session {
     /// Closes the open block with `text` and `style` (left out: as they
     /// are): one undo step, none when nothing changed.
     pub fn commit_live(&mut self, text: Option<&str>, style: Option<&StylePatch>) -> Result<(), EditError> {
@@ -608,6 +644,149 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A right-to-left paragraph of three Arabic lines in Plex (bundled),
+    /// drawn stretched by `spread` so the file's glyphs are not where the
+    /// installed face would set them.
+    fn arabic_pdf(spread: f32) -> Vec<u8> {
+        use crate::pdf::{Obj, object::write};
+        let w = |cs: &[u32]| cs.iter().map(|&c| char::from_u32(c).unwrap()).collect::<String>();
+        let (salam, kitab, madrasa, bayt, qalam, nur) = (
+            w(&[0x633, 0x644, 0x627, 0x645]),
+            w(&[0x643, 0x62A, 0x627, 0x628]),
+            w(&[0x645, 0x62F, 0x631, 0x633, 0x629]),
+            w(&[0x628, 0x64A, 0x62A]),
+            w(&[0x642, 0x644, 0x645]),
+            w(&[0x646, 0x648, 0x631]),
+        );
+        let text = format!("{salam} {kitab} {madrasa} {bayt}\n{qalam} {nur} {salam} {kitab}\n{madrasa} {bayt} {qalam}");
+        let style = edits_text::Style {
+            font: edits_text::DEFAULT_FONT,
+            size: 12.0,
+            line_height: 1.5,
+            align: edits_text::Align::Right,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let lay = edits_text::layout_with(&text, &style, 200.0);
+        assert_eq!(lay.lines.len(), 3);
+        let blocks = [(&lay, 300.0, 712.0, 200.0, [0.0; 3])];
+        let (ops, fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        // Stretched about the right edge (x 500).
+        let content = format!("q {spread} 0 0 1 {} 0 cm\n{}Q\n", 500.0 * (1.0 - spread), ops[0]);
+        let mut objs: Vec<Obj> = vec![Obj::Null; 3];
+        objs.push(Obj::Stream(crate::pdf::Dict::default(), content.into_bytes()));
+        let mut font_dict = crate::pdf::Dict::default();
+        for (name, f) in &fonts {
+            let r = crate::session::font_objects(f, true, &mut |o| {
+                objs.push(o);
+                (objs.len() as u32, 0)
+            });
+            font_dict.set(name.as_bytes(), Obj::Ref(r));
+        }
+        let parse = |s: &str| crate::pdf::object::parse(s.as_bytes(), &mut 0).unwrap();
+        objs[0] = parse("<< /Type /Catalog /Pages 2 0 R >>");
+        objs[1] = parse("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        let mut page = parse("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>");
+        if let Obj::Dict(d) = &mut page {
+            let mut res = crate::pdf::Dict::default();
+            res.set(b"Font", Obj::Dict(font_dict));
+            d.set(b"Resources", Obj::Dict(res));
+        }
+        objs[2] = page;
+        let mut b = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(b.len());
+            b.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            write(o, &mut b);
+            b.extend_from_slice(b"\nendobj\n");
+        }
+        let x = b.len();
+        b.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+        for o in offs {
+            b.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+        }
+        b.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF", objs.len() + 1).as_bytes(),
+        );
+        b
+    }
+
+    #[test]
+    fn caret_stops_on_kept_lines_sit_on_the_files_glyphs() {
+        let path = temp("live-arabic-kept.pdf", &arabic_pdf(1.15));
+        let mut s = Session::open(&path).unwrap();
+        let paras = s.paragraphs(0).unwrap();
+        let nur: String = [0x646u32, 0x648, 0x631].iter().map(|&c| char::from_u32(c).unwrap()).collect();
+        let p = paras.iter().find(|p| p.text.contains(&nur)).unwrap_or_else(|| panic!("{paras:?}"));
+        assert!(p.style.rtl, "{:?}", p.style);
+        assert_eq!(p.lines.len(), 3, "one paragraph of three lines: {paras:?}");
+        s.open_live(0, &p.id).unwrap();
+        let maa: String = [0x645u32, 0x627, 0x621].iter().map(|&c| char::from_u32(c).unwrap()).collect();
+        let text = p.text.replace(&nur, &maa);
+        let l = s.live_set(&text, None).unwrap();
+        let c = snip(&l);
+        // Lines 1 and 3 are the file's own glyphs.
+        let kept = [p.lines[0].bbox, p.lines[2].bbox];
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let piece = |c: &[f32; 5]| String::from_utf16_lossy(&units[c[0] as usize..c[1] as usize]);
+        let mut checked = 0;
+        for run in c.runs() {
+            for g in run.glyphs.iter().filter(|g| !g.text.trim().is_empty()) {
+                let on_kept = kept.iter().any(|b| g.y >= b[1] && g.y <= b[3]);
+                let first = crate::content::layout::letters(&g.text).chars().next().unwrap().to_string();
+                let hit = l.caret.lines.iter().flat_map(|line| line.clusters.iter()).any(|c| {
+                    let odd = c[4] as u32 % 2 == 1;
+                    piece(c) == first && if odd { (c[3] - (g.x + g.adv)).abs() < 0.5 } else { (c[2] - g.x).abs() < 0.5 }
+                });
+                assert!(hit, "no caret edge on {:?} at {} (+{}): {:?}", g.text, g.x, g.adv, l.caret);
+                if on_kept {
+                    checked += 1;
+                }
+                let [a0, a1, a2, a3] = l.area;
+                assert!(
+                    g.bbox[0] >= a0 && g.bbox[2] <= a2 && g.bbox[1] >= a1 && g.bbox[3] <= a3,
+                    "{:?} {:?} outside {:?}",
+                    g.text,
+                    g.bbox,
+                    l.area
+                );
+            }
+        }
+        assert!(checked > 10, "kept glyphs checked: {checked}");
+    }
+
+    #[test]
+    fn a_kept_line_keeps_its_spot_colour() {
+        let content =
+            b"/CS0 cs 1 scn BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET";
+        let path = temp(
+            "live-spot.pdf",
+            &pdf_of(&[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /CS0 6 0 R >> >> >>".into(),
+                stream(content),
+                HELV.into(),
+                "[/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>]".into(),
+            ]),
+        );
+        let mut s = Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        s.open_live(0, &p.id).unwrap();
+        let l = s.live_set(&p.text.replace("lazy", "sleepy"), None).unwrap();
+        let f = PdfFile::open(l.pdf.as_ref().unwrap().as_ref().clone()).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        let first = c.runs().find(|r| r.glyphs.iter().any(|g| g.text == "q")).expect("line 1 is drawn");
+        assert_eq!(first.paint.space, b"CS0".to_vec(), "{:?}", first.paint);
+        assert_eq!(first.paint.args, vec![crate::pdf::Obj::Int(1)]);
+        let page = f.get(f.pages().unwrap()[0]).unwrap();
+        let res = page.as_dict().unwrap().get(b"Resources").and_then(|o| o.as_dict()).cloned().unwrap();
+        let spaces = res.get(b"ColorSpace").and_then(|o| o.as_dict()).cloned().expect("its colour space is copied");
+        let cs0 = f.resolve(spaces.get(b"CS0").unwrap()).unwrap();
+        assert_eq!(cs0.as_array().and_then(|a| a.first()).cloned(), Some(crate::pdf::Obj::name("Separation")));
     }
 
     #[test]

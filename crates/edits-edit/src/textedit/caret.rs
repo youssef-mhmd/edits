@@ -45,9 +45,26 @@ struct Stop {
     x1: f32,
 }
 
+/// A glyph of a line drawn as the file has it: its text, its left and
+/// right edges along the baseline, and the middle of its ink.
+#[derive(Debug, Clone)]
+pub(crate) struct KeptGlyph {
+    pub(crate) text: String,
+    pub(crate) x0: f32,
+    pub(crate) x1: f32,
+    pub(crate) mid: f32,
+}
+
 /// The caret stops of `set`, the block of edit `e` as set.
-#[allow(dead_code)] // used by the live block (M11 stage 3)
+#[cfg(test)]
 pub(crate) fn caret_of(set: &SetBlock, e: &TextEdit) -> Caret {
+    caret_with(set, e, &[])
+}
+
+/// The caret stops of `set`, the block of edit `e` as set. Lines `k` with
+/// `kept[k]` are drawn with the file's own glyphs: their stops are taken
+/// from those glyphs (the set line's text, the glyphs' edges).
+pub(crate) fn caret_with(set: &SetBlock, e: &TextEdit, kept: &[Option<Vec<KeptGlyph>>]) -> Caret {
     let text = e.text.as_str();
     let rtl = e.style.rtl;
     let info = BidiInfo::new(text, Some(if rtl { Level::rtl() } else { Level::ltr() }));
@@ -61,10 +78,18 @@ pub(crate) fn caret_of(set: &SetBlock, e: &TextEdit) -> Caret {
         u += c.len_utf16() as u32;
     }
     u16_at[text.len()] = u;
-    let lines: Vec<(String, Vec<Stop>, f32)> = match &set.lines {
+    let mut lines: Vec<(String, Vec<Stop>, f32)> = match &set.lines {
         SetLines::Own(lines) => lines.iter().enumerate().map(|(k, l)| own_stops(l, k, set, e)).collect(),
         SetLines::Installed(lay) => lay.lines.iter().map(|l| installed_stops(l, lay, set)).collect(),
     };
+    for (k, glyphs) in kept.iter().enumerate() {
+        if let (Some(glyphs), Some(line)) = (glyphs, lines.get_mut(k))
+            && let Some((stops, x)) = kept_stops(&line.0, &line.1, glyphs, rtl)
+        {
+            line.1 = stops;
+            line.2 = x;
+        }
+    }
     let size = e.style.size;
     let mut at = 0;
     let mut out = Vec::with_capacity(lines.len());
@@ -200,6 +225,115 @@ fn match_at(text: &str, q: usize, line: &str, last: usize) -> Option<Vec<usize>>
     }
     map[line.len()] = t;
     Some(map)
+}
+
+/// The stops of a set line (text `line`, stops `stops`) moved onto the
+/// file's own glyphs that draw it, and the line's start. The glyphs are put
+/// in reading order (marks on their letter, presentation forms as letters)
+/// and matched letter by letter with the line's text; a glyph that draws
+/// several letters (a ligature) is shared evenly, as `caret_of` shares
+/// one. Spaces fill the gaps between their neighbours. None when the
+/// letters do not match (the set line's stops then stay).
+fn kept_stops(line: &str, stops: &[Stop], glyphs: &[KeptGlyph], rtl: bool) -> Option<(Vec<Stop>, f32)> {
+    use crate::content::layout::{is_mark, letters, mirror, reading_permutation};
+    // Units in visual order: a glyph and the marks drawn on it.
+    let mut sorted: Vec<&KeptGlyph> = glyphs.iter().filter(|g| !g.text.trim().is_empty()).collect();
+    sorted.sort_by(|a, b| a.mid.total_cmp(&b.mid));
+    let mut units: Vec<(String, f32, f32)> = Vec::new();
+    let mut marks: Vec<&KeptGlyph> = Vec::new();
+    for g in sorted {
+        let t = letters(&g.text);
+        if t.chars().all(is_mark) {
+            marks.push(g);
+        } else {
+            units.push((t, g.x0.min(g.x1), g.x0.max(g.x1)));
+        }
+    }
+    for m in marks {
+        let near = units.iter_mut().min_by(|a, b| {
+            let d = |u: &(String, f32, f32)| if m.mid < u.1 { u.1 - m.mid } else { (m.mid - u.2).max(0.0) };
+            d(a).total_cmp(&d(b))
+        })?;
+        near.0.push_str(&letters(&m.text));
+    }
+    let texts: Vec<String> = units.iter().map(|u| u.0.clone()).collect();
+    let (order, levels) = reading_permutation(&texts);
+    // The letters in reading order, each with its unit.
+    let mut logical: Vec<(char, usize)> = Vec::new();
+    for &u in &order {
+        let odd = levels[u] % 2 == 1;
+        logical.extend(texts[u].chars().map(|c| (if odd { mirror(c) } else { c }, u)));
+    }
+    // Each stop's units, and the stops sharing each unit.
+    let mut pos = 0;
+    let mut of_stop: Vec<Vec<usize>> = Vec::with_capacity(stops.len());
+    let mut sharing: Vec<Vec<usize>> = vec![Vec::new(); units.len()];
+    for (i, s) in stops.iter().enumerate() {
+        let mut us: Vec<usize> = Vec::new();
+        for c in letters(line.get(s.start..s.end)?).chars().filter(|c| !c.is_whitespace()) {
+            let &(have, u) = logical.get(pos)?;
+            if have != c {
+                return None;
+            }
+            pos += 1;
+            if !us.contains(&u) {
+                us.push(u);
+                sharing[u].push(i);
+            }
+        }
+        of_stop.push(us);
+    }
+    if pos != logical.len() {
+        return None;
+    }
+    let mut out: Vec<Option<(f32, f32)>> = of_stop
+        .iter()
+        .enumerate()
+        .map(|(i, us)| {
+            us.iter()
+                .map(|&u| {
+                    let (_, x0, x1) = units[u];
+                    let n = sharing[u].len();
+                    let j = sharing[u].iter().position(|&k| k == i).unwrap_or(0);
+                    let slot = if levels[u] % 2 == 1 { n - 1 - j } else { j } as f32;
+                    let w = (x1 - x0) / n as f32;
+                    (x0 + slot * w, x0 + (slot + 1.0) * w)
+                })
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        })
+        .collect();
+    // Spaces: between their neighbours as now drawn, else beside the one
+    // they have, on the side the set line had them.
+    let placed: Vec<Option<(f32, f32)>> = out.clone();
+    for i in 0..stops.len() {
+        if placed[i].is_some() {
+            continue;
+        }
+        let s = &stops[i];
+        let w = s.x1 - s.x0;
+        let prev = (0..i).rev().find(|&k| placed[k].is_some());
+        let next = (i + 1..stops.len()).find(|&k| placed[k].is_some());
+        out[i] = Some(match (prev.map(|k| (k, placed[k].unwrap())), next.map(|k| (k, placed[k].unwrap()))) {
+            (Some((_, p)), Some((_, n))) if p.1 <= n.0 => (p.1, n.0),
+            (Some((_, p)), Some((_, n))) if n.1 <= p.0 => (n.1, p.0),
+            (Some((k, p)), _) if s.x0 >= stops[k].x1 - 0.01 => (p.1, p.1 + w),
+            (Some((_, p)), _) => (p.0 - w, p.0),
+            (None, Some((k, n))) if s.x1 <= stops[k].x0 + 0.01 => (n.0 - w, n.0),
+            (None, Some((_, n))) => (n.1, n.1 + w),
+            (None, None) => (s.x0, s.x1),
+        });
+    }
+    let moved: Vec<Stop> = stops
+        .iter()
+        .zip(out)
+        .map(|(s, e)| {
+            let (x0, x1) = e.unwrap_or((s.x0, s.x1));
+            Stop { start: s.start, end: s.end, x0, x1 }
+        })
+        .collect();
+    let x =
+        if rtl { moved.iter().map(|s| s.x1).reduce(f32::max)? } else { moved.iter().map(|s| s.x0).reduce(f32::min)? };
+    Some((moved, x))
 }
 
 /// The stops of a line set in the file's own font (line `k`), its text and its start.

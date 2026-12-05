@@ -565,6 +565,9 @@ impl Session {
     /// open closed with the push, and its hole must not stay on the page).
     fn rolled_back(&mut self, e: PdfError) -> EditError {
         self.undo.pop();
+        // The first failure is the one reported. If this fails too, the
+        // last update stays (with a hole, if a block was open) until the
+        // next change builds it again.
         let _ = self.rebuild();
         e.into()
     }

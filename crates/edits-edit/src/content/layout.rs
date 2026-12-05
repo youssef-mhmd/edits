@@ -238,11 +238,41 @@ pub fn letters(s: &str) -> String {
 /// letter and its marks); the units are turned round with the bidirectional
 /// algorithm as pdf.js does, with the line's direction the majority's.
 pub(crate) fn reading_order(units: &[String]) -> String {
-    use unicode_bidi::{BidiInfo, Level};
     let joined: String = units.concat();
     if !joined.chars().any(is_rtl) {
         return joined;
     }
+    let (order, levels) = reading_permutation(units);
+    // A bracket in a right-to-left run is drawn mirrored: what shows as
+    // ")" is "(" in reading order (as pdf.js reads it).
+    order
+        .iter()
+        .map(|&u| if levels[u] % 2 == 1 { units[u].chars().map(mirror).collect::<String>() } else { units[u].clone() })
+        .collect()
+}
+
+/// A bracket as it reads when drawn in a right-to-left run.
+pub(crate) fn mirror(c: char) -> char {
+    match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '\u{AB}' => '\u{BB}',
+        '\u{BB}' => '\u{AB}',
+        c => c,
+    }
+}
+
+/// `reading_order`'s steps: the units (in visual order) in reading order,
+/// as indexes, and each unit's bidi level.
+pub(crate) fn reading_permutation(units: &[String]) -> (Vec<usize>, Vec<u8>) {
+    use unicode_bidi::{BidiInfo, Level};
+    let joined: String = units.concat();
     let rtl = joined.chars().filter(|c| is_rtl(*c) && c.is_alphabetic()).count();
     let ltr = joined.chars().filter(|c| c.is_alphabetic() && !is_rtl(*c)).count();
     let para = if rtl > ltr { Level::rtl() } else { Level::ltr() };
@@ -273,25 +303,7 @@ pub(crate) fn reading_order(units: &[String]) -> String {
         }
         level -= 1;
     }
-    // A bracket in a right-to-left run is drawn mirrored: what shows as
-    // ")" is "(" in reading order (as pdf.js reads it).
-    let mirror = |c: char| match c {
-        '(' => ')',
-        ')' => '(',
-        '[' => ']',
-        ']' => '[',
-        '{' => '}',
-        '}' => '{',
-        '<' => '>',
-        '>' => '<',
-        '\u{AB}' => '\u{BB}',
-        '\u{BB}' => '\u{AB}',
-        c => c,
-    };
-    order
-        .iter()
-        .map(|&u| if levels[u] % 2 == 1 { units[u].chars().map(mirror).collect::<String>() } else { units[u].clone() })
-        .collect()
+    (order, levels)
 }
 
 /// Groups a page's text into lines and paragraphs.

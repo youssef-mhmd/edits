@@ -408,6 +408,9 @@ impl Session {
             self.order_at = from;
             self.orders.pop();
             self.reindex();
+            // Its error is not the one to report: the first failure is.
+            // If it fails too, the last update stays (with a hole, if a
+            // block was open), which the next change builds again.
             let _ = self.rebuild();
             return Err(e.into());
         }

@@ -68,6 +68,8 @@ pub struct TextRun {
     /// Text rendering mode (3: invisible, as over scans).
     pub mode: u8,
     pub fill: [f32; 3],
+    /// The fill colour as the content set it: its colour space and operands.
+    pub paint: Paint,
     /// Text space to user space at the first glyph (size included).
     pub matrix: Matrix,
     pub bbox: [f32; 4],
@@ -98,6 +100,16 @@ impl TextState {
         let unit = self.size * self.h_scale;
         (unit.abs() > 1e-9).then(|| tx * 1000.0 / unit)
     }
+}
+
+/// A fill colour as content sets it: the colour space (`DeviceGray`,
+/// `DeviceRGB`, `DeviceCMYK`, `Pattern` or a /ColorSpace resource name;
+/// empty for the initial black) and the operands of its last `sc`/`scn`
+/// (none: the space's initial colour).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Paint {
+    pub space: Vec<u8>,
+    pub args: Vec<Obj>,
 }
 
 impl TextRun {

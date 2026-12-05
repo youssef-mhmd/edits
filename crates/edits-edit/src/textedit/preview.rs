@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 
 use crate::content::layout::GlyphRef;
-use crate::content::{Element, PageContent};
+use crate::content::{Element, PageContent, Paint};
 use crate::pdf::copy::{Copier, place};
 use crate::pdf::object::write;
 use crate::pdf::{Dict, Obj, PdfError, PdfFile, Ref, Source};
@@ -17,7 +17,7 @@ use crate::pdf::{Dict, Obj, PdfError, PdfFile, Ref, Source};
 use super::write::pdf_name;
 
 /// What every snippet of a block shares: the copied objects written out,
-/// the font names with their values, and the page's boxes.
+/// the resources with their values, and the page's boxes.
 pub(crate) struct SnippetBase {
     /// The header and the copied objects, numbered from 1.
     bytes: Vec<u8>,
@@ -25,6 +25,9 @@ pub(crate) struct SnippetBase {
     offsets: Vec<usize>,
     /// Font resource names and their values (references to copied objects).
     fonts: Vec<(Vec<u8>, Obj)>,
+    /// /ColorSpace and /Pattern resources the kept glyphs are filled with.
+    spaces: Vec<(Vec<u8>, Obj)>,
+    patterns: Vec<(Vec<u8>, Obj)>,
     /// /MediaBox, /CropBox, /Rotate and /UserUnit, inherited values resolved.
     boxes: Vec<(&'static [u8], Obj)>,
 }
@@ -47,28 +50,70 @@ fn numbers<S: Source>(f: &PdfFile<S>, o: &Obj) -> Option<Obj> {
     (v.len() == 4).then(|| Obj::Array(v.into_iter().map(Obj::Real).collect()))
 }
 
+/// The colour spaces that are not resources.
+fn device_space(name: &[u8]) -> bool {
+    matches!(name, b"" | b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" | b"Pattern")
+}
+
+/// Copies the entries `keys` of resource category `cat` (resolved), each
+/// once; entries that cannot be read are left out (`check` says which
+/// values are usable).
+fn copy_entries<S: Source>(
+    f: &PdfFile<S>,
+    res: &Dict,
+    cat: &[u8],
+    keys: &[Vec<u8>],
+    check: fn(&Obj) -> bool,
+    copier: &mut Copier,
+) -> Vec<(Vec<u8>, Obj)> {
+    let named = res.get(cat).and_then(|o| f.resolve(o).ok()).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    let mut out: Vec<(Vec<u8>, Obj)> = Vec::new();
+    for key in keys {
+        if out.iter().any(|(k, _)| k == key) {
+            continue;
+        }
+        let Some(v) = named.get(key) else { continue };
+        if !f.resolve(v).is_ok_and(|o| check(&o)) {
+            continue;
+        }
+        let Ok(v) = copier.copy(f, v, &mut |_| None) else { continue };
+        out.push((key.clone(), v));
+    }
+    out
+}
+
 impl SnippetBase {
     /// Copies the /Font entries named `keys` from base page `page`'s
-    /// resources, and the page's boxes.
-    pub(crate) fn new<S: Source>(f: &PdfFile<S>, page: u32, keys: &[Vec<u8>]) -> Result<SnippetBase, PdfError> {
+    /// resources, the /ColorSpace and /Pattern entries that `paints` use,
+    /// and the page's boxes. A font that cannot be read is left out (its
+    /// lines are set again).
+    pub(crate) fn new<S: Source>(
+        f: &PdfFile<S>,
+        page: u32,
+        keys: &[Vec<u8>],
+        paints: &[Paint],
+    ) -> Result<SnippetBase, PdfError> {
         let pages = f.pages()?;
         let r = *pages.get(page as usize).ok_or_else(|| PdfError::Damaged(format!("no page {page}")))?;
         let d = crate::session::page_dict(f, r)?;
         let res = d.get(b"Resources").and_then(Obj::as_dict).cloned().unwrap_or_default();
-        let named = match res.get(b"Font") {
-            Some(o) => f.resolve(o)?.as_dict().cloned().unwrap_or_default(),
-            None => Dict::default(),
-        };
         let mut copier = Copier::default();
-        let mut fonts: Vec<(Vec<u8>, Obj)> = Vec::new();
-        for key in keys {
-            if fonts.iter().any(|(k, _)| k == key) {
-                continue;
-            }
-            let Some(v) = named.get(key) else { continue };
-            let mut v = copier.copy(f, v, &mut |_| None)?;
-            place(&mut v, 1);
-            fonts.push((key.clone(), v));
+        let mut fonts = copy_entries(f, &res, b"Font", keys, |o| o.as_dict().is_some(), &mut copier);
+        let space_keys: Vec<Vec<u8>> =
+            paints.iter().filter(|p| !device_space(&p.space)).map(|p| p.space.clone()).collect();
+        let pattern_keys: Vec<Vec<u8>> = paints
+            .iter()
+            .flat_map(|p| p.args.iter())
+            .filter_map(|a| match a {
+                Obj::Name(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        let any = |_: &Obj| true;
+        let mut spaces = copy_entries(f, &res, b"ColorSpace", &space_keys, any, &mut copier);
+        let mut patterns = copy_entries(f, &res, b"Pattern", &pattern_keys, any, &mut copier);
+        for (_, v) in fonts.iter_mut().chain(spaces.iter_mut()).chain(patterns.iter_mut()) {
+            place(v, 1);
         }
         let mut bytes = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
         let mut offsets = Vec::with_capacity(copier.objects.len());
@@ -88,7 +133,56 @@ impl SnippetBase {
         if let Some(u) = d.get(b"UserUnit").and_then(|o| f.resolve(o).ok()).and_then(|o| o.as_f32()) {
             boxes.push((b"UserUnit", Obj::Real(u as f64)));
         }
-        Ok(SnippetBase { bytes, offsets, fonts, boxes })
+        Ok(SnippetBase { bytes, offsets, fonts, spaces, patterns, boxes })
+    }
+
+    /// Font `key` was copied (a kept line in it can be drawn).
+    pub(crate) fn has_font(&self, key: &[u8]) -> bool {
+        !key.is_empty() && self.fonts.iter().any(|(k, _)| k == key)
+    }
+
+    /// The operators that set fill `p`: g, rg or k for device colours,
+    /// else its colour space (copied) and operands. `fill`, as RGB, when
+    /// its space or pattern was not copied.
+    fn paint_ops(&self, p: &Paint, fill: [f32; 3]) -> String {
+        let args = |a: &[Obj]| {
+            let mut out = Vec::new();
+            for (i, o) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(b' ');
+                }
+                write(o, &mut out);
+            }
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        let numeric = p.args.iter().all(|a| a.as_f32().is_some());
+        let copied = |list: &[(Vec<u8>, Obj)], k: &[u8]| list.iter().any(|(n, _)| n == k);
+        let patterns_ok = p.args.iter().all(|a| match a {
+            Obj::Name(n) => copied(&self.patterns, n),
+            _ => true,
+        });
+        let op = match (p.space.as_slice(), p.args.len()) {
+            (b"" | b"DeviceGray", 0) => return "0 g\n".into(),
+            (b"DeviceRGB", 0) => return "0 0 0 rg\n".into(),
+            (b"DeviceCMYK", 0) => return "0 0 0 1 k\n".into(),
+            (b"" | b"DeviceGray", 1) if numeric => "g",
+            (b"DeviceRGB", 3) if numeric => "rg",
+            (b"DeviceCMYK", 4) if numeric => "k",
+            _ => "",
+        };
+        if !op.is_empty() {
+            return format!("{} {op}\n", args(&p.args));
+        }
+        let known = device_space(&p.space) || copied(&self.spaces, &p.space);
+        if p.space.is_empty() || !known || !patterns_ok {
+            let [r, g, b] = fill;
+            return format!("{} {} {} rg\n", num(r as f64, 4), num(g as f64, 4), num(b as f64, 4));
+        }
+        if p.args.is_empty() {
+            format!("{} cs\n", pdf_name(&p.space))
+        } else {
+            format!("{} cs {} scn\n", pdf_name(&p.space), args(&p.args))
+        }
     }
 }
 
@@ -100,11 +194,11 @@ fn num(v: f64, places: usize) -> String {
     if s == "-0" || s.is_empty() { "0".into() } else { s.into() }
 }
 
-/// Kept lines, glyph by glyph: `BT /key 1 Tf r g b rg <Tr> a b c d x y Tm
+/// Kept lines, glyph by glyph: `BT /key 1 Tf <fill> <Tr> a b c d x y Tm
 /// <code> Tj ET`, the matrix from the run (size and horizontal scale
 /// included, so no Tz) at each glyph's origin. Glyphs of runs with no font
 /// name (a font set by an ExtGState) are left out.
-pub(crate) fn kept_ops(c: &PageContent, glyphs: &[GlyphRef]) -> String {
+pub(crate) fn kept_ops(c: &PageContent, base: &SnippetBase, glyphs: &[GlyphRef]) -> String {
     let mut ops = String::new();
     let mut open: Option<usize> = None;
     for g in glyphs {
@@ -117,15 +211,7 @@ pub(crate) fn kept_ops(c: &PageContent, glyphs: &[GlyphRef]) -> String {
             if open.is_some() {
                 ops.push_str("ET\n");
             }
-            let [r, gr, b] = run.fill;
-            let _ = writeln!(
-                ops,
-                "BT\n{} 1 Tf\n{} {} {} rg",
-                pdf_name(&run.font_key),
-                num(r as f64, 4),
-                num(gr as f64, 4),
-                num(b as f64, 4)
-            );
+            let _ = write!(ops, "BT\n{} 1 Tf\n{}", pdf_name(&run.font_key), base.paint_ops(&run.paint, run.fill));
             // Clipping modes draw as their plain mode: each glyph is set on
             // its own, and a clip would build up.
             let mode = if run.mode >= 4 { run.mode - 4 } else { run.mode };
@@ -192,6 +278,11 @@ pub(crate) fn snippet_pdf(base: &SnippetBase, content: &str, fonts: &[(String, e
     }
     let mut res = Dict::default();
     res.set(b"Font", Obj::Dict(font_dict));
+    for (cat, list) in [(&b"ColorSpace"[..], &base.spaces), (b"Pattern", &base.patterns)] {
+        if !list.is_empty() {
+            res.set(cat, Obj::Dict(Dict(list.clone())));
+        }
+    }
     p.set(b"Resources", Obj::Dict(res));
     p.set(b"Contents", Obj::Ref(stream));
     put(&mut out, &mut offsets, &Obj::Dict(p));
