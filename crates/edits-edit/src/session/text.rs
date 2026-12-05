@@ -26,7 +26,7 @@ use crate::textedit::fonts::own::{OWN_SHARE, OwnFont, OwnFonts, own_share};
 use crate::textedit::fonts::{FaceRef, FontResolver};
 use crate::textedit::group::{self, GroupOverride};
 use crate::textedit::read::read_paragraphs;
-use crate::textedit::write::{Block, FONT_RES, SetBlock, SetLines, block_ops};
+use crate::textedit::write::{Block, SetBlock, SetLines, block_ops, font_prefix};
 
 /// How a paragraph is set, in PDF user space of its page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -869,7 +869,18 @@ impl Session {
         let parts: Vec<Vec<BlockRef>> =
             texts.iter().map(|(_, b, _, _)| b.iter().map(|(l, x, t, w, c)| (l, *x, *t, *w, *c)).collect()).collect();
         let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
-        let (ops, fonts) = edits_text::pdf_text_fonts(&refs, FONT_RES);
+        // Names free on every page written: a page saved with edited text
+        // already has fonts of the first prefix.
+        let taken: Vec<Vec<u8>> = texts
+            .iter()
+            .filter_map(|(at, ..)| match &out.objects[*at].1 {
+                Obj::Dict(d) => d.get(b"Resources").and_then(Obj::as_dict)?.get(b"Font").and_then(Obj::as_dict),
+                _ => None,
+            })
+            .flat_map(|fd| fd.0.iter().map(|(k, _)| k.clone()))
+            .collect();
+        let prefix = font_prefix(taken.iter().map(Vec::as_slice));
+        let (ops, fonts) = edits_text::pdf_text_fonts(&refs, &prefix);
         let fonts: Vec<(String, Ref)> =
             fonts.iter().map(|(name, f)| (name.clone(), font_objects(f, true, &mut |o| out.add(o)))).collect();
         let mut open = Dict::default();
@@ -908,6 +919,7 @@ mod tests {
     use crate::session::pages::tests::temp;
     use crate::textedit::fonts::installed::{ARABIC_CLASSES, arabic_family, family_for};
     use crate::textedit::read::join_lines;
+    use crate::textedit::write::FONT_RES;
 
     fn glyphs_of(path: &std::path::Path) -> Vec<(String, f32, f32)> {
         let f = PdfFile::open(FileSource::open(path).unwrap()).unwrap();
@@ -1637,5 +1649,45 @@ mod tests {
             assert!(l.bbox[0] >= p.bbox[0] - 0.01 && l.bbox[2] <= p.bbox[2] + 0.01, "{:?} in {:?}", l.bbox, p.bbox);
             assert!(l.bbox[1] >= p.bbox[1] - 0.01 && l.bbox[3] <= p.bbox[3] + 0.01, "{:?} in {:?}", l.bbox, p.bbox);
         }
+    }
+
+    #[test]
+    fn a_second_edit_after_saving_keeps_the_first_ones_fonts() {
+        // Two paragraphs set again in installed faces (Arabic text in a
+        // Helvetica page), edited in two sessions with a save between.
+        let src = b"BT /F1 12 Tf 72 700 Td (First paragraph here.) Tj ET BT /F1 12 Tf 72 600 Td (Second paragraph here.) Tj ET";
+        let path = temp("text-two-saves.pdf", &pdf_with(src, HELV));
+        let one = "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} \u{0628}\u{0643}\u{0645}";
+        let two = "\u{0634}\u{0643}\u{0631}\u{0627} \u{062c}\u{0632}\u{064a}\u{0644}\u{0627} \u{0644}\u{0643}";
+        let find =
+            |s: &crate::Session, start: &str| s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with(start));
+
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = find(&s, "First").unwrap();
+        s.set_paragraph_text(0, &p.id, one).unwrap();
+        let mid = path.with_file_name("text-two-saves-1.pdf");
+        s.save(&mid).unwrap();
+        let first_runs = fonts_of(&mid);
+        assert!(first_runs.iter().any(|(k, _)| k.starts_with(FONT_RES)), "{first_runs:?}");
+        let first_glyphs: Vec<_> = glyphs_of(&mid).into_iter().filter(|g| g.2 > 650.0).collect();
+
+        let mut s = crate::Session::open(&mid).unwrap();
+        let p = find(&s, "Second").unwrap();
+        s.set_paragraph_text(0, &p.id, two).unwrap();
+        let out = path.with_file_name("text-two-saves-2.pdf");
+        s.save(&out).unwrap();
+
+        // The first paragraph reads and sits as it did after the first save.
+        let after: Vec<_> = glyphs_of(&out).into_iter().filter(|g| g.2 > 650.0).collect();
+        assert_eq!(first_glyphs, after, "the first edit's glyphs keep their font");
+        let s = crate::Session::open(&out).unwrap();
+        let texts: Vec<String> = s.paragraphs(0).unwrap().into_iter().map(|p| p.text).collect();
+        assert!(texts.iter().any(|t| t == one), "{texts:?}");
+        assert!(texts.iter().any(|t| t == two), "{texts:?}");
+        // Each edit's fonts have names of their own.
+        let f = PdfFile::open(FileSource::open(&out).unwrap()).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        let keys: BTreeSet<Vec<u8>> = c.runs().map(|r| r.font_key.clone()).collect();
+        assert!(keys.len() >= 2, "two edits, two names at least: {keys:?}");
     }
 }

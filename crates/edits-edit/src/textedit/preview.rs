@@ -136,6 +136,12 @@ impl SnippetBase {
         Ok(SnippetBase { bytes, offsets, fonts, spaces, patterns, boxes })
     }
 
+    /// The resource-name prefix for the snippet's fallback subsets: free
+    /// among the copied fonts, which may hold an earlier save's `EditsE`.
+    pub(crate) fn font_prefix(&self) -> String {
+        super::write::font_prefix(self.fonts.iter().map(|(k, _)| k.as_slice()))
+    }
+
     /// Font `key` was copied (a kept line in it can be drawn).
     pub(crate) fn has_font(&self, key: &[u8]) -> bool {
         !key.is_empty() && self.fonts.iter().any(|(k, _)| k == key)

@@ -20,7 +20,7 @@ use crate::content::{Element, PageContent, Paint, page_content};
 use crate::textedit::caret::{Caret, KeptGlyph, caret_with};
 use crate::textedit::fonts::own::{OwnFont, OwnFonts};
 use crate::textedit::preview::{SnippetBase, kept_ops, snippet_pdf};
-use crate::textedit::write::{FONT_RES, block_ops};
+use crate::textedit::write::block_ops;
 
 /// The block open for typing.
 pub(super) struct Live {
@@ -246,7 +246,7 @@ impl Session {
             (String::new(), Vec::new())
         } else {
             let refs: Vec<BlockRef> = blocks.iter().map(|(l, x, t, w, c)| (l, *x, *t, *w, *c)).collect();
-            let (ops, fonts) = edits_text::pdf_text_fonts(&[refs.as_slice()], FONT_RES);
+            let (ops, fonts) = edits_text::pdf_text_fonts(&[refs.as_slice()], &cache.base.font_prefix());
             (ops.concat(), fonts)
         };
         let mut area: Option<[f32; 4]> = None;
@@ -1012,6 +1012,38 @@ mod tests {
         let l = s.live_set(&p.text.replace("lazy", "sleepy"), None).unwrap();
         let text: String = sized(&snip(&l)).iter().map(|g| g.0.as_str()).collect();
         assert!(text.contains("quick") && text.contains("brown") && text.contains("sleepy"), "{text}");
+    }
+
+    #[test]
+    fn a_kept_line_in_an_earlier_edits_font_keeps_it_in_the_snippet() {
+        // The paragraph set in an installed Arabic face and saved: its
+        // fonts are EditsE ones. A new letter on its last line needs a new
+        // subset, which must not take the kept lines' font name.
+        let (mut s, id, _) = open("live-two-saves");
+        let words = ["\u{645}\u{631}\u{62d}\u{628}\u{627}", "\u{628}\u{643}\u{645}", "\u{641}\u{64a}"];
+        let text = (0..12).map(|i| words[i % 3]).collect::<Vec<_>>().join(" ");
+        s.set_paragraph_text(0, &id, &text).unwrap();
+        let out = s.path().with_file_name("live-two-saves-1.pdf");
+        s.save(&out).unwrap();
+        let saved = sized(&page_content(&PdfFile::open(std::fs::read(&out).unwrap()).unwrap(), 0).unwrap());
+
+        let mut s = Session::open(&out).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with(words[0])).unwrap();
+        let top = saved.iter().map(|g| g.2).fold(f32::MIN, f32::max);
+        assert!(saved.iter().any(|g| g.2 < top - 1.0 && g.2 > 650.0), "two lines at least: {saved:?}");
+        s.open_live(0, &p.id).unwrap();
+        let l = s.live_set(&format!("{} \u{636}\u{638}", p.text), None).unwrap();
+        let shown = sized(&snip(&l));
+        let first = |gs: &[SG]| {
+            let mut v: Vec<SG> = gs.iter().filter(|g| (g.2 - top).abs() < 0.01).cloned().collect();
+            v.sort_by(|a, b| a.1.total_cmp(&b.1));
+            v
+        };
+        let (a, b) = (first(&saved), first(&shown));
+        assert!(!a.is_empty());
+        assert_eq!(a.len(), b.len(), "{a:?}\n{b:?}");
+        assert!(a.iter().zip(&b).all(|(g, h)| near(g, h)), "the kept line reads the same: {a:?}\n{b:?}");
+        assert!(shown.iter().any(|g| g.0 == "\u{636}" || g.0.contains('\u{636}')), "{shown:?}");
     }
 
     #[test]

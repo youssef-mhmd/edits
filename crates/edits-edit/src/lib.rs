@@ -18,3 +18,4 @@ pub use session::{
     Redacted, ScanLook, SecurityInfo, Session, Status, StylePatch, Substitution, TableItem, Target, TextItem,
     TextStyle, blank_pdf, font_families, images_to_pdf, system_fonts, temp_path_for,
 };
+pub use textedit::write::is_edit_font;

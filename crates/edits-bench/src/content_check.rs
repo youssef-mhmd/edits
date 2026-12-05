@@ -681,10 +681,6 @@ pub fn text_edit(
 /// The colour that marks the glyphs `own_check` looks at.
 const MARK: [f32; 3] = [0.5, 0.0, 0.25];
 
-/// The font resource name edits gives its own fonts; glyphs in it are not
-/// in the file's font.
-const FONT_RES: &str = "EditsE";
-
 /// Letters a file's own font is unlikely to have: one of them typed into a
 /// paragraph forces the part of the text that needs it out of that font.
 const MISSING: [char; 7] = ['\u{15F}', '\u{11F}', '\u{142}', '\u{151}', '\u{167}', '\u{14B}', '\u{20AC}'];
@@ -872,7 +868,7 @@ pub fn own_check(dir: &Path) -> Res<bool> {
             for page in pages {
                 let Ok(b) = page_content(&after, page) else { continue };
                 for r in b.runs().filter(|r| r.fill == MARK) {
-                    let in_own = !r.font_key.starts_with(FONT_RES.as_bytes());
+                    let in_own = !edits_edit::is_edit_font(&r.font_key);
                     let n = r.glyphs.iter().filter(|g| !g.text.trim().is_empty()).count();
                     g_all += n;
                     if in_own {

@@ -10,6 +10,25 @@ use crate::session::ParaStyle;
 /// The resource-name prefix of fonts for edited text.
 pub(crate) const FONT_RES: &str = "EditsE";
 
+/// A resource-name prefix for edited text's fonts that no name in `taken`
+/// starts with: `EditsE`, else `Edits1E`, `Edits2E` and so on. A page
+/// saved with edited text already has `EditsE` fonts, and a new edit must
+/// not take their names.
+pub(crate) fn font_prefix<'a>(taken: impl Iterator<Item = &'a [u8]> + Clone) -> String {
+    let free = |p: &str| !taken.clone().any(|k| k.starts_with(p.as_bytes()));
+    if free(FONT_RES) {
+        return FONT_RES.to_string();
+    }
+    (1..).map(|n| format!("Edits{n}E")).find(|p| free(p)).unwrap_or_default()
+}
+
+/// `key` names a font edits wrote for edited text (a [`font_prefix`] name).
+pub fn is_edit_font(key: &[u8]) -> bool {
+    let Some(rest) = key.strip_prefix(b"Edits") else { return false };
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    rest.get(digits) == Some(&b'E')
+}
+
 /// A block of set text: layout, left, top, width, colour (as `edits_text::Blocks`).
 pub(crate) type Block = (edits_text::Layout, f32, f32, f32, [f32; 3]);
 
@@ -152,4 +171,25 @@ pub(crate) fn own_ops(lines: &[(&OwnLine, f32)], own: &OwnFont, style: &ParaStyl
     }
     ops.push_str("ET\n");
     (ops, blocks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{font_prefix, is_edit_font};
+
+    #[test]
+    fn font_names_skip_the_pages_own() {
+        let none: [&[u8]; 1] = [b"F1"];
+        assert_eq!(font_prefix(none.into_iter()), "EditsE");
+        let one: [&[u8]; 3] = [b"F1", b"EditsE", b"EditsE_3"];
+        assert_eq!(font_prefix(one.into_iter()), "Edits1E");
+        let two: [&[u8]; 2] = [b"EditsE_3", b"Edits1E"];
+        assert_eq!(font_prefix(two.into_iter()), "Edits2E");
+        for k in ["EditsE", "EditsE_3", "Edits1E", "Edits12E_4"] {
+            assert!(is_edit_font(k.as_bytes()), "{k}");
+        }
+        for k in ["F1", "EditsT", "EditsOcr", "EditsF0", "Edits1"] {
+            assert!(!is_edit_font(k.as_bytes()), "{k}");
+        }
+    }
 }
