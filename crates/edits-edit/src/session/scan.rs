@@ -338,6 +338,7 @@ impl Session {
                 style: scan_style(&[line.bbox], &line.text, ink, Some(look)),
                 orig_style: None,
                 scan: Some(ScanCover { rects: ink_cover(look), background }),
+                hole: false,
             });
         } else {
             // Invisible text in the file over a scan.
@@ -356,6 +357,7 @@ impl Session {
                     rects: if boxes.len() == 1 { ink_cover(look) } else { covers(&boxes) },
                     background,
                 }),
+                hole: false,
             });
         }
         self.text_lists.push(Arc::new(edits));

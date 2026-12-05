@@ -25,6 +25,7 @@ mod fields;
 mod flatten;
 mod items;
 mod links;
+mod live;
 mod objects;
 mod ocr;
 mod pages;
@@ -40,6 +41,7 @@ pub use decor::Decor;
 pub use fields::{FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families, system_fonts};
 pub use links::{LinkChange, LinkEdit, PageLink, Target};
+pub use live::LiveBlock;
 pub use objects::{ObjChange, ObjEdit, PageObject};
 pub use ocr::{OcrLayer, OcrWord};
 pub(crate) use pages::page_dict;
@@ -282,6 +284,8 @@ pub struct Session {
     /// Annotations and form fields are drawn into the pages.
     flattened: bool,
     layout_changed: bool,
+    /// The block open for typing, outside the undo history and recovery.
+    live: Option<live::Live>,
 }
 
 /// Opens the base file; a protected one with `password` (empty for files
@@ -341,6 +345,7 @@ impl Session {
             field_values: BTreeMap::new(),
             flattened: false,
             layout_changed: false,
+            live: None,
         };
         s.reindex();
         Ok(s)
@@ -554,6 +559,7 @@ impl Session {
     }
 
     fn push(&mut self, c: Command) {
+        self.drop_live();
         self.next_seq += 1;
         self.undo.push((self.next_seq, c));
         self.redo.clear();
@@ -601,7 +607,8 @@ impl Session {
 
     /// Undoes the last command; returns the pages to draw again.
     pub fn undo(&mut self) -> Result<Vec<u32>, EditError> {
-        let Some((seq, c)) = self.undo.pop() else { return Ok(Vec::new()) };
+        let Some((seq, c)) = self.undo.pop() else { return self.closed_live() };
+        self.drop_live();
         self.redo.push((seq, c));
         let keys = self.apply(c, true);
         self.rebuild()?;
@@ -609,7 +616,8 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> Result<Vec<u32>, EditError> {
-        let Some((seq, c)) = self.redo.pop() else { return Ok(Vec::new()) };
+        let Some((seq, c)) = self.redo.pop() else { return self.closed_live() };
+        self.drop_live();
         self.undo.push((seq, c));
         let keys = self.apply(c, false);
         self.rebuild()?;
@@ -678,9 +686,13 @@ impl Session {
         Ok(())
     }
 
-    /// The objects an update must write, and the objects new annotations get.
+    /// The objects an update must write, and the objects new annotations
+    /// get. While a block is open for typing, its page has the live list.
     fn objects(&self) -> Result<Planned, PdfError> {
-        self.objects_for(self.order(), false)
+        match self.live_order() {
+            Some(order) => self.objects_for(&order, false),
+            None => self.objects_for(self.order(), false),
+        }
     }
 
     /// True if `r` is the pop-up window of an annotation that is leaving.
@@ -700,6 +712,7 @@ impl Session {
     /// Writes the document to `target` (its own file, or a new one for
     /// Save As) and makes that the base. Returns the bytes written.
     pub fn save(&mut self, target: &Path) -> Result<u64, EditError> {
+        self.drop_live();
         self.rebuild()?;
         if self.pages_changed() {
             // Deleted pages: the whole file is written anew so that what

@@ -66,6 +66,8 @@ impl Session {
     /// lies under the marks is gone from the file. The session starts again
     /// from the saved file (this cannot be undone).
     pub fn apply_redactions(&mut self, target: &Path) -> Result<Redacted, EditError> {
+        // A block open for typing is never written with its hole.
+        self.drop_live();
         self.rebuild()?;
         if self.status().dirty || self.pages_changed() {
             self.save(target)?;

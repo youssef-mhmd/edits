@@ -107,6 +107,8 @@ impl Session {
                 (Security::New { dict, crypt, id }, owner.clone())
             }
         };
+        // A block open for typing is never written with its hole.
+        self.drop_live();
         self.rebuild()?;
         let tail = self.tail.clone().unwrap_or_else(|| Arc::new(Vec::new()));
         let len = self.write_whole_as(tail, target, &security)?;

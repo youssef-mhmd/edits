@@ -91,6 +91,10 @@ pub struct TextEdit {
     /// written again over it).
     #[serde(default)]
     pub scan: Option<super::scan::ScanCover>,
+    /// The block is open for typing (`Session::open_live`): its lines are
+    /// taken off the page and nothing is drawn in their place.
+    #[serde(skip)]
+    pub(super) hole: bool,
 }
 
 /// A change of a paragraph's look; fields left out stay as they are.
@@ -109,7 +113,27 @@ impl TextEdit {
     fn restyled(&self) -> bool {
         self.orig_style.as_ref().is_some_and(|o| *o != self.style)
     }
+
+    /// This edit given `text` and `style` (left out: as they are).
+    pub(super) fn with(&self, text: Option<&str>, style: Option<&StylePatch>) -> TextEdit {
+        let mut e = self.clone();
+        if let Some(text) = text {
+            e.text = text.replace("\r\n", "\n");
+        }
+        if let Some(patch) = style {
+            let restyled = e.style.patched(patch);
+            if restyled != e.style {
+                e.orig_style.get_or_insert_with(|| self.style.clone());
+                e.style = restyled;
+            }
+        }
+        e
+    }
 }
+
+/// The text list of a page slot whose block is open for typing: the
+/// session's live list (`Session::text_list`).
+pub(super) const LIVE_LIST: u32 = u32::MAX;
 
 impl ParaStyle {
     /// This style with `patch` applied. A new size scales the line spacing
@@ -267,6 +291,15 @@ impl ParaStyle {
 }
 
 impl Session {
+    /// Text list `k` of a page slot; `LIVE_LIST` gives the live block's.
+    pub(super) fn text_list(&self, k: Option<u32>) -> Arc<Vec<TextEdit>> {
+        match k {
+            Some(LIVE_LIST) => self.live.as_ref().map(|l| l.list.clone()).unwrap_or_default(),
+            Some(k) => self.text_lists.get(k as usize).cloned().unwrap_or_default(),
+            None => Arc::default(),
+        }
+    }
+
     fn base_page_of(&self, index: u32) -> Result<(u32, Option<u32>), EditError> {
         let slot = self
             .order()
@@ -283,7 +316,7 @@ impl Session {
         let (n, list) = self.base_page_of(index)?;
         let c = page_content(&self.base, n)?;
         let lay = self.grouped(index, &c);
-        let edits = list.and_then(|k| self.text_lists.get(k as usize)).cloned().unwrap_or_default();
+        let edits = self.text_list(list);
         let mut fonts = OwnFonts::new(&c);
         let mut out: Vec<Paragraph> = read_paragraphs(&c, &lay)
             .into_iter()
@@ -378,10 +411,7 @@ impl Session {
         let (n, list) = self.base_page_of(index)?;
         let c = page_content(&self.base, n)?;
         let lay = self.grouped(index, &c);
-        let edited = list
-            .and_then(|k| self.text_lists.get(k as usize))
-            .map(|l| l.iter().map(|e| e.id.clone()).collect())
-            .unwrap_or_default();
+        let edited = self.text_list(list).iter().map(|e| e.id.clone()).collect();
         Ok((c, lay, edited))
     }
 
@@ -491,7 +521,7 @@ impl Session {
 
     /// The page's edit list with paragraph `id` given `text` and `style`
     /// (not kept): the list, the edit's place in it, and the edit as it was.
-    fn edit_of(
+    pub(super) fn edit_of(
         &self,
         index: u32,
         id: &str,
@@ -499,8 +529,7 @@ impl Session {
         style: Option<&StylePatch>,
     ) -> Result<(Vec<TextEdit>, usize, TextEdit), EditError> {
         let (n, list) = self.base_page_of(index)?;
-        let mut edits: Vec<TextEdit> =
-            list.and_then(|k| self.text_lists.get(k as usize)).map(|l| l.as_ref().clone()).unwrap_or_default();
+        let mut edits: Vec<TextEdit> = self.text_list(list).as_ref().clone();
         let at = match edits.iter().position(|e| e.id == id) {
             Some(at) => at,
             None => {
@@ -523,22 +552,13 @@ impl Session {
                     style: p.style,
                     orig_style: None,
                     scan: None,
+                    hole: false,
                 });
                 edits.len() - 1
             }
         };
-        let e = &mut edits[at];
-        let before = e.clone();
-        if let Some(text) = text {
-            e.text = text.replace("\r\n", "\n");
-        }
-        if let Some(patch) = style {
-            let restyled = e.style.patched(patch);
-            if restyled != e.style {
-                e.orig_style.get_or_insert_with(|| before.style.clone());
-                e.style = restyled;
-            }
-        }
+        let before = edits[at].clone();
+        edits[at] = before.with(text, style);
         Ok((edits, at, before))
     }
 
@@ -714,7 +734,7 @@ impl Session {
         use std::fmt::Write as _;
         let mut texts: Vec<(usize, Vec<Block>, String, String)> = Vec::new();
         for &(at, n, tk, ok, gk) in pages {
-            let edits = tk.and_then(|k| self.text_lists.get(k as usize)).cloned().unwrap_or_default();
+            let edits = self.text_list(tk);
             let objects = ok.and_then(|k| self.object_lists.get(k as usize)).cloned().unwrap_or_default();
             if edits.is_empty() && objects.is_empty() {
                 continue;
@@ -743,6 +763,11 @@ impl Session {
             // needs its reach.
             let mut grouped: Option<Layout> = None;
             for e in edits.iter() {
+                if e.hole {
+                    // Open for typing: every line leaves the page.
+                    remove.extend(e.lines.iter().flat_map(|o| o.glyphs.iter().filter_map(|k| by_key.get(k).copied())));
+                    continue;
+                }
                 if let Some(sc) = &e.scan {
                     let [r, g, b] = sc.background;
                     let _ = writeln!(cover, "{r} {g} {b} rg");
@@ -1414,7 +1439,15 @@ mod tests {
                 rtl: false,
                 own: None,
             };
-            local_lines(&TextEdit { id: String::new(), lines, text: text.into(), style, orig_style: None, scan: None })
+            local_lines(&TextEdit {
+                id: String::new(),
+                lines,
+                text: text.into(),
+                style,
+                orig_style: None,
+                scan: None,
+                hole: false,
+            })
         };
         let lines = ["The quick brown fox", "jumps over the", "lazy dog."];
         assert_eq!(

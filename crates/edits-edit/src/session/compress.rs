@@ -251,6 +251,8 @@ impl Session {
     /// Saves the document to `target` written anew and made smaller as
     /// `level` says; the session starts again from the saved file.
     pub fn save_compressed(&mut self, target: &Path, level: CompressLevel) -> Result<Compressed, EditError> {
+        // A block open for typing is never written with its hole.
+        self.drop_live();
         self.rebuild()?;
         let before = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
         let changed = self.status().dirty || self.pages_changed();
