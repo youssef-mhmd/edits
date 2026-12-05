@@ -307,6 +307,11 @@ fn touch(a: &[f32; 4], b: &[f32; 4]) -> bool {
 /// run's neighbouring glyphs on one line joined), pictures, form objects and
 /// paths that paint. Shadings, clip-only paths, and paths and pictures over
 /// half the page are left out (backgrounds).
+/// A box with only finite numbers.
+fn valid(r: &[f32; 4]) -> bool {
+    r.iter().all(|v| v.is_finite())
+}
+
 fn others_of(
     c: &PageContent,
     e: &TextEdit,
@@ -339,11 +344,19 @@ fn others_of(
                 let mut cur: Option<([f32; 4], f32)> = None;
                 for (j, g) in run.glyphs.iter().enumerate() {
                     let b = g.bbox;
-                    if own.contains(&(i, j)) || !(b[2] > b[0] && b[3] > b[1]) {
+                    if own.contains(&(i, j)) {
+                        // The join stops at the block's own glyph.
+                        if let Some((r, _)) = cur.take() {
+                            out.push(Other { rect: r, frame: false });
+                        }
+                        continue;
+                    }
+                    if !(valid(&b) && b[2] > b[0] && b[3] > b[1]) {
                         continue;
                     }
                     cur = match cur {
-                        Some((r, y)) if (y - g.y).abs() < 0.5 => {
+                        // Glyphs of one line, no more than an em apart.
+                        Some((r, y)) if (y - g.y).abs() < 0.5 && b[0] - r[2] <= run.size.abs() => {
                             Some(([r[0].min(b[0]), r[1].min(b[1]), r[2].max(b[2]), r[3].max(b[3])], y))
                         }
                         prev => {
@@ -358,19 +371,27 @@ fn others_of(
                     out.push(Other { rect: r, frame: false });
                 }
             }
-            Element::Image(im) if !big(&im.bbox) && im.bbox[2] > im.bbox[0] => {
+            Element::Image(im) if valid(&im.bbox) && !big(&im.bbox) && im.bbox[2] > im.bbox[0] => {
                 out.push(Other { rect: im.bbox, frame: holds(&im.bbox) });
             }
-            Element::Form { bbox, .. } if bbox[2] > bbox[0] && bbox[3] > bbox[1] => {
+            Element::Form { bbox, .. } if valid(bbox) && bbox[2] > bbox[0] && bbox[3] > bbox[1] => {
                 out.push(Other { rect: *bbox, frame: holds(bbox) });
             }
-            Element::Path(p) if (p.stroke || p.fill) && !big(&p.bbox) => {
+            Element::Path(p)
+                if (p.stroke || p.fill)
+                    && valid(&p.bbox)
+                    && p.bbox[2] >= p.bbox[0]
+                    && p.bbox[3] >= p.bbox[1]
+                    && !big(&p.bbox) =>
+            {
                 let r = thick(p.bbox);
                 out.push(Other { rect: r, frame: holds(&r) });
             }
             _ => {}
         }
     }
+    // Text grows downwards: what lies wholly above the old bottom never matches.
+    out.retain(|o| o.rect[1] < old[1]);
     out
 }
 
@@ -1097,6 +1118,7 @@ mod tests {
             assert!(r[3] - r[1] <= 1.01, "{r:?}");
             assert!((r[1] - 600.0).abs() <= 1.0 || (r[3] - 600.0).abs() <= 1.0, "{r:?}");
         }
+        assert!(over.iter().any(|r| (r[1] - 600.0).abs() <= 1.0 || (r[3] - 600.0).abs() <= 1.0), "{over:?}");
     }
 
     #[test]
@@ -1104,5 +1126,35 @@ mod tests {
         let src = format!("0.9 g 0 0 612 792 re f 0 g {PARA}");
         let (over, _) = over_of(src.as_bytes(), "live-over-bg", 12);
         assert!(over.is_empty(), "{over:?}");
+    }
+
+    #[test]
+    fn a_path_with_a_bad_box_is_not_an_other() {
+        use crate::content::{Element, PathEl, Src};
+        let path = |bbox: [f32; 4]| {
+            Element::Path(PathEl {
+                bbox,
+                stroke: true,
+                fill: false,
+                clip: false,
+                ctm: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                src: Src { stream: crate::content::StreamId::Page(0), ops: 0..1 },
+            })
+        };
+        let c = PageContent {
+            elements: vec![
+                path([f32::NAN, 0.0, 100.0, 100.0]),
+                path([0.0, 0.0, f32::INFINITY, 100.0]),
+                path([f32::MAX, f32::MAX, f32::MIN, f32::MIN]),
+            ],
+            ..Default::default()
+        };
+        let (mut s, id, _) = open("live-over-bad-box");
+        s.open_live(0, &id).unwrap();
+        let e = s.live.as_ref().unwrap().base.clone();
+        let others = super::others_of(&c, &e, &Default::default(), [72.0, 600.0, 300.0, 710.0], 612.0 * 792.0);
+        assert!(others.is_empty(), "{others:?}");
+        let over = super::over_runs(&[], &[[72.0, 0.0, 300.0, 100.0]], 600.0);
+        assert!(over.is_empty());
     }
 }
