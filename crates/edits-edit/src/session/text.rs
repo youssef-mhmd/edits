@@ -21,12 +21,12 @@ use super::{EditError, Session, deflate, font_objects};
 use crate::content::layout::{FieldBox, GlyphRef, Layout, layout_with};
 use crate::content::{Element, PageContent, StreamId, page_content, rewrite::rewrite_page_with};
 use crate::pdf::{Dict, Obj, Ref};
-use crate::textedit::breaks::{OwnLine, local_lines, own_layout};
+use crate::textedit::breaks::{local_lines, own_layout};
 use crate::textedit::fonts::own::{OWN_SHARE, OwnFont, OwnFonts, own_share};
 use crate::textedit::fonts::{FaceRef, FontResolver};
 use crate::textedit::group::{self, GroupOverride};
 use crate::textedit::read::read_paragraphs;
-use crate::textedit::write::{Block, FONT_RES, own_ops};
+use crate::textedit::write::{Block, FONT_RES, SetBlock, SetLines, block_ops};
 
 /// How a paragraph is set, in PDF user space of its page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +153,19 @@ impl ParaStyle {
 /// About how far above the baseline a line's tallest letters reach, as a
 /// share of the size: a new size keeps the paragraph's top in place.
 const ASCENT: f32 = 0.75;
+
+/// Edit `e` may be set in the file's own font: the face is the one the file
+/// has, the block reads left to right and it is not a scan.
+fn may_own(e: &TextEdit) -> bool {
+    let same_face = e
+        .orig_style
+        .as_ref()
+        .is_none_or(|o| o.family == e.style.family && o.bold == e.style.bold && o.italic == e.style.italic);
+    // Right to left, letters join by shaping: a file's subset has no
+    // shaping rules, and its map often names one letter for all its
+    // forms. The installed font is used.
+    same_face && !e.style.rtl && e.scan.is_none()
+}
 
 /// Text compared line by line: runs of white space as one space.
 fn squash(t: &str) -> String {
@@ -536,20 +549,141 @@ impl Session {
     /// text; then only the letters it lacks fall back. Otherwise the
     /// installed path sets the whole block. The only place that chooses.
     fn resolver_for(&self, own_fonts: &mut OwnFonts, e: &TextEdit) -> (FontResolver, Option<Arc<OwnFont>>) {
-        let same_face = e
-            .orig_style
-            .as_ref()
-            .is_none_or(|o| o.family == e.style.family && o.bold == e.style.bold && o.italic == e.style.italic);
-        let own = e
-            .style
-            .own
-            // Right to left, letters join by shaping: a file's subset has no
-            // shaping rules, and its map often names one letter for all its
-            // forms. The installed font is used.
-            .filter(|_| same_face && !e.style.rtl && e.scan.is_none())
-            .and_then(|k| own_fonts.get(&self.base, k))
-            .filter(|o| own_share(o, &e.text) >= OWN_SHARE);
+        self.resolver_with(self.own_font(own_fonts, e), e)
+    }
+
+    /// The file's font edit `e` was drawn in, read only when the own path
+    /// may take it (`resolver_with` decides).
+    fn own_font(&self, own_fonts: &mut OwnFonts, e: &TextEdit) -> Option<Arc<OwnFont>> {
+        e.style.own.filter(|_| may_own(e)).and_then(|k| own_fonts.get(&self.base, k))
+    }
+
+    /// `resolver_for` with the edit's own font already read.
+    fn resolver_with(&self, own: Option<Arc<OwnFont>>, e: &TextEdit) -> (FontResolver, Option<Arc<OwnFont>>) {
+        let own = own.filter(|o| may_own(e) && own_share(o, &e.text) >= OWN_SHARE);
         (FontResolver::for_block(own.clone(), &e.style, &e.text), own)
+    }
+
+    /// Sets edit `e`'s lines as the page writer writes them. `own` is the
+    /// file's font the edit was drawn in (`own_font`); `reach` gives a
+    /// one-line block's `Reach::stopped`, asked only when the block would
+    /// grow.
+    fn set_block(
+        &self,
+        _c: &PageContent,
+        e: &TextEdit,
+        own: Option<Arc<OwnFont>>,
+        reach: &mut dyn FnMut() -> [bool; 2],
+    ) -> SetBlock {
+        // On a scan every line is written again, over its cover.
+        let restyled = e.restyled() || e.scan.is_some();
+        let (fonts, own) = self.resolver_with(own, e);
+        // The file's own lines must fit again in the installed face,
+        // which may set wider than the file's: grown on the side the
+        // text is not lined up on.
+        let (x, width) = {
+            let mut width = e.style.width.max(1.0);
+            if own.is_none() {
+                let style = e.style.text_style();
+                for (k, o) in e.lines.iter().enumerate() {
+                    let natural = edits_text::layout_with(o.text.trim(), &style, 0.0).width;
+                    width = width.max(natural + if k == 0 { e.style.indent } else { 0.0 });
+                }
+            }
+            let extra = width - e.style.width.max(1.0);
+            // Which page sides that growth would pass (left, right).
+            let grows = match e.style.align.as_str() {
+                "right" => [true, false],
+                "center" => [true, true],
+                _ => [false, true],
+            };
+            // A one-line block's box already runs to its reach: it
+            // grows no further on a side where other text or a
+            // border stops it, and wraps below instead.
+            let stopped = extra > 0.0 && e.lines.len() == 1 && {
+                let stops = reach();
+                (grows[0] && stops[0]) || (grows[1] && stops[1])
+            };
+            let (width, extra) = if stopped { (e.style.width.max(1.0), 0.0) } else { (width, extra) };
+            let x = match e.style.align.as_str() {
+                "right" => e.style.x - extra,
+                "center" => e.style.x - extra / 2.0,
+                _ => e.style.x,
+            };
+            (x, width)
+        };
+        // A change inside one line keeps the file's line breaks (and
+        // so every other line), when that line still fits.
+        let fixed = if restyled { None } else { local_lines(e) };
+        let installed = |fixed: Option<&[String]>| {
+            let style = e.style.text_style();
+            // The chain's pieces not in the paragraph's face; the
+            // rest is set as before (its face, then Plex).
+            let spans = |text: &str| -> Vec<edits_text::FontSpan> {
+                fonts
+                    .runs(text)
+                    .into_iter()
+                    .filter_map(|run| match fonts.face(run.source) {
+                        FaceRef::Face { id, .. } if run.source != 0 && (id != style.font || run.scale != 1.0) => {
+                            Some(edits_text::FontSpan { range: run.range, font: id, scale: run.scale })
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            if let Some(fx) = fixed {
+                let text = fx.join("\n");
+                let mut lay = edits_text::layout_runs(&text, &spans(&text), &style, width);
+                if lay.lines.len() == fx.len() {
+                    for (k, line) in lay.lines.iter_mut().enumerate() {
+                        line.first = k == 0 || e.lines.get(k - 1).is_some_and(|o| o.forced);
+                        line.last = k + 1 == fx.len() || e.lines.get(k).is_some_and(|o| o.forced);
+                    }
+                    return lay;
+                }
+            }
+            edits_text::layout_runs(&e.text, &spans(&e.text), &style, width)
+        };
+        let lines = match &own {
+            Some(o) => {
+                let layout = |fx| own_layout(&e.text, &e.style, o, &fonts, &e.lines, fx);
+                match fixed.as_deref().and_then(|fx| layout(Some(fx))) {
+                    Some(lines) => SetLines::Own(lines),
+                    None => SetLines::Own(layout(None).unwrap_or_default()),
+                }
+            }
+            None => SetLines::Installed(installed(fixed.as_deref())),
+        };
+        let texts: Vec<String> = match &lines {
+            // In reading order (glyphs are in visual order).
+            SetLines::Installed(lay) => lay
+                .lines
+                .iter()
+                .map(|l| {
+                    let units: Vec<String> =
+                        l.glyphs.iter().filter(|g| !g.text.is_empty()).map(|g| g.text.clone()).collect();
+                    crate::content::layout::reading_order(&units)
+                })
+                .collect(),
+            SetLines::Own(own_lines) => own_lines.iter().map(|l| l.text.clone()).collect(),
+        };
+        let kept: Vec<bool> = (0..texts.len())
+            .map(|k| !restyled && e.lines.get(k).zip(texts.get(k)).is_some_and(|(o, t)| squash(&o.text) == squash(t)))
+            .collect();
+        // Each changed line on the original line's baseline; with a
+        // new size, every line from the first.
+        let resized = e.scan.is_some() || e.orig_style.as_ref().is_some_and(|o| (o.size - e.style.size).abs() > 1e-3);
+        let baselines = (0..texts.len())
+            .map(|k| match e.lines.get(k) {
+                _ if resized => e.style.baseline - k as f32 * e.style.spacing,
+                Some(o) => o.baseline,
+                None => {
+                    let last = e.lines.last().map_or(e.style.baseline, |o| o.baseline);
+                    last - (k + 1 - e.lines.len()) as f32 * e.style.spacing
+                }
+            })
+            .collect();
+        SetBlock { lines, texts, baselines, kept, x, width, own, fonts }
     }
 
     /// Writes the text and object edits of the pages in `pages` (where each
@@ -588,8 +722,6 @@ impl Session {
             // needs its reach.
             let mut grouped: Option<Layout> = None;
             for e in edits.iter() {
-                // On a scan every line is written again, over its cover.
-                let restyled = e.restyled() || e.scan.is_some();
                 if let Some(sc) = &e.scan {
                     let [r, g, b] = sc.background;
                     let _ = writeln!(cover, "{r} {g} {b} rg");
@@ -597,139 +729,22 @@ impl Session {
                         let _ = writeln!(cover, "{} {} {} {} re f", c[0], c[1], c[2] - c[0], c[3] - c[1]);
                     }
                 }
-                let (fonts, own) = self.resolver_for(&mut own_fonts, e);
-                // The file's own lines must fit again in the installed face,
-                // which may set wider than the file's: grown on the side the
-                // text is not lined up on.
-                let (x, width) = {
-                    let mut width = e.style.width.max(1.0);
-                    if own.is_none() {
-                        let style = e.style.text_style();
-                        for (k, o) in e.lines.iter().enumerate() {
-                            let natural = edits_text::layout_with(o.text.trim(), &style, 0.0).width;
-                            width = width.max(natural + if k == 0 { e.style.indent } else { 0.0 });
-                        }
-                    }
-                    let extra = width - e.style.width.max(1.0);
-                    // Which page sides that growth would pass (left, right).
-                    let grows = match e.style.align.as_str() {
-                        "right" => [true, false],
-                        "center" => [true, true],
-                        _ => [false, true],
-                    };
-                    // A one-line block's box already runs to its reach: it
-                    // grows no further on a side where other text or a
-                    // border stops it, and wraps below instead.
-                    let stopped = extra > 0.0 && e.lines.len() == 1 && {
-                        let lay = grouped.get_or_insert_with(|| self.grouped_by(gk, Some(n), &c));
-                        let stops = e.lines[0]
-                            .glyphs
-                            .first()
-                            .and_then(|&k| group::line_of(&c, lay, k))
-                            .map_or([true; 2], |i| crate::textedit::read::reach(lay, &lay.lines[i]).stopped);
-                        (grows[0] && stops[0]) || (grows[1] && stops[1])
-                    };
-                    let (width, extra) = if stopped { (e.style.width.max(1.0), 0.0) } else { (width, extra) };
-                    let x = match e.style.align.as_str() {
-                        "right" => e.style.x - extra,
-                        "center" => e.style.x - extra / 2.0,
-                        _ => e.style.x,
-                    };
-                    (x, width)
+                let own = self.own_font(&mut own_fonts, e);
+                let mut reach = || {
+                    let lay = grouped.get_or_insert_with(|| self.grouped_by(gk, Some(n), &c));
+                    e.lines[0]
+                        .glyphs
+                        .first()
+                        .and_then(|&k| group::line_of(&c, lay, k))
+                        .map_or([true; 2], |i| crate::textedit::read::reach(lay, &lay.lines[i]).stopped)
                 };
-                // A change inside one line keeps the file's line breaks (and
-                // so every other line), when that line still fits.
-                let fixed = if restyled { None } else { local_lines(e) };
-                let installed = |fixed: Option<&[String]>| {
-                    let style = e.style.text_style();
-                    // The chain's pieces not in the paragraph's face; the
-                    // rest is set as before (its face, then Plex).
-                    let spans = |text: &str| -> Vec<edits_text::FontSpan> {
-                        fonts
-                            .runs(text)
-                            .into_iter()
-                            .filter_map(|run| match fonts.face(run.source) {
-                                FaceRef::Face { id, .. }
-                                    if run.source != 0 && (id != style.font || run.scale != 1.0) =>
-                                {
-                                    Some(edits_text::FontSpan { range: run.range, font: id, scale: run.scale })
-                                }
-                                _ => None,
-                            })
-                            .collect()
-                    };
-                    if let Some(fx) = fixed {
-                        let text = fx.join("\n");
-                        let mut lay = edits_text::layout_runs(&text, &spans(&text), &style, width);
-                        if lay.lines.len() == fx.len() {
-                            for (k, line) in lay.lines.iter_mut().enumerate() {
-                                line.first = k == 0 || e.lines.get(k - 1).is_some_and(|o| o.forced);
-                                line.last = k + 1 == fx.len() || e.lines.get(k).is_some_and(|o| o.forced);
-                            }
-                            return lay;
-                        }
-                    }
-                    edits_text::layout_runs(&e.text, &spans(&e.text), &style, width)
-                };
-                let (own_lines, lay) = match &own {
-                    Some(o) => {
-                        let layout = |fx| own_layout(&e.text, &e.style, o, &fonts, &e.lines, fx);
-                        match fixed.as_deref().and_then(|fx| layout(Some(fx))) {
-                            Some(lines) => (lines, None),
-                            None => (layout(None).unwrap_or_default(), None),
-                        }
-                    }
-                    None => (Vec::new(), Some(installed(fixed.as_deref()))),
-                };
-                let texts: Vec<String> = match &lay {
-                    // In reading order (glyphs are in visual order).
-                    Some(lay) => lay
-                        .lines
-                        .iter()
-                        .map(|l| {
-                            let units: Vec<String> =
-                                l.glyphs.iter().filter(|g| !g.text.is_empty()).map(|g| g.text.clone()).collect();
-                            crate::content::layout::reading_order(&units)
-                        })
-                        .collect(),
-                    None => own_lines.iter().map(|l| l.text.clone()).collect(),
-                };
-                let kept = |k: usize| {
-                    !restyled && e.lines.get(k).zip(texts.get(k)).is_some_and(|(o, t)| squash(&o.text) == squash(t))
-                };
-                // Each changed line on the original line's baseline; with a
-                // new size, every line from the first.
-                let resized =
-                    e.scan.is_some() || e.orig_style.as_ref().is_some_and(|o| (o.size - e.style.size).abs() > 1e-3);
-                let baseline = |k: usize| match e.lines.get(k) {
-                    _ if resized => e.style.baseline - k as f32 * e.style.spacing,
-                    Some(o) => o.baseline,
-                    None => {
-                        let last = e.lines.last().map_or(e.style.baseline, |o| o.baseline);
-                        last - (k + 1 - e.lines.len()) as f32 * e.style.spacing
-                    }
-                };
-                let changed: Vec<usize> = (0..texts.len()).filter(|&k| !kept(k)).collect();
-                match (&own, &lay) {
-                    (Some(o), _) => {
-                        let set: Vec<(&OwnLine, f32)> = changed.iter().map(|&k| (&own_lines[k], baseline(k))).collect();
-                        if !set.is_empty() {
-                            let (ops, pieces) = own_ops(&set, o, &e.style);
-                            own_text.push_str(&ops);
-                            blocks.extend(pieces);
-                        }
-                    }
-                    (None, Some(lay)) => {
-                        for &k in &changed {
-                            let one = edits_text::Layout { lines: vec![lay.lines[k].clone()], ..lay.clone() };
-                            let top = baseline(k) + one.first_baseline();
-                            blocks.push((one, x, top, width, e.style.color));
-                        }
-                    }
-                    _ => {}
-                }
+                let set = self.set_block(&c, e, own, &mut reach);
+                let changed: Vec<usize> = (0..set.kept.len()).filter(|&k| !set.kept[k]).collect();
+                let (ops, pieces) = block_ops(&set, &e.style, &changed);
+                own_text.push_str(&ops);
+                blocks.extend(pieces);
                 for (k, o) in e.lines.iter().enumerate() {
-                    if !kept(k) {
+                    if !set.kept.get(k).copied().unwrap_or(false) {
                         remove.extend(o.glyphs.iter().filter_map(|k| by_key.get(k).copied()));
                     }
                 }
@@ -919,6 +934,27 @@ mod tests {
         s.save(&out).unwrap();
         let runs = fonts_of(&out);
         assert!(runs.iter().any(|(k, _)| k.starts_with(FONT_RES)), "{runs:?}");
+    }
+
+    #[test]
+    fn set_block_marks_kept_lines() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET";
+        let path = temp("text-set-block.pdf", &pdf_with(src, HELV));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let text = p.text.replace("lazy", "sleepy");
+        let (edits, at, _) = s.edit_of(0, &p.id, Some(&text), None).unwrap();
+        let e = &edits[at];
+        let c = page_content(&s.base, 0).unwrap();
+        let own = s.own_font(&mut OwnFonts::new(&c), e);
+        let set = s.set_block(&c, e, own, &mut || [true; 2]);
+        assert_eq!(set.kept, vec![true, false]);
+        assert_eq!(set.baselines, vec![700.0, 688.0]);
+        assert!(matches!(set.lines, SetLines::Own(_)));
+        // Only line 2 is written.
+        let (ops, pieces) = block_ops(&set, &e.style, &[1]);
+        assert!(ops.contains("688.000 Tm") && !ops.contains("700.000 Tm"), "{ops}");
+        assert!(pieces.is_empty());
     }
 
     /// A glyph's text, origin and advance.

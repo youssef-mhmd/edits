@@ -1,6 +1,9 @@
 //! Content operators for text set in the file's own font.
 
+use std::sync::Arc;
+
 use super::breaks::{OwnLine, Piece};
+use super::fonts::FontResolver;
 use super::fonts::own::OwnFont;
 use crate::session::ParaStyle;
 
@@ -9,6 +12,53 @@ pub(crate) const FONT_RES: &str = "EditsE";
 
 /// A block of set text: layout, left, top, width, colour (as `edits_text::Blocks`).
 pub(crate) type Block = (edits_text::Layout, f32, f32, f32, [f32; 3]);
+
+/// A block's lines as set: in the file's own font, or in installed faces.
+pub(crate) enum SetLines {
+    Own(Vec<OwnLine>),
+    Installed(edits_text::Layout),
+}
+
+/// A paragraph edit's lines, set as the page writer writes them.
+pub(crate) struct SetBlock {
+    pub(crate) lines: SetLines,
+    /// Each line's text, in reading order.
+    #[allow(dead_code)] // read by the live editor (M11 stage 3)
+    pub(crate) texts: Vec<String>,
+    pub(crate) baselines: Vec<f32>,
+    /// Line k is left as the file has it.
+    pub(crate) kept: Vec<bool>,
+    /// The installed path's box: left and width.
+    pub(crate) x: f32,
+    pub(crate) width: f32,
+    pub(crate) own: Option<Arc<OwnFont>>,
+    #[allow(dead_code)] // read by the live editor (M11 stage 3)
+    pub(crate) fonts: FontResolver,
+}
+
+/// Content for lines `only` of `set`: own-font operators, and blocks for
+/// `edits_text::pdf_text_fonts` (installed lines and fallback pieces).
+pub(crate) fn block_ops(set: &SetBlock, style: &ParaStyle, only: &[usize]) -> (String, Vec<Block>) {
+    match (&set.own, &set.lines) {
+        (Some(o), SetLines::Own(lines)) => {
+            let chosen: Vec<(&OwnLine, f32)> = only.iter().map(|&k| (&lines[k], set.baselines[k])).collect();
+            if chosen.is_empty() {
+                return (String::new(), Vec::new());
+            }
+            own_ops(&chosen, o, style)
+        }
+        (None, SetLines::Installed(lay)) => {
+            let mut blocks = Vec::new();
+            for &k in only {
+                let one = edits_text::Layout { lines: vec![lay.lines[k].clone()], ..lay.clone() };
+                let top = set.baselines[k] + one.first_baseline();
+                blocks.push((one, set.x, top, set.width, style.color));
+            }
+            (String::new(), blocks)
+        }
+        _ => (String::new(), Vec::new()),
+    }
+}
 
 /// A PDF name, with the characters names cannot hold written as #xx.
 pub(crate) fn pdf_name(n: &[u8]) -> String {
