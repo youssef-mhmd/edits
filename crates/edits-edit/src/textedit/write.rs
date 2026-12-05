@@ -69,11 +69,11 @@ pub(crate) fn own_ops(lines: &[(&OwnLine, f32)], own: &OwnFont, style: &ParaStyl
                             let _ = writeln!(ops, "1 0 0 1 {x:.3} {baseline:.3} Tm [{}] TJ", parts.trim_end());
                         }
                     }
-                    Piece::Face { font, size, glyphs, width } => {
+                    Piece::Face { font, size, glyphs, width, rtl } => {
                         let line = edits_text::Line {
                             glyphs: glyphs.clone(),
                             width: *width,
-                            rtl: false,
+                            rtl: *rtl,
                             first: true,
                             last: true,
                         };

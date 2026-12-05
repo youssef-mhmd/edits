@@ -147,8 +147,9 @@ pub(crate) fn own_layout(
 pub(crate) enum Piece {
     /// Codes in the file's own font, each with the kern after it (a share of the size).
     Own(Vec<(u32, f32)>),
-    /// Glyphs shaped in another face at `size` points; x from the piece's start.
-    Face { font: edits_text::FontId, size: f32, glyphs: Vec<edits_text::Glyph>, width: f32 },
+    /// Glyphs shaped in another face at `size` points, in visual order; x
+    /// from the piece's start. `rtl`: shaped right to left (its script is).
+    Face { font: edits_text::FontId, size: f32, glyphs: Vec<edits_text::Glyph>, width: f32, rtl: bool },
 }
 
 /// A word set in the file's own font, with the letters it lacks in other
@@ -173,8 +174,9 @@ impl OwnWord {
             let (piece, width) = match fonts.face(run.source) {
                 FaceRef::Face { id, .. } => {
                     let size = size * run.scale;
-                    let (glyphs, width) = edits_text::shape_text(part, false, size, id);
-                    (Piece::Face { font: id, size, glyphs, width }, width)
+                    let rtl = right_to_left(part);
+                    let (glyphs, width) = edits_text::shape_text(part, rtl, size, id);
+                    (Piece::Face { font: id, size, glyphs, width, rtl }, width)
                 }
                 FaceRef::Own(_) => {
                     let codes = own_codes(part, own);
@@ -187,6 +189,20 @@ impl OwnWord {
         }
         OwnWord { text: text.to_string(), pieces, width: x }
     }
+}
+
+/// `text` is written right to left: its first letter that is neither
+/// Common nor Inherited is of a right-to-left script.
+fn right_to_left(text: &str) -> bool {
+    use edits_text::Script;
+    text.chars().map(edits_text::script_of).find(|s| !matches!(s, Script::Common | Script::Inherited)).is_some_and(
+        |s| {
+            matches!(
+                s,
+                Script::Arabic | Script::Hebrew | Script::Syriac | Script::Thaana | Script::Nko | Script::Mandaic
+            )
+        },
+    )
 }
 
 /// `text` in the own font's codes: ligatures, then letters, kerned.

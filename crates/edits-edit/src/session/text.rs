@@ -993,6 +993,33 @@ mod tests {
     }
 
     #[test]
+    fn an_arabic_word_in_a_latin_line_is_set_right_to_left() {
+        let word = "\u{633}\u{644}\u{627}\u{645}";
+        let path = temp("text-arabic-word.pdf", &pdf_with(TWO_LINES, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let text = p.text.replace("lazy", &format!("lazy {word}"));
+        s.set_paragraph_text(0, &p.id, &text).unwrap();
+        let out = path.with_file_name("text-arabic-word-saved.pdf");
+        s.save(&out).unwrap();
+        let runs = glyph_runs(&out);
+        let mut arabic: Vec<G> = runs
+            .iter()
+            .flat_map(|r| r.2.iter())
+            .filter(|g| g.0.chars().any(|c| ('\u{600}'..='\u{6FF}').contains(&c)))
+            .cloned()
+            .collect();
+        assert!(!arabic.is_empty(), "{runs:?}");
+        // Right to left: the first letter is rightmost, and the word reads
+        // back in logical order from right to left.
+        arabic.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let read: String = arabic.iter().map(|g| g.0.as_str()).collect();
+        assert_eq!(read, word, "{arabic:?}");
+        let latin = runs.iter().filter(|r| r.0 != "F1").flat_map(|r| r.2.iter()).filter(|g| g.0.is_ascii());
+        assert_eq!(latin.filter(|g| !g.0.trim().is_empty()).count(), 0, "the Latin letters stay in F1: {runs:?}");
+    }
+
+    #[test]
     fn a_letter_no_font_has_still_saves() {
         let out = saved_with_letter("text-no-font", '\u{E000}');
         let runs = glyph_runs(&out);
