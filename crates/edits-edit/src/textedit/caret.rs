@@ -131,13 +131,18 @@ fn empty_line_at(text: &str, at: usize, k: usize) -> usize {
     b
 }
 
-/// Clusters sorted left to right; clusters with the same left edge go by
-/// rising start, or by falling start at an odd (right-to-left) level.
+/// Clusters sorted left to right (see [`order`]).
 fn visual_order(clusters: &mut [[f32; 5]]) {
-    clusters.sort_by(|a, b| {
-        let by_start = if a[4] as u32 % 2 == 1 { b[0].total_cmp(&a[0]) } else { a[0].total_cmp(&b[0]) };
-        a[2].total_cmp(&b[2]).then(by_start)
-    });
+    clusters.sort_by(order);
+}
+
+/// Left edge first. Clusters with the same left edge: those at even
+/// levels before those at odd (right-to-left) levels; then even ones by
+/// rising start and odd ones by falling start. A total order.
+fn order(a: &[f32; 5], b: &[f32; 5]) -> std::cmp::Ordering {
+    let odd = |c: &[f32; 5]| c[4] as u32 % 2 == 1;
+    let signed = |c: &[f32; 5]| if odd(c) { -c[0] } else { c[0] };
+    a[2].total_cmp(&b[2]).then(odd(a).cmp(&odd(b))).then(signed(a).total_cmp(&signed(b)))
 }
 
 /// Where the line text `line` is in `text`, searching forward from byte
@@ -416,6 +421,34 @@ mod tests {
         let mut cs = vec![[3.0, 3.0, 5.0, 5.0, 0.0], [2.0, 2.0, 5.0, 5.0, 0.0]];
         visual_order(&mut cs);
         assert_eq!(cs[0][0], 2.0);
+    }
+
+    #[test]
+    fn equal_edges_of_mixed_levels_have_one_order() {
+        // Odd and even levels at one left edge: whichever comes first, the
+        // order is the same (the comparison is a total order).
+        let a = [
+            [4.0, 4.0, 5.0, 5.0, 1.0],
+            [2.0, 2.0, 5.0, 5.0, 0.0],
+            [3.0, 3.0, 5.0, 5.0, 1.0],
+            [6.0, 6.0, 5.0, 5.0, 2.0],
+        ];
+        let mut first = a.to_vec();
+        visual_order(&mut first);
+        for (i, j) in [(0, 1), (0, 3), (1, 2), (2, 3)] {
+            let mut v = a.to_vec();
+            v.swap(i, j);
+            visual_order(&mut v);
+            assert_eq!(v, first);
+        }
+        // Even levels by rising start, then odd ones by falling start.
+        let starts: Vec<f32> = first.iter().map(|c| c[0]).collect();
+        assert_eq!(starts, vec![2.0, 6.0, 4.0, 3.0]);
+        for x in &first {
+            for y in &first {
+                assert_eq!(order(x, y), order(y, x).reverse(), "{x:?} {y:?}");
+            }
+        }
     }
 
     #[test]
