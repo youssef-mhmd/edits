@@ -40,12 +40,7 @@ pub(crate) struct Context<'a> {
 #[derive(Clone)]
 pub(crate) enum FaceRef {
     Own(Arc<OwnFont>),
-    // `family` is read by `substitutions` (below).
-    Face {
-        id: edits_text::FontId,
-        #[allow(dead_code)]
-        family: String,
-    },
+    Face { id: edits_text::FontId, family: String },
 }
 
 impl FaceRef {
@@ -58,7 +53,6 @@ impl FaceRef {
     }
 
     /// The family the interface names (Plex's source names Plex).
-    #[allow(dead_code)] // Used by `substitutions` (below).
     fn family(&self) -> String {
         match self {
             FaceRef::Own(own) => own.font.name.clone(),
@@ -238,8 +232,6 @@ impl FontResolver {
 
     /// Each fallback face `runs` uses for `text`, in source order, with the
     /// letters it sets (whitespace left out, in order of first use).
-    // The editor's note (Task 9) reads this; until then only the tests do.
-    #[allow(dead_code)]
     pub(crate) fn substitutions(&self, text: &str) -> Vec<Substitution> {
         let mut chars: Vec<String> = vec![String::new(); self.sources.len()];
         let mut used = vec![false; self.sources.len()];

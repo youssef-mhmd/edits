@@ -315,6 +315,7 @@ pub fn run() {
             state::picture_data_url,
             textedit::paragraphs_page,
             textedit::paragraph_set,
+            textedit::paragraph_fallback,
             textedit::paragraph_split,
             textedit::paragraph_join,
             textedit::scan_set,

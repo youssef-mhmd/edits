@@ -711,6 +711,19 @@ export const paragraphSet = (
   text: string | null,
   style: ParaStylePatch | null = null,
 ) => invoke<Changed>("paragraph_set", { doc, page, id, text, style });
+/** Letters of new text set in another face than the paragraph's own. */
+export interface Substitution {
+  family: string;
+  chars: string;
+}
+/** Which faces `text` would fall back to, and for which letters (reads only). */
+export const paragraphFallback = (
+  doc: number,
+  page: number,
+  id: string,
+  text: string,
+  style: ParaStylePatch | null,
+) => invoke<Substitution[]>("paragraph_fallback", { doc, page, id, text, style });
 /** Starts a new paragraph at a line (one undo step). */
 export const paragraphSplit = (doc: number, page: number, line: string) =>
   invoke<Changed>("paragraph_split", { doc, page, line });

@@ -8,6 +8,7 @@
 // fractions, sizes in points.
 
 import {
+  paragraphFallback,
   paragraphJoin,
   paragraphSet,
   paragraphSplit,
@@ -16,6 +17,7 @@ import {
   type Changed,
   type ParaStylePatch,
   type ParagraphView,
+  type Substitution,
 } from "./api";
 import { t, type Key } from "./i18n.svelte";
 import { iconSvg } from "./icons";
@@ -39,6 +41,9 @@ export interface TextEditHost {
 
 /** Controls that work on the open paragraph: focus there does not close it. */
 const BAR = ".parabar";
+
+/** How long the note waits after the last change before asking the engine. */
+const NOTE_WAIT = 150;
 
 const pct = (v: number) => `${(v * 100).toFixed(4)}%`;
 
@@ -99,6 +104,12 @@ export class TextEdits {
     note: HTMLDivElement;
     style: ParaStylePatch;
   } | null = null;
+  /** The engine's last answer for the note, and what it was asked for. */
+  private fallback: { key: string; subs: Substitution[] } | null = null;
+  private noteTimer: ReturnType<typeof setTimeout> | undefined;
+  private noteBusy = false;
+  /** Newer text came while a request was out: ask again when it ends. */
+  private noteAgain = false;
 
   constructor(private host: TextEditHost) {}
 
@@ -286,6 +297,7 @@ export class TextEdits {
     note.style.bottom = `calc(${pct(1 - p.rect[1])} + ${pad + 4}px)`;
     layer.append(note, area);
     this.editing = { page, para: p, area, note, style: {} };
+    this.fallback = null;
     this.fontNote();
     grow();
     area.focus();
@@ -337,8 +349,9 @@ export class TextEdits {
 
   /**
    * Says which font the text will be set in, as the engine chooses it: the
-   * file's own font when it has every character (and the face was not
-   * changed), else the installed family, else the nearest one.
+   * file's own font when it sets at least half the letters (and the face
+   * was not changed), else the installed family; and each face letters fall
+   * back to, as the engine names them (asked 150 ms after the last change).
    */
   private fontNote() {
     const ed = this.editing;
@@ -351,18 +364,78 @@ export class TextEdits {
       (s.italic ?? ed.para.italic) === ed.para.italic;
     // Right to left, text is always set in an installed font (shaping).
     const own = sameFace && !ed.para.rtl ? ed.para.own_chars : null;
-    const missing =
-      own === null ? [] : [...new Set([...ed.area.value].filter((c) => !/\s/.test(c) && !own.includes(c)))];
-    let text = "";
-    if ((own === null || missing.length) && p.substitute) {
-      text = missing.length
-        ? t("etext.missing", { font: p.pdf_font, chars: missing.slice(0, 6).join(" "), family: p.substitute })
-        : t("etext.substitute", { font: p.pdf_font, family: p.substitute });
+    // As the engine: the file's font is used when it sets half the letters.
+    const letters = [...ed.area.value].filter((c) => !/\s/.test(c));
+    const set = own === null ? 0 : letters.filter((c) => own.includes(c)).length;
+    const ownPath = own !== null && (letters.length === 0 || set / letters.length >= 0.5);
+    const parts: string[] = [];
+    if (!ownPath && p.substitute)
+      parts.push(t("etext.substitute", { font: p.pdf_font, family: p.substitute }));
+    const key = this.noteKey();
+    // Until the engine answers for the newest text, the last answer stays.
+    if (this.fallback) {
+      for (const sub of this.fallback.subs) {
+        const chars = [...new Set([...sub.chars])];
+        parts.push(
+          t(chars.length === 1 ? "etext.fallback.one" : "etext.fallback.many", {
+            n: chars.length,
+            family: sub.family,
+            chars: chars.slice(0, 6).join(" "),
+          }),
+        );
+      }
     }
-    if (ed.para.mixed) text = text ? `${text} · ${t("etext.mixed")}` : t("etext.mixed");
+    if (ed.para.mixed) parts.push(t("etext.mixed"));
+    let text = parts.join(" · ");
     if (ed.para.scan) text = t("etext.scan");
     ed.note.textContent = text;
     ed.note.hidden = text === "";
+    if (!this.fallback || this.fallback.key !== key) {
+      clearTimeout(this.noteTimer);
+      this.noteTimer = setTimeout(() => this.askFallback(), NOTE_WAIT);
+    }
+  }
+
+  /** What the fallback note depends on: the open paragraph's text and look. */
+  private noteKey(): string {
+    const ed = this.editing;
+    return ed ? JSON.stringify([ed.page, ed.para.id, ed.area.value, ed.style]) : "";
+  }
+
+  /** Asks the engine which faces the newest text falls back to. One request
+   * at a time; an answer for older text is dropped. */
+  private askFallback() {
+    const ed = this.editing;
+    if (!ed) return;
+    if (this.noteBusy) {
+      this.noteAgain = true;
+      return;
+    }
+    const key = this.noteKey();
+    const text = ed.area.value;
+    const style = Object.keys(ed.style).length ? { ...ed.style } : null;
+    // The file's own text, unchanged, is drawn as it was.
+    if (ed.para.scan || (!ed.para.edited && text === ed.para.text && style === null)) {
+      this.fallback = { key, subs: [] };
+      this.fontNote();
+      return;
+    }
+    this.noteBusy = true;
+    paragraphFallback(this.host.doc(), ed.page, ed.para.id, text, style)
+      .then((subs) => {
+        if (this.editing === ed && this.noteKey() === key) {
+          this.fallback = { key, subs };
+          this.fontNote();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.noteBusy = false;
+        if (this.noteAgain) {
+          this.noteAgain = false;
+          this.askFallback();
+        }
+      });
   }
 
   /** Focus left the Format tab's controls for somewhere other than the editor. */
@@ -376,6 +449,8 @@ export class TextEdits {
     const ed = this.editing;
     if (!ed) return;
     this.editing = null;
+    clearTimeout(this.noteTimer);
+    this.fallback = null;
     this.host.editing(null);
     ed.area.remove();
     ed.note.remove();

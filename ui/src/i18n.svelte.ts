@@ -396,7 +396,8 @@ const en = {
   "etext.split": "Split the paragraph here",
   "etext.tip.alt": "Alt+click a line to split or join paragraphs",
   "etext.substitute": "{font} is not installed: the text is set in {family}",
-  "etext.missing": "The file's {font} does not have {chars}: the text is set in {family}",
+  "etext.fallback.one": "1 letter set in {family}: {chars}",
+  "etext.fallback.many": "{n} letters set in {family}: {chars}",
   "etext.mixed": "Words in other fonts or sizes take the paragraph's main style in the lines you change",
   "etext.noText":
     "This page has no text to edit. It may be a scan: recognise its text first (Home > Recognise text).",
@@ -1123,7 +1124,8 @@ const ar: Record<Key, string> = {
   "etext.split": "قسّم الفقرة هنا",
   "etext.tip.alt": "انقر مع Alt على سطر لتقسيم الفقرات أو دمجها",
   "etext.substitute": "الخط {font} غير مثبّت: كُتب النص بخط {family}",
-  "etext.missing": "الخط {font} في الملف لا يحوي {chars}: كُتب النص بخط {family}",
+  "etext.fallback.one": "حرف واحد كُتب بخط {family}: {chars}",
+  "etext.fallback.many": "{n} حروف كُتبت بخط {family}: {chars}",
   "etext.mixed": "الكلمات المكتوبة بخط أو حجم آخر تأخذ نمط الفقرة الرئيسي في الأسطر التي تغيّرها",
   "etext.noText":
     "لا نص في هذه الصفحة لتعديله. قد تكون صورة ممسوحة: تعرّف على نصها أولاً (الرئيسية > التعرف على النص).",

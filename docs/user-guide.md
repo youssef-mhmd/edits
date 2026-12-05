@@ -62,7 +62,7 @@ If the English models are not installed, the dialog says so and Arabic still wor
 
 ## Edit what is in the PDF (Home tab)
 
-- **Edit text:** click a paragraph and type. Arabic is shaped and written right to left. If the file's font cannot draw a letter you typed, edits uses the closest installed font and tells you.
+- **Edit text:** click a paragraph and type. Arabic is shaped and written right to left. The text stays in the file's own font where it can. If that font cannot draw a letter you typed, only that letter is set in another font: first the same family installed, then a font of the same width, then the nearest font for the script. A small note above the paragraph names each such font and its letters, for example "2 letters set in Calibri: ş ğ".
 - **Choose what to edit:** pointing at text outlines each line of the paragraph it belongs to. If two paragraphs were read as one, Alt+click the line where the second should start. If one paragraph was read as two, Alt+click the first line of the lower one to join it to the one above. Where edits is unsure that two lines belong together, a small scissors mark sits in the gap: click it to split there. Undo takes back a split or a join.
 - **Edit objects:** move, resize, replace or delete pictures and drawings.
 - **Links** (Insert tab) and **bookmarks** (side panel) can be added, changed and deleted.

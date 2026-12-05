@@ -441,6 +441,50 @@ impl Session {
         style: Option<&StylePatch>,
     ) -> Result<(), EditError> {
         self.checked(&[index])?;
+        let (edits, at, before) = self.edit_of(index, id, text, style)?;
+        if edits[at] == before {
+            return Ok(());
+        }
+        self.text_lists.push(Arc::new(edits));
+        let mut order = self.order().to_vec();
+        order[index as usize].text = Some(self.text_lists.len() as u32 - 1);
+        self.set_order(order)?;
+        Ok(())
+    }
+
+    /// The letters of `text` that paragraph `id` on the page at `index`
+    /// would set in a face other than its first one, for the note in the
+    /// editor: each face with its letters. Reads only. Empty when the
+    /// installed path sets the block in the paragraph's family (its own
+    /// choice, which the `substitute` note names) and nothing falls further.
+    pub fn fallback_fonts(
+        &self,
+        index: u32,
+        id: &str,
+        text: &str,
+        style: Option<&StylePatch>,
+    ) -> Result<Vec<Substitution>, EditError> {
+        let (n, _) = self.base_page_of(index)?;
+        let (edits, at, _) = self.edit_of(index, id, Some(text), style)?;
+        let e = &edits[at];
+        let c = page_content(&self.base, n)?;
+        let (fonts, own) = self.resolver_for(&mut OwnFonts::new(&c), e);
+        let mut subs = fonts.substitutions(&e.text);
+        if own.is_none() {
+            subs.retain(|s| !s.family.eq_ignore_ascii_case(&e.style.family));
+        }
+        Ok(subs)
+    }
+
+    /// The page's edit list with paragraph `id` given `text` and `style`
+    /// (not kept): the list, the edit's place in it, and the edit as it was.
+    fn edit_of(
+        &self,
+        index: u32,
+        id: &str,
+        text: Option<&str>,
+        style: Option<&StylePatch>,
+    ) -> Result<(Vec<TextEdit>, usize, TextEdit), EditError> {
         let (n, list) = self.base_page_of(index)?;
         let mut edits: Vec<TextEdit> =
             list.and_then(|k| self.text_lists.get(k as usize)).map(|l| l.as_ref().clone()).unwrap_or_default();
@@ -482,14 +526,7 @@ impl Session {
                 e.style = restyled;
             }
         }
-        if *e == before {
-            return Ok(());
-        }
-        self.text_lists.push(Arc::new(edits));
-        let mut order = self.order().to_vec();
-        order[index as usize].text = Some(self.text_lists.len() as u32 - 1);
-        self.set_order(order)?;
-        Ok(())
+        Ok((edits, at, before))
     }
 
     /// The fallback chain for edit `e`, and the file's own font when the
@@ -913,6 +950,22 @@ mod tests {
         let out = path.with_file_name(format!("{name}-saved.pdf"));
         s.save(&out).unwrap();
         out
+    }
+
+    #[test]
+    fn fallback_fonts_names_the_face_and_letters() {
+        let path = temp("text-fallback-names.pdf", &pdf_with(TWO_LINES, HELV));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let text = p.text.replace("dog", "d\u{15F}o\u{11F}");
+        let subs = s.fallback_fonts(0, &p.id, &text, None).unwrap();
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0].chars, "\u{15F}\u{11F}");
+        assert!(!subs[0].family.is_empty(), "{subs:?}");
+        // Nothing is pushed: the paragraph is not edited.
+        assert!(!s.paragraphs(0).unwrap()[0].edited);
+        // Text the file's font has names nothing.
+        assert!(s.fallback_fonts(0, &p.id, &p.text, None).unwrap().is_empty());
     }
 
     #[test]
