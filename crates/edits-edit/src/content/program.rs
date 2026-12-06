@@ -129,15 +129,20 @@ fn with_truetype<S: Source, T>(f: &PdfFile<S>, font: &Font, read: impl FnOnce(&F
 /// The height of lower-case letters as a share of the em: the descriptor's
 /// /XHeight when above 0, else a TrueType program's OS/2 sxHeight, else the
 /// top of its 'x'.
+/// The least x-height (share of the em) a descriptor's /XHeight is taken at.
+const MIN_X_HEIGHT: f32 = 0.3;
+
 pub fn x_height<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<f32> {
     if font.kind == FontKind::Type3 {
         return None;
     }
     let fd = descriptor(f, font);
     let given = fd.as_ref().and_then(|fd| fd.get(b"XHeight")).and_then(|o| f.resolve(o).ok()).and_then(|o| o.as_f32());
-    if let Some(h) = given.filter(|h| *h > 0.0 && h.is_finite()) {
-        // Glyph space is 1/1000 em for every kind but Type3.
-        return Some(h / 1000.0).filter(|h| *h < 2.0);
+    // Glyph space is 1/1000 em for every kind but Type3. PowerPoint writes
+    // 250 for every font, a height no text face has: below 0.3 em the
+    // descriptor is not believed.
+    if let Some(h) = given.map(|h| h / 1000.0).filter(|h| (MIN_X_HEIGHT..2.0).contains(h)) {
+        return Some(h);
     }
     with_truetype(f, font, |face| {
         let em = face.units_per_em().max(1) as f32;
@@ -499,6 +504,27 @@ mod tests {
                 c
             })
             .collect()
+    }
+
+    #[test]
+    fn an_x_height_of_250_is_not_believed() {
+        use crate::content::tests::pdf_with_fonts;
+        let font = |h: u32| {
+            format!(
+                "<< /Type /Font /Subtype /TrueType /BaseFont /Times#20New#20Roman,Bold /FontDescriptor \
+                 << /Type /FontDescriptor /FontName /Times#20New#20Roman,Bold /Flags 32 /XHeight {h} >> >>"
+            )
+        };
+        for (h, want) in [(250, None), (480, Some(0.48))] {
+            let pdf = pdf_with_fonts(b"BT /F1 24 Tf 72 700 Td (Closed set) Tj ET", &[&font(h)]);
+            let f = crate::pdf::PdfFile::open(pdf).unwrap();
+            let c = crate::content::page_content(&f, 0).unwrap();
+            let run = c.elements.iter().find_map(|e| match e {
+                crate::content::Element::Text(r) => Some(r),
+                _ => None,
+            });
+            assert_eq!(x_height(&f, &run.unwrap().font), want, "XHeight {h}");
+        }
     }
 
     #[test]
