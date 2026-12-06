@@ -960,23 +960,21 @@ impl Session {
         };
         let installed = |fixed: Option<&[Styled]>| {
             if let Some(fx) = fixed {
+                // Laid out unwrapped, so each line is one of the file's. A
+                // line with the file's text and looks fitted there, whatever
+                // the installed face measures; every other line must fit.
                 let joined = Styled::join(fx);
-                let mut lay = edits_text::layout_runs(&joined.text, &font_spans(&joined, false), &style, width);
-                if lay.lines.len() != fx.len() {
-                    // A line with the file's text and looks fitted there,
-                    // whatever the installed face measures: unwrapped, the
-                    // breaks are the file's when every other line fits.
-                    let free = edits_text::layout_runs(&joined.text, &font_spans(&joined, false), &style, 1.0e6);
-                    let fits = free.lines.len() == fx.len()
-                        && free.lines.iter().zip(fx.iter()).enumerate().all(|(k, (l, t))| {
-                            l.width <= width + 0.01
-                                || orig_looks.get(k).is_some_and(|o| o.text == t.text && o.looks == t.looks)
-                        });
-                    if fits {
-                        lay = free;
-                    }
-                }
-                if lay.lines.len() == fx.len() {
+                let mut lay = edits_text::layout_runs(&joined.text, &font_spans(&joined, false), &style, 1.0e6);
+                let as_file =
+                    |k: usize, t: &Styled| orig_looks.get(k).is_some_and(|o| o.text == t.text && o.looks == t.looks);
+                let fits = lay.lines.len() == fx.len()
+                    && lay
+                        .lines
+                        .iter()
+                        .zip(fx.iter())
+                        .enumerate()
+                        .all(|(k, (l, t))| l.width <= width + 0.01 || as_file(k, t));
+                if fits {
                     for (k, line) in lay.lines.iter_mut().enumerate() {
                         line.first = k == 0 || e.lines.get(k - 1).is_some_and(|o| o.forced);
                         line.last = k + 1 == fx.len() || e.lines.get(k).is_some_and(|o| o.forced);
