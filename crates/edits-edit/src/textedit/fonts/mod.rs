@@ -105,6 +105,13 @@ pub(crate) fn match_scale(want: Option<f32>, have: Option<f32>) -> f32 {
     }
 }
 
+/// `c` is a letter whose size reads by its x-height: a letter of an
+/// alphabet, not an ideograph or syllable of the CJK scripts.
+fn has_x_height(c: char) -> bool {
+    c.is_alphabetic()
+        && !matches!(edits_text::script_of(c), Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul)
+}
+
 /// A unit's source and scale.
 type Pick = (usize, f32);
 
@@ -225,15 +232,19 @@ impl FontResolver {
     }
 
     /// The scale for `unit` set in `source`: its x-height (alef height in a
-    /// joining script) matched to source 0's.
+    /// joining script) matched to source 0's. Units with no such letters
+    /// (symbols, pictographs, ideographs, digits and punctuation) keep their
+    /// size: there is no height of theirs to match.
     fn scale(&self, source: usize, unit: &str) -> f32 {
         if source == 0 {
             return 1.0;
         }
         let (want, have) = if unit.chars().any(edits_text::joins) {
             (self.heights[0].1, self.heights[source].1)
-        } else {
+        } else if unit.chars().any(has_x_height) {
             (self.heights[0].0, self.heights[source].0)
+        } else {
+            return 1.0;
         };
         match_scale(want, have)
     }
@@ -347,6 +358,27 @@ mod tests {
             r.substitutions("a\u{15F}b\u{11F}\u{15F}"),
             vec![Substitution { family: "B".into(), chars: "\u{15F}\u{11F}".into() }]
         );
+    }
+
+    #[test]
+    fn only_letters_with_an_x_height_are_scaled_to_it() {
+        // Symbols and ideographs have no x-height or alef: set in a
+        // fallback face, they keep their size.
+        let (Some(times), Some(symbol)) = (
+            installed::FamilySource::new("Times New Roman", false, false),
+            installed::FamilySource::new("Segoe UI Symbol", false, false),
+        ) else {
+            return;
+        };
+        let r = FontResolver::new(vec![Box::new(times), Box::new(symbol)], false, false);
+        let want = match_scale(r.heights[0].0, r.heights[1].0);
+        assert_ne!(want, 1.0, "the faces' x-heights differ");
+        assert_eq!(r.scale(1, "a"), want, "a letter is matched");
+        let pencil = char::from_u32(0x270E).unwrap().to_string();
+        assert_eq!(r.scale(1, &pencil), 1.0);
+        let han = char::from_u32(0x5FAE).unwrap().to_string();
+        assert_eq!(r.scale(1, &han), 1.0);
+        assert_eq!(r.scale(1, "("), 1.0);
     }
 
     #[test]

@@ -2250,11 +2250,12 @@ pub(crate) mod tests {
         let one = TextEdit { spans: vec![Span { end: text.len(), look: look_of_style(&old.style) }], ..old.clone() };
         let (own_old, blocks_old) = written(&s, &old);
         assert_eq!((own_old.clone(), blocks_old.clone()), written(&s, &one));
-        // As stage 3 wrote it.
+        // As stage 3 wrote it, but for the arrow: a fallback symbol keeps
+        // its size now (no x-height to match), so the "." after it moves.
         assert_eq!(
             own_old,
             "BT\n/F1 10 Tf\n0 0 0 rg\n1 0 0 1 72.000 688.000 Tm [<74686520>] TJ\n1 0 0 1 88.680 688.000 Tm [<6C617A7920>] TJ\n\
-             1 0 0 1 109.240 688.000 Tm [<63617420>] TJ\n1 0 0 1 135.446 688.000 Tm [<2E>] TJ\nET\n"
+             1 0 0 1 109.240 688.000 Tm [<63617420>] TJ\n1 0 0 1 135.360 688.000 Tm [<2E>] TJ\nET\n"
         );
         assert!(blocks_old.starts_with("BT\n0 0 0 rg\n"), "{blocks_old}");
         for (name, e) in [("old", old), ("one", one)] {
