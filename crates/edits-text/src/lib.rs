@@ -71,7 +71,10 @@ fn embedded_name(face: &Face, fallback: &str) -> String {
             .filter(|s| !s.is_empty())
     };
     if let Some(family) = find(TYPOGRAPHIC_FAMILY).or_else(|| find(FAMILY)) {
-        let style = match (face.is_bold(), face.is_italic()) {
+        // Bold and italic as `system::fonts` reads them, so a face picked as bold
+        // (Semibold, Black) reads back bold.
+        let bold = face.is_bold() || face.weight().to_number() >= 600;
+        let style = match (bold, face.is_italic() || face.is_oblique()) {
             (true, true) => "-BoldItalic",
             (true, false) => "-Bold",
             (false, true) => "-Italic",
@@ -1022,18 +1025,20 @@ mod tests {
 
     #[test]
     fn an_installed_face_is_embedded_under_its_family_and_style() {
-        // Any bold installed face: the subset's name is its family, then -Bold.
+        // Every installed face read as bold (Semibold and Black too): the
+        // subset's name is its family, then -Bold.
         let faces = system::fonts();
-        let Some(face) = faces.iter().find(|f| f.bold && !f.italic) else { return };
-        let Ok(id) = load(&face.path, face.index) else { return };
-        let l = layout_with("ab", &Style { font: id, ..Style::default() }, 0.0);
-        let (_, pdf) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, &[paint([0.0; 3])])]], "F");
-        let family: String = face.family.chars().filter(char::is_ascii_alphanumeric).collect();
-        let base = &pdf.iter().find(|(r, _)| *r == font_res("F", id)).unwrap().1.base_font;
-        let (tag, name) = base.split_once('+').unwrap();
-        assert_eq!(tag.len(), 6);
-        assert!(name.ends_with("-Bold") || name.ends_with("-BoldItalic"), "{base}");
-        assert!(name.to_ascii_lowercase().starts_with(&family.to_ascii_lowercase()), "{base} for {}", face.family);
+        for face in faces.iter().filter(|f| f.bold && !f.italic) {
+            let Ok(id) = load(&face.path, face.index) else { continue };
+            let l = layout_with("ab", &Style { font: id, ..Style::default() }, 0.0);
+            let (_, pdf) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, &[paint([0.0; 3])])]], "F");
+            let family: String = face.family.chars().filter(char::is_ascii_alphanumeric).collect();
+            let base = &pdf.iter().find(|(r, _)| *r == font_res("F", id)).unwrap().1.base_font;
+            let (tag, name) = base.split_once('+').unwrap();
+            assert_eq!(tag.len(), 6);
+            assert!(name.ends_with("-Bold") || name.ends_with("-BoldItalic"), "{base} for {:?}", face.path);
+            assert!(name.to_ascii_lowercase().starts_with(&family.to_ascii_lowercase()), "{base} for {}", face.family);
+        }
         // The bundled font keeps the name earlier versions wrote.
         assert_eq!(get(DEFAULT_FONT).name, FONT_NAME);
     }
