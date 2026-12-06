@@ -530,7 +530,7 @@ impl<'f, S: Source> Interp<'f, S> {
             matrix: start_trm,
             bbox: bbox.f32(),
             src,
-            state: super::TextState { size, char_spacing: tc, word_spacing: tw, h_scale: th },
+            state: super::TextState { size, char_spacing: tc, word_spacing: tw, h_scale: th, rise },
         })
     }
 

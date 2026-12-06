@@ -87,6 +87,8 @@ pub struct TextState {
     pub word_spacing: f64,
     /// Horizontal scaling as a fraction (Tz / 100).
     pub h_scale: f64,
+    /// Text rise (Ts), in text-space units.
+    pub rise: f64,
 }
 
 impl TextState {

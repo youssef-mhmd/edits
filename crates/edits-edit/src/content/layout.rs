@@ -47,6 +47,20 @@ pub struct Line {
     /// The font its glyphs are in (`Font::name`, ",Bold" added for a bold
     /// font whose name does not say so); empty when they mix fonts.
     pub font: String,
+    /// What made each part of `logical`, in logical order: the glyphs (as
+    /// indexes into `glyphs`) behind each letter with its marks, and the
+    /// spaces inserted for gaps (which have none).
+    pub units: Vec<Unit>,
+}
+
+/// A bit of a line's `logical` text and the glyphs that drew it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unit {
+    /// Bytes of `Line::logical`.
+    pub range: std::ops::Range<usize>,
+    /// Indexes into `Line::glyphs`. A letter's marks, the glyphs that are
+    /// part of its text and the copies drawn for fake bold belong to it.
+    pub glyphs: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -238,16 +252,26 @@ pub fn letters(s: &str) -> String {
 /// letter and its marks); the units are turned round with the bidirectional
 /// algorithm as pdf.js does, with the line's direction the majority's.
 pub(crate) fn reading_order(units: &[String]) -> String {
+    reading_units(units).into_iter().map(|(_, t)| t).collect()
+}
+
+/// `reading_order` unit by unit: each unit's index (in visual order) and its
+/// text as read, in reading order.
+pub(crate) fn reading_units(units: &[String]) -> Vec<(usize, String)> {
     let joined: String = units.concat();
     if !joined.chars().any(is_rtl) {
-        return joined;
+        return units.iter().cloned().enumerate().collect();
     }
     let (order, levels) = reading_permutation(units);
     // A bracket in a right-to-left run is drawn mirrored: what shows as
     // ")" is "(" in reading order (as pdf.js reads it).
     order
         .iter()
-        .map(|&u| if levels[u] % 2 == 1 { units[u].chars().map(mirror).collect::<String>() } else { units[u].clone() })
+        .map(|&u| {
+            let t =
+                if levels[u] % 2 == 1 { units[u].chars().map(mirror).collect::<String>() } else { units[u].clone() };
+            (u, t)
+        })
         .collect()
 }
 
@@ -605,8 +629,12 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
     let mut text = String::new();
     // Units for the reading order: letters (with their marks) and spaces,
     // left to right; each with the glyph's box for placing marks.
-    let mut units: Vec<(String, [f32; 4])> = Vec::new();
-    let mut marks: Vec<(String, [f32; 4])> = Vec::new();
+    // The third is the glyphs that made it (indexes into `glyphs`).
+    let mut units: Vec<(String, [f32; 4], Vec<usize>)> = Vec::new();
+    let mut marks: Vec<(String, [f32; 4], usize)> = Vec::new();
+    // Each glyph's unit, and the glyphs that are part of another's text.
+    let mut glyph_unit: Vec<Option<usize>> = vec![None; glyphs.len()];
+    let mut parts: Vec<usize> = Vec::new();
     let mut bbox = glyphs[0].bbox;
     let mut end = f32::NEG_INFINITY;
     let (mut rtl, mut ltr) = (0, 0);
@@ -634,7 +662,8 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
         union(&mut bbox, &g.bbox);
         // The same glyph drawn again just beside itself (fake bold, shadows)
         // is one character of text; the line keeps both glyphs.
-        let repeat = glyphs[k.saturating_sub(3)..k].iter().any(|p| {
+        let repeat = (k.saturating_sub(3)..k).find(|&j| {
+            let p = &glyphs[j];
             // The same glyph a hair away: two Arabic letters alike side by
             // side ("بب") are different glyphs, or a letter's width apart.
             !g.text.is_empty()
@@ -644,11 +673,19 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
                 && (p.t - g.t).abs() < 0.5 * g.adv.max(p.adv).max(0.01 * g.size)
                 && (p.b - g.b).abs() < 0.2 * g.size
         });
-        if repeat {
+        if let Some(j) = repeat {
+            if let Some(u) = glyph_unit[j] {
+                units[u].2.push(k);
+                glyph_unit[k] = Some(u);
+            }
             end = end.max(g.t + g.adv);
             continue;
         }
-        if g.part || rtl_line && blank(&g.text) && on_letter(g) {
+        if g.part {
+            parts.push(k);
+            continue;
+        }
+        if rtl_line && blank(&g.text) && on_letter(g) {
             continue;
         }
         let gap = g.t - end;
@@ -660,23 +697,25 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
         let least = if rtl_line && (symbol(&g.text) || prev_symbol) { 0.3 } else { SPACE_GAP };
         if !text.is_empty() && !space && !mark && !text.ends_with(' ') && gap > least * g.size {
             text.push(' ');
-            units.push((" ".into(), g.bbox));
+            units.push((" ".into(), g.bbox, Vec::new()));
         }
         if space {
             if !text.is_empty() && !text.ends_with(' ') {
                 text.push(' ');
-                units.push((" ".into(), g.bbox));
+                units.push((" ".into(), g.bbox, Vec::new()));
             }
         } else if g.text.is_empty() {
             // Ink whose text is not known.
             text.push('\u{FFFD}');
-            units.push(("\u{FFFD}".into(), g.bbox));
+            glyph_unit[k] = Some(units.len());
+            units.push(("\u{FFFD}".into(), g.bbox, vec![k]));
         } else {
             text.push_str(&g.text);
             if mark {
-                marks.push((g.text.clone(), g.bbox));
+                marks.push((g.text.clone(), g.bbox, k));
             } else {
-                units.push((letters(&g.text), g.bbox));
+                glyph_unit[k] = Some(units.len());
+                units.push((letters(&g.text), g.bbox, vec![k]));
             }
         }
         // Some producers (Word, right to left) draw punctuation with almost no
@@ -695,13 +734,13 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
         }
     }
     // Each mark goes after the letter its middle is over (or the nearest).
-    for (m, r) in marks {
+    for (m, r, k) in marks {
         let mid = (r[0] + r[2]) / 2.0;
         let best = units
             .iter()
             .enumerate()
-            .filter(|(_, (t, _))| t.chars().any(char::is_alphabetic))
-            .min_by(|(_, (_, a)), (_, (_, b))| {
+            .filter(|(_, (t, ..))| t.chars().any(char::is_alphabetic))
+            .min_by(|(_, (_, a, _)), (_, (_, b, _))| {
                 let d = |x: &[f32; 4]| (x[0] - mid).max(mid - x[2]).max(0.0);
                 // Between two letters, the one to the right: a mark is put
                 // where its letter starts, which is where the letter to its
@@ -710,13 +749,49 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
             })
             .map(|(k, _)| k);
         match best {
-            Some(k) => units[k].0.push_str(&m),
-            None => units.push((m, r)),
+            Some(u) => {
+                units[u].0.push_str(&m);
+                units[u].2.push(k);
+                glyph_unit[k] = Some(u);
+            }
+            None => {
+                glyph_unit[k] = Some(units.len());
+                units.push((m, r, vec![k]));
+            }
         }
     }
-    let unit_text: Vec<String> = units.into_iter().map(|(t, _)| t).collect();
-    let logical = reading_order(&unit_text).trim().to_string();
+    // A glyph that is part of another's text goes with the nearest glyph
+    // that has a unit.
+    for k in parts {
+        let mid = (glyphs[k].bbox[0] + glyphs[k].bbox[2]) / 2.0;
+        let near = (0..glyphs.len()).filter(|&j| glyph_unit[j].is_some() && !glyphs[j].part).min_by(|&a, &b| {
+            let d = |j: usize| (glyphs[j].bbox[0] - mid).max(mid - glyphs[j].bbox[2]).max(0.0);
+            d(a).total_cmp(&d(b))
+        });
+        if let Some(u) = near.and_then(|j| glyph_unit[j]) {
+            units[u].2.push(k);
+            glyph_unit[k] = Some(u);
+        }
+    }
+    let unit_text: Vec<String> = units.iter().map(|u| u.0.clone()).collect();
+    let read = reading_units(&unit_text);
+    let joined: String = read.iter().map(|(_, t)| t.as_str()).collect();
+    let logical = joined.trim().to_string();
+    // The units' byte ranges in `logical`: those the trim cut off are gone.
+    let lead = joined.len() - joined.trim_start().len();
+    let mut at = 0;
+    let mut spans = Vec::with_capacity(read.len());
+    for (u, t) in &read {
+        let range = at..at + t.len();
+        at = range.end;
+        if range.start >= lead && range.end <= lead + logical.len() && !t.is_empty() {
+            let mut g = units[*u].2.clone();
+            g.sort_unstable();
+            spans.push(Unit { range: range.start - lead..range.end - lead, glyphs: g });
+        }
+    }
     Line {
+        units: spans,
         start: glyphs[0].t,
         end,
         logical,
@@ -1723,6 +1798,65 @@ mod tests {
             ["م", "ا", "ل", "س", " ", "12", " ", "ب\u{064E}"].iter().map(|s| s.to_string()).collect();
         assert_eq!(reading_order(&units), "بَ 12 سلام");
         assert_eq!(reading_order(&["ab".to_string(), " ".to_string(), "cd".to_string()]), "ab cd");
+    }
+
+    /// A unit's text and glyph count.
+    fn unit_view(l: &Line) -> Vec<(&str, usize)> {
+        l.units.iter().map(|u| (&l.logical[u.range.clone()], u.glyphs.len())).collect()
+    }
+
+    #[test]
+    fn units_map_latin_glyphs_to_bytes() {
+        let l = lay(b"BT /F1 10 Tf 72 700 Td (Hello world) Tj ET");
+        let line = &l.lines[0];
+        assert_eq!(line.logical, "Hello world");
+        assert_eq!(line.units.len(), 11, "{:?}", unit_view(line));
+        for (k, u) in line.units.iter().enumerate() {
+            if k == 5 {
+                assert_eq!(&line.logical[u.range.clone()], " ");
+                assert!(u.glyphs.is_empty(), "the space has no glyph");
+            } else {
+                assert_eq!(u.glyphs.len(), 1);
+                assert_eq!(line.logical[u.range.clone()], line.logical[k..k + 1], "unit {k}");
+                // The glyph is the line's, in the order drawn (the drawn space is glyph 5).
+                assert_eq!(line.glyphs[u.glyphs[0]].g, k);
+            }
+        }
+    }
+
+    #[test]
+    fn units_keep_marks_with_their_letter() {
+        // Beh with a fatha over it, and an alef to its right. Each is drawn
+        // as its own glyph; the alef is read first.
+        let src = b"BT /F1 10 Tf 72 700 Td /Span <</ActualText <FEFF0628>>> BDC (m) Tj EMC ET \
+            BT /F1 10 Tf 74 700 Td /Span <</ActualText <FEFF064E>>> BDC (i) Tj EMC ET \
+            BT /F1 10 Tf 82 700 Td /Span <</ActualText <FEFF0627>>> BDC (l) Tj EMC ET";
+        let l = lay(src);
+        let line = &l.lines[0];
+        assert_eq!(line.logical, "\u{627}\u{628}\u{64E}", "{:?}", unit_view(line));
+        assert_eq!(line.units.len(), 2, "{:?}", unit_view(line));
+        assert_eq!(line.units[0].range.start, 0, "logical order");
+        assert_eq!(line.units[0].glyphs.len(), 1);
+        assert_eq!(&line.logical[line.units[1].range.clone()], "\u{628}\u{64E}");
+        assert_eq!(line.units[1].glyphs.len(), 2, "the letter and its mark");
+    }
+
+    #[test]
+    fn units_cover_logical_after_trim() {
+        let l = lay(b"BT /F1 10 Tf 72 700 Td (one) Tj 40 0 Td (two) Tj ( ) Tj ET");
+        for line in &l.lines {
+            let joined: String = line.units.iter().map(|u| &line.logical[u.range.clone()]).collect();
+            assert_eq!(joined, line.logical, "units tile the text");
+            assert!(line.units.windows(2).all(|w| w[0].range.end == w[1].range.start));
+            assert!(line.units.iter().all(|u| u.glyphs.iter().all(|&g| g < line.glyphs.len())));
+        }
+        // A repeated (fake bold) glyph belongs to the unit it repeats.
+        let bold = lay(b"BT /F1 10 Tf 72 700 Td (o) Tj ET BT /F1 10 Tf 72.3 700 Td (o) Tj ET");
+        assert_eq!(unit_view(&bold.lines[0]), vec![("o", 2)]);
+        // Spaces the trim cuts off leave no unit.
+        let padded = lay(b"BT /F1 10 Tf 72 700 Td (  ab  ) Tj ET");
+        assert_eq!(padded.lines[0].logical, "ab");
+        assert_eq!(unit_view(&padded.lines[0]), vec![("a", 1), ("b", 1)]);
     }
 
     #[test]
