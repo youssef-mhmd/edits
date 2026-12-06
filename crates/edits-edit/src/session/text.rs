@@ -389,8 +389,6 @@ pub struct ParaLine {
     pub bbox: [f32; 4],
 }
 
-pub(super) type BlockRef<'a> = (&'a edits_text::Layout, f32, f32, f32, [f32; 3]);
-
 /// A page's content edits: its dictionary in `Out::objects`, its base page,
 /// its text edits, its object edits and its splits and joins (indexes into
 /// the session's lists).
@@ -774,7 +772,13 @@ impl Session {
                     .into_iter()
                     .filter_map(|run| match fonts.face(run.source) {
                         FaceRef::Face { id, .. } if run.source != 0 && (id != style.font || run.scale != 1.0) => {
-                            Some(edits_text::FontSpan { range: run.range, font: id, scale: run.scale })
+                            Some(edits_text::FontSpan {
+                                range: run.range,
+                                font: id,
+                                scale: run.scale,
+                                rise: 0.0,
+                                look: 0,
+                            })
                         }
                         _ => None,
                     })
@@ -974,8 +978,13 @@ impl Session {
         if texts.is_empty() {
             return Ok(());
         }
-        let parts: Vec<Vec<BlockRef>> =
-            texts.iter().map(|(_, b, _, _)| b.iter().map(|(l, x, t, w, c)| (l, *x, *t, *w, *c)).collect()).collect();
+        let paints: Vec<Vec<[String; 1]>> =
+            texts.iter().map(|(_, b, _, _)| b.iter().map(|(.., c)| [edits_text::paint(*c)]).collect()).collect();
+        let parts: Vec<Vec<edits_text::BlockRef>> = texts
+            .iter()
+            .zip(&paints)
+            .map(|((_, b, _, _), ps)| b.iter().zip(ps).map(|((l, x, t, w, _), p)| (l, *x, *t, *w, &p[..])).collect())
+            .collect();
         let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
         // Names free on every page written: a page saved with edited text
         // already has fonts of the first prefix.

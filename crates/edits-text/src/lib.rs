@@ -199,6 +199,8 @@ pub struct Glyph {
     /// Byte offset, in the text given to shaping or layout, of the cluster
     /// the glyph belongs to.
     pub cluster: usize,
+    /// The paint of the [`FontSpan`] that set the glyph (0 elsewhere).
+    pub look: u16,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -319,11 +321,23 @@ pub struct FontSpan {
     pub range: std::ops::Range<usize>,
     pub font: FontId,
     pub scale: f32,
+    /// How far the span's glyphs are lifted above the baseline (points).
+    pub rise: f32,
+    /// Which paint the span is written in (an index into a block's paints).
+    pub look: u16,
 }
 
-/// Text cut into the runs of one font: byte ranges in logical order, font
-/// and scale.
-type FontRuns = Vec<(usize, usize, FontId, f32)>;
+/// One run of text set the same way: its font, scale, rise and look.
+#[derive(Clone, Copy, PartialEq)]
+struct RunFace {
+    font: FontId,
+    scale: f32,
+    rise: f32,
+    look: u16,
+}
+
+/// Text cut into the runs of one face: byte ranges in logical order.
+type FontRuns = Vec<(usize, usize, RunFace)>;
 
 /// `text`, which starts at byte `base` of the text `spans` refer to, cut
 /// where the font that draws it changes: a span's font inside a span;
@@ -338,15 +352,17 @@ fn font_runs(text: &str, base: usize, spans: &[FontSpan], font: FontId) -> FontR
         let end = i + c.len_utf8();
         let span = spans.iter().find(|s| s.range.contains(&(base + i)));
         let want = match (span, out.last()) {
-            (Some(s), _) => (s.font, s.scale),
-            (None, Some(&(_, _, f, k))) if !in_span && (follows(c) || c == ' ') => (f, k),
-            _ if font != DEFAULT_FONT && !primary.has(c) && plex.has(c) => (DEFAULT_FONT, 1.0),
-            _ => (font, 1.0),
+            (Some(s), _) => RunFace { font: s.font, scale: s.scale, rise: s.rise, look: s.look },
+            (None, Some(&(_, _, f))) if !in_span && (follows(c) || c == ' ') => f,
+            _ if font != DEFAULT_FONT && !primary.has(c) && plex.has(c) => {
+                RunFace { font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 0 }
+            }
+            _ => RunFace { font, scale: 1.0, rise: 0.0, look: 0 },
         };
         in_span = span.is_some();
         match out.last_mut() {
-            Some(last) if (last.2, last.3) == want => last.1 = end,
-            _ => out.push((i, end, want.0, want.1)),
+            Some(last) if last.2 == want => last.1 = end,
+            _ => out.push((i, end, want)),
         }
     }
     out
@@ -365,11 +381,13 @@ fn shape_spans(text: &str, base: usize, spans: &[FontSpan], rtl: bool, size: f32
     }
     let mut glyphs = Vec::new();
     let mut x = 0.0;
-    for (s, e, f, k) in runs {
-        let (gs, w) = shape_one(&text[s..e], base + s, rtl, size * k, f);
+    for (s, e, f) in runs {
+        let (gs, w) = shape_one(&text[s..e], base + s, rtl, size * f.scale, f.font);
         glyphs.extend(gs.into_iter().map(|mut g| {
             g.x += x;
-            g.scale = k;
+            g.y += f.rise;
+            g.scale = f.scale;
+            g.look = f.look;
             g
         }));
         x += w;
@@ -407,6 +425,7 @@ fn shape_one(text: &str, at: usize, rtl: bool, size: f32, font: FontId) -> (Vec<
             text: t,
             scale: 1.0,
             cluster: at + c,
+            look: 0,
         });
         x += p.x_advance as f32 * scale;
     }
@@ -589,13 +608,23 @@ pub struct PdfText {
 
 /// Prepares text in the bundled font for a PDF: `blocks` are (layout, left,
 /// top, width, colour); each line is aligned within `width`.
-pub fn pdf_text(blocks: &[(&Layout, f32, f32, f32, [f32; 3])], res: &str) -> PdfText {
+pub fn pdf_text(blocks: &Blocks, res: &str) -> PdfText {
     let (mut ops, font) = pdf_text_parts(&[blocks], res);
     PdfText { ops: ops.pop().unwrap_or_default(), font }
 }
 
-/// Text blocks: (layout, left, top, width, colour).
-pub type Blocks<'a> = [(&'a Layout, f32, f32, f32, [f32; 3])];
+/// Text blocks: (layout, left, top, width, paints). `paints` are the
+/// content-stream operators that set each look's colour, by look index; a
+/// block opens with look 0's.
+pub type Blocks<'a> = [BlockRef<'a>];
+
+/// One block of [`Blocks`].
+pub type BlockRef<'a> = (&'a Layout, f32, f32, f32, &'a [String]);
+
+/// The paint operators of one colour, as blocks write them.
+pub fn paint(color: [f32; 3]) -> String {
+    format!("{} {} {} rg", n(color[0]), n(color[1]), n(color[2]))
+}
 
 /// Like [`pdf_text`] for several content streams (pages) that share one
 /// font: the operators of each part, and the font they all use. For text in
@@ -621,8 +650,10 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
     let mut all = Vec::with_capacity(parts.len());
     for blocks in parts {
         let mut ops = String::new();
-        for (layout, left, top, width, color) in blocks.iter() {
-            ops += &format!("BT\n{} {} {} rg\n", n(color[0]), n(color[1]), n(color[2]));
+        for (layout, left, top, width, paints) in blocks.iter() {
+            let paint_of = |look: u16| paints.get(look as usize).or(paints.first()).map(String::as_str).unwrap_or("");
+            ops += &format!("BT\n{}\n", paint_of(0));
+            let mut look = 0u16;
             // The font and scale the last Tf set.
             let mut current: Option<(FontId, f32)> = None;
             let mut baseline = top - layout.first_baseline();
@@ -643,6 +674,10 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
                     if current != Some((g.font, g.scale)) {
                         ops += &format!("/{} {} Tf\n", font_res(res, g.font), n(layout.size * g.scale));
                         current = Some((g.font, g.scale));
+                    }
+                    if g.look != look {
+                        ops += &format!("{}\n", paint_of(g.look));
+                        look = g.look;
                     }
                     let (remap, to_uni) = used.entry(g.font).or_default();
                     let new = remap.remap(g.id);
@@ -805,7 +840,7 @@ mod tests {
     #[test]
     fn pdf_text_subsets_and_maps_back_to_unicode() {
         let l = layout("سلام hi", 14.0, 0.0);
-        let t = pdf_text(&[(&l, 10.0, 100.0, 200.0, [0.0, 0.0, 0.0])], "F0");
+        let t = pdf_text(&[(&l, 10.0, 100.0, 200.0, &[paint([0.0; 3])])], "F0");
         assert!(t.ops.contains("/F0 14 Tf") && t.ops.contains("Tj"));
         assert!(t.font.program.len() < FONT_DATA.len() / 4, "subset is small: {}", t.font.program.len());
         let cmap = String::from_utf8(t.font.to_unicode.clone()).unwrap();
@@ -820,7 +855,7 @@ mod tests {
         let style = Style { font: DEFAULT_BOLD, size: 12.0, align: Align::Center, ..Style::default() };
         let l = layout_with("Hello", &style, 0.0);
         assert!(l.lines[0].glyphs.iter().all(|g| g.font == DEFAULT_BOLD));
-        let (ops, fonts) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, [0.0; 3])]], "F");
+        let (ops, fonts) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, &[paint([0.0; 3])])]], "F");
         assert_eq!(fonts.len(), 1);
         assert_eq!(fonts[0].0, "F_1");
         assert!(fonts[0].1.base_font.ends_with("+IBMPlexSansArabicBold"), "{}", fonts[0].1.base_font);
@@ -857,7 +892,7 @@ mod tests {
         let text = "one two three";
         let style = Style { size: 10.0, ..Style::default() };
         let plain = layout_runs(text, &[], &style, 0.0);
-        let span = FontSpan { range: 4..7, font: DEFAULT_BOLD, scale: 1.1 };
+        let span = FontSpan { range: 4..7, font: DEFAULT_BOLD, scale: 1.1, rise: 0.0, look: 0 };
         let l = layout_runs(text, &[span], &style, 0.0);
         let line = &l.lines[0];
         let bold: String = line.glyphs.iter().filter(|g| g.font == DEFAULT_BOLD).map(|g| g.text.as_str()).collect();
@@ -865,8 +900,52 @@ mod tests {
         assert!(line.glyphs.iter().filter(|g| g.font == DEFAULT_BOLD).all(|g| (g.scale - 1.1).abs() < 1e-6));
         assert!(line.width > plain.lines[0].width, "{} > {}", line.width, plain.lines[0].width);
         // Written at the span's size.
-        let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, [0.0; 3])]], "F");
+        let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, &[paint([0.0; 3])])]], "F");
         assert!(ops[0].contains("/F_1 11 Tf") && ops[0].contains("/F 10 Tf"), "{}", ops[0]);
+    }
+
+    #[test]
+    fn a_span_rise_lifts_its_glyphs() {
+        let style = Style { size: 10.0, ..Style::default() };
+        let plain = layout_runs("one two three", &[], &style, 0.0);
+        let span = FontSpan { range: 4..7, font: DEFAULT_FONT, scale: 1.0, rise: 4.0, look: 0 };
+        let l = layout_runs("one two three", &[span], &style, 0.0);
+        for (a, b) in l.lines[0].glyphs.iter().zip(&plain.lines[0].glyphs) {
+            let inside = (4..7).contains(&a.cluster);
+            let want = b.y + if inside { 4.0 } else { 0.0 };
+            assert!((a.y - want).abs() < 1e-4, "{} {} {}", a.text, a.y, want);
+        }
+    }
+
+    #[test]
+    fn paints_switch_per_look() {
+        let style = Style { size: 10.0, ..Style::default() };
+        let span = FontSpan { range: 3..6, font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 1 };
+        let l = layout_runs("abcdefg", &[span], &style, 0.0);
+        let paints = [paint([0.0; 3]), paint([1.0, 0.0, 0.0])];
+        let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, &paints[..])]], "F");
+        let lines: Vec<&str> = ops[0].lines().collect();
+        let at = |p: &str| lines.iter().position(|x| *x == p).unwrap();
+        assert_eq!(lines[1], "0 0 0 rg");
+        assert_eq!(lines.iter().filter(|x| **x == "1 0 0 rg").count(), 1);
+        // Three Tj before the red paint, three after the second black one.
+        let tj = |a: usize, b: usize| lines[a..b].iter().filter(|x| x.ends_with("Tj")).count();
+        let red = at("1 0 0 rg");
+        let back = lines.iter().rposition(|x| *x == "0 0 0 rg").unwrap();
+        assert!(back > red);
+        assert_eq!((tj(0, red), tj(red, back), tj(back, lines.len())), (3, 3, 1));
+    }
+
+    #[test]
+    fn one_paint_blocks_write_the_same_bytes() {
+        let l = layout("Hi a", 10.0, 0.0);
+        let paints = [paint([0.1, 0.0, 1.0])];
+        let (ops, _) = pdf_text_fonts(&[&[(&l, 5.0, 100.0, 200.0, &paints[..])]], "F");
+        let want = concat!(
+            "BT|0.1 0 1 rg|/F 10 Tf|1 0 0 1 5 89.15 Tm <0001> Tj|1 0 0 1 12.07 89.15 Tm <0002> Tj|",
+            "1 0 0 1 14.57 89.15 Tm <0003> Tj|1 0 0 1 16.93 89.15 Tm <0004> Tj|ET|"
+        );
+        assert_eq!(ops[0].replace('\n', "|"), want);
     }
 
     #[test]
@@ -890,7 +969,7 @@ mod tests {
         let l = layout_with("ab سلام", &Style { font: id, ..Style::default() }, 0.0);
         let fonts: std::collections::BTreeSet<FontId> = l.lines[0].glyphs.iter().map(|g| g.font).collect();
         assert!(fonts.contains(&id) && fonts.contains(&DEFAULT_FONT), "{fonts:?}");
-        let (_, pdf) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, [0.0; 3])]], "F");
+        let (_, pdf) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, &[paint([0.0; 3])])]], "F");
         assert_eq!(pdf.len(), 2);
     }
 }

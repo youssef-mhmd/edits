@@ -13,7 +13,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 use super::pages::{PageSlot, PageSrc};
-use super::text::{BlockRef, LIVE_LIST, StylePatch, Substitution, TextEdit, glyph_keys, subs_of};
+use super::text::{LIVE_LIST, StylePatch, Substitution, TextEdit, glyph_keys, subs_of};
 use super::{EditError, Session};
 use crate::content::layout::GlyphRef;
 use crate::content::{Element, PageContent, Paint, page_content};
@@ -245,7 +245,9 @@ impl Session {
         let (ops, fonts) = if blocks.is_empty() {
             (String::new(), Vec::new())
         } else {
-            let refs: Vec<BlockRef> = blocks.iter().map(|(l, x, t, w, c)| (l, *x, *t, *w, *c)).collect();
+            let paints: Vec<[String; 1]> = blocks.iter().map(|(.., c)| [edits_text::paint(*c)]).collect();
+            let refs: Vec<edits_text::BlockRef> =
+                blocks.iter().zip(&paints).map(|((l, x, t, w, _), p)| (l, *x, *t, *w, &p[..])).collect();
             let (ops, fonts) = edits_text::pdf_text_fonts(&[refs.as_slice()], &cache.base.font_prefix());
             (ops.concat(), fonts)
         };
@@ -849,7 +851,8 @@ mod tests {
         };
         let lay = edits_text::layout_with(&text, &style, 200.0);
         assert_eq!(lay.lines.len(), 3);
-        let blocks = [(&lay, 300.0, 712.0, 200.0, [0.0; 3])];
+        let paints = [edits_text::paint([0.0; 3])];
+        let blocks = [(&lay, 300.0, 712.0, 200.0, &paints[..])];
         let (ops, fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
         // Stretched about the right edge (x 500).
         let content = format!("q {spread} 0 0 1 {} 0 cm\n{}Q\n", 500.0 * (1.0 - spread), ops[0]);

@@ -1070,14 +1070,22 @@ impl Session {
     /// font for all of them, the page's own content wrapped in q/Q, then
     /// the text drawn on top.
     fn draw_decor(&self, decorated: &[(usize, decor::PageText)], out: &mut Out) {
-        fn one(b: &decor::Block) -> (&edits_text::Layout, f32, f32, f32, [f32; 3]) {
-            (&b.0, b.1, b.2, b.3, b.4)
+        fn one<'a>(b: &'a decor::Block, paint: &'a [String; 1]) -> edits_text::BlockRef<'a> {
+            (&b.0, b.1, b.2, b.3, &paint[..])
         }
+        let paint_of = |b: &decor::Block| [edits_text::paint(b.4)];
+        type Paints = Vec<[String; 1]>;
+        let paints: Vec<(Paints, Paints)> = decorated
+            .iter()
+            .map(|(_, p)| {
+                (p.plain.iter().map(paint_of).collect(), p.marks.iter().map(|(b, _, _)| paint_of(b)).collect())
+            })
+            .collect();
         let mut parts = Vec::new();
-        for (_, p) in decorated {
-            parts.push(p.plain.iter().map(one).collect::<Vec<_>>());
-            for (b, _, _) in &p.marks {
-                parts.push(vec![one(b)]);
+        for ((_, p), (plain, marks)) in decorated.iter().zip(&paints) {
+            parts.push(p.plain.iter().zip(plain).map(|(b, c)| one(b, c)).collect::<Vec<_>>());
+            for ((b, _, _), c) in p.marks.iter().zip(marks) {
+                parts.push(vec![one(b, c)]);
             }
         }
         let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();

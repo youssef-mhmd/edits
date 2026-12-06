@@ -952,7 +952,7 @@ fn appearance(a: &Annot, alloc: &mut dyn FnMut(Obj) -> Ref) -> Obj {
         _ => None,
     };
     if let Some((lay, left, top, width)) = text {
-        let pt = edits_text::pdf_text(&[(&lay, left, top, width, a.color)], "F0");
+        let pt = edits_text::pdf_text(&[(&lay, left, top, width, &[edits_text::paint(a.color)])], "F0");
         let font = font_objects(&pt.font, true, alloc);
         let mut fonts = Dict::default();
         fonts.set(b"F0", Obj::Ref(font));

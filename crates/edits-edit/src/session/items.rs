@@ -25,7 +25,6 @@ pub type Rgb = [f32; 3];
 
 /// A text block: layout, left, top, width, colour.
 type Block = (edits_text::Layout, f32, f32, f32, Rgb);
-type BlockRef<'a> = (&'a edits_text::Layout, f32, f32, f32, Rgb);
 
 /// How text in an item is set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -522,9 +521,15 @@ impl Session {
     /// is in `out.objects`, and its items) into those pages.
     pub(super) fn draw_items(&self, pages: &[(usize, Arc<Vec<Item>>)], out: &mut Out) {
         let drawn: Vec<Drawn> = pages.iter().map(|(_, items)| draw(items)).collect();
-        let owned: Vec<Vec<BlockRef>> = drawn
+        let paints: Vec<Vec<[String; 1]>> = drawn
             .iter()
-            .flat_map(|d| d.parts.iter().map(|p| p.iter().map(|b| (&b.0, b.1, b.2, b.3, b.4)).collect()))
+            .flat_map(|d| d.parts.iter().map(|p| p.iter().map(|b| [edits_text::paint(b.4)]).collect()))
+            .collect();
+        let owned: Vec<Vec<edits_text::BlockRef>> = drawn
+            .iter()
+            .flat_map(|d| d.parts.iter())
+            .zip(&paints)
+            .map(|(p, ps)| p.iter().zip(ps).map(|(b, c)| (&b.0, b.1, b.2, b.3, &c[..])).collect())
             .collect();
         let refs: Vec<&edits_text::Blocks> = owned.iter().map(|p| p.as_slice()).collect();
         let (texts, fonts) = edits_text::pdf_text_fonts(&refs, FONT_RES);

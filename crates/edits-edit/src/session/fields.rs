@@ -228,10 +228,11 @@ impl Session {
             }
         }
         if !drawn.is_empty() {
-            type Block<'a> = (&'a edits_text::Layout, f32, f32, f32, [f32; 3]);
-            let parts: Vec<Vec<Block>> = drawn
+            let paints: Vec<[String; 1]> = drawn.iter().map(|(_, _, a)| [edits_text::paint(a.color)]).collect();
+            let parts: Vec<Vec<edits_text::BlockRef>> = drawn
                 .iter()
-                .map(|(_, _, a)| a.text.iter().map(|(l, x, y, w)| (l, *x, *y, *w, a.color)).collect())
+                .zip(&paints)
+                .map(|((_, _, a), p)| a.text.iter().map(|(l, x, y, w)| (l, *x, *y, *w, &p[..])).collect())
                 .collect();
             let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
             let (ops, font) = edits_text::pdf_text_parts(&refs, "EditsF0");
