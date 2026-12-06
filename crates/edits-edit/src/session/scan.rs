@@ -350,6 +350,7 @@ impl Session {
                 scan: Some(ScanCover { rects: ink_cover(look), background }),
                 spans: Vec::new(),
                 hole: false,
+                force: false,
             });
         } else {
             // Invisible text in the file over a scan.
@@ -370,6 +371,7 @@ impl Session {
                 }),
                 spans: Vec::new(),
                 hole: false,
+                force: false,
             });
         }
         self.text_lists.push(Arc::new(edits));

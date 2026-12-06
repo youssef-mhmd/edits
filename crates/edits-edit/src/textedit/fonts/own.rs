@@ -151,11 +151,6 @@ impl OwnFont {
         self.chars.contains_key(&ch) && !edits_text::joins(ch)
     }
 
-    /// `text` can be set in this font: every character but spaces is in it.
-    pub(crate) fn sets(&self, text: &str) -> bool {
-        text.chars().all(|c| c.is_whitespace() || self.chars.contains_key(&c))
-    }
-
     pub(crate) fn advance(&self, code: u32, size: f32) -> f32 {
         self.font.width(code) as f32 * size * self.h_scale
     }

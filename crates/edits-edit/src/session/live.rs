@@ -13,14 +13,14 @@ use std::time::Instant;
 use serde::Serialize;
 
 use super::pages::{PageSlot, PageSrc};
-use super::text::{LIVE_LIST, StylePatch, Substitution, TextEdit, glyph_keys, subs_of};
+use super::text::{LIVE_LIST, OwnMap, StylePatch, Substitution, TextEdit, glyph_keys, subs_of};
 use super::{EditError, Session};
 use crate::content::layout::GlyphRef;
 use crate::content::{Element, PageContent, Paint, page_content};
 use crate::textedit::caret::{Caret, KeptGlyph, caret_with};
-use crate::textedit::fonts::own::{OwnFont, OwnFonts};
+use crate::textedit::fonts::own::OwnFonts;
 use crate::textedit::preview::{SnippetBase, kept_ops, snippet_pdf};
-use crate::textedit::write::block_ops;
+use crate::textedit::write::{block_ops, block_refs};
 
 /// The block open for typing.
 pub(super) struct Live {
@@ -44,8 +44,8 @@ pub(super) struct LiveCache {
     content: PageContent,
     /// The objects every snippet copies.
     base: SnippetBase,
-    /// The file's font the block was drawn in, when it can be used.
-    own: Option<Arc<OwnFont>>,
+    /// The file's fonts the block's looks were drawn in, when they can be used.
+    owns: OwnMap,
     /// Where a one-line block is stopped (`Reach::stopped`), asked once.
     reach: Option<[bool; 2]>,
     /// Glyph keys back to the model's glyphs.
@@ -153,8 +153,13 @@ impl Session {
         let content = page_content(&self.base, n)?;
         let by_key = glyph_keys(&content);
         // Read whatever the style: a later change may set it in the file's face again.
-        let own = e.style.own.and_then(|k| OwnFonts::new(&content).get(&self.base, k));
-        let mut keys: Vec<Vec<u8>> = own.iter().map(|o| o.key.clone()).collect();
+        let owns = self.read_owns(&mut OwnFonts::new(&content), e);
+        let mut keys: Vec<Vec<u8>> = Vec::new();
+        for o in owns.values() {
+            if !keys.contains(&o.key) {
+                keys.push(o.key.clone());
+            }
+        }
         let mut paints: Vec<Paint> = Vec::new();
         for g in e.lines.iter().flat_map(|l| l.glyphs.iter()).filter_map(|k| by_key.get(k)) {
             if let Some(Element::Text(run)) = content.elements.get(g.el) {
@@ -169,7 +174,7 @@ impl Session {
         let base = SnippetBase::new(&self.base, n, &keys, &paints)?;
         let page = self.page_area(index);
         let others = others_of(&content, e, &by_key, bbox, page);
-        Ok(LiveCache { content, base, own, reach: None, by_key, others, old_bottom: bbox[1] })
+        Ok(LiveCache { content, base, owns, reach: None, by_key, others, old_bottom: bbox[1] })
     }
 
     /// The area of the page at `index` (its /MediaBox; Letter when unreadable).
@@ -212,7 +217,7 @@ impl Session {
                     .map_or([true; 2], |i| crate::textedit::read::reach(&lay, &lay.lines[i]).stopped)
             })
         };
-        let set = self.set_block(&cache.content, &e, cache.own.clone(), &mut reach);
+        let set = self.set_block(&cache.content, &e, &cache.owns, &mut reach);
         // Kept lines are copied when every glyph's font has a name and was
         // copied; otherwise they are set again.
         let named = |g: &GlyphRef| matches!(cache.content.elements.get(g.el), Some(Element::Text(r)) if cache.base.has_font(&r.font_key));
@@ -237,17 +242,15 @@ impl Session {
             }
         }
         let caret = caret_with(&set, &e, &kept_lines);
-        let subs = subs_of(&set.fonts, &set.own, &e);
+        let subs = subs_of(set.main_fonts(), &set.own, &e);
         let set_us = t0.elapsed().as_micros() as u64;
 
         let t1 = Instant::now();
-        let (own_ops, blocks) = block_ops(&set, &e.style, &changed);
+        let (own_ops, blocks) = block_ops(&set, &changed, &|k| cache.base.has_space(k));
         let (ops, fonts) = if blocks.is_empty() {
             (String::new(), Vec::new())
         } else {
-            let paints: Vec<[String; 1]> = blocks.iter().map(|(.., c)| [edits_text::paint(*c)]).collect();
-            let refs: Vec<edits_text::BlockRef> =
-                blocks.iter().zip(&paints).map(|((l, x, t, w, _), p)| (l, *x, *t, *w, &p[..])).collect();
+            let refs = block_refs(&blocks);
             let (ops, fonts) = edits_text::pdf_text_fonts(&[refs.as_slice()], &cache.base.font_prefix());
             (ops.concat(), fonts)
         };
@@ -830,7 +833,6 @@ mod tests {
     /// drawn stretched by `spread` so the file's glyphs are not where the
     /// installed face would set them.
     fn arabic_pdf(spread: f32) -> Vec<u8> {
-        use crate::pdf::{Obj, object::write};
         let w = |cs: &[u32]| cs.iter().map(|&c| char::from_u32(c).unwrap()).collect::<String>();
         let (salam, kitab, madrasa, bayt, qalam, nur) = (
             w(&[0x633, 0x644, 0x627, 0x645]),
@@ -856,43 +858,7 @@ mod tests {
         let (ops, fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
         // Stretched about the right edge (x 500).
         let content = format!("q {spread} 0 0 1 {} 0 cm\n{}Q\n", 500.0 * (1.0 - spread), ops[0]);
-        let mut objs: Vec<Obj> = vec![Obj::Null; 3];
-        objs.push(Obj::Stream(crate::pdf::Dict::default(), content.into_bytes()));
-        let mut font_dict = crate::pdf::Dict::default();
-        for (name, f) in &fonts {
-            let r = crate::session::font_objects(f, true, &mut |o| {
-                objs.push(o);
-                (objs.len() as u32, 0)
-            });
-            font_dict.set(name.as_bytes(), Obj::Ref(r));
-        }
-        let parse = |s: &str| crate::pdf::object::parse(s.as_bytes(), &mut 0).unwrap();
-        objs[0] = parse("<< /Type /Catalog /Pages 2 0 R >>");
-        objs[1] = parse("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-        let mut page = parse("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>");
-        if let Obj::Dict(d) = &mut page {
-            let mut res = crate::pdf::Dict::default();
-            res.set(b"Font", Obj::Dict(font_dict));
-            d.set(b"Resources", Obj::Dict(res));
-        }
-        objs[2] = page;
-        let mut b = b"%PDF-1.7\n".to_vec();
-        let mut offs = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offs.push(b.len());
-            b.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-            write(o, &mut b);
-            b.extend_from_slice(b"\nendobj\n");
-        }
-        let x = b.len();
-        b.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
-        for o in offs {
-            b.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
-        }
-        b.extend_from_slice(
-            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF", objs.len() + 1).as_bytes(),
-        );
-        b
+        crate::session::text::tests::pdf_of(&content, &fonts)
     }
 
     #[test]

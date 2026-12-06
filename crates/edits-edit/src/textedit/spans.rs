@@ -279,7 +279,7 @@ pub(crate) fn format(text: &str, spans: &[Span], range: Range<usize>, patch: &St
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::content::layout::layout;
     use crate::content::page_content;
@@ -298,7 +298,7 @@ mod tests {
 
     /// A one-page PDF with `content`, font F1 (Helvetica) and colour space
     /// CS0, a Separation.
-    fn with_spot(content: &[u8]) -> Vec<u8> {
+    pub(crate) fn with_spot(content: &[u8]) -> Vec<u8> {
         let objs = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),

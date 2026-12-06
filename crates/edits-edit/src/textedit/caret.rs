@@ -175,7 +175,7 @@ fn order(a: &[f32; 5], b: &[f32; 5]) -> std::cmp::Ordering {
 /// of `line`. A run of whitespace matches any run of whitespace; a hyphen
 /// at the line's end that `text` does not have (a break added it) matches
 /// nothing.
-fn find(text: &str, from: usize, line: &str) -> Option<Vec<usize>> {
+pub(crate) fn find(text: &str, from: usize, line: &str) -> Option<Vec<usize>> {
     let last = line.trim_end().len();
     let mut q = from;
     loop {

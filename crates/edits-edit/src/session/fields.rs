@@ -14,6 +14,7 @@ use super::{Command, EditError, Session, font_objects, reals};
 use crate::forms::{Field, FieldKind, FieldValue, read_fields};
 use crate::pdf::object::{encode_text, real};
 use crate::pdf::{Dict, Obj, PdfError, Ref};
+use crate::textedit::write::{Block, block_refs, rgb};
 
 /// A field's values over time; `cur` is in effect, `saved` is in the base file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,12 +229,7 @@ impl Session {
             }
         }
         if !drawn.is_empty() {
-            let paints: Vec<[String; 1]> = drawn.iter().map(|(_, _, a)| [edits_text::paint(a.color)]).collect();
-            let parts: Vec<Vec<edits_text::BlockRef>> = drawn
-                .iter()
-                .zip(&paints)
-                .map(|((_, _, a), p)| a.text.iter().map(|(l, x, y, w)| (l, *x, *y, *w, &p[..])).collect())
-                .collect();
+            let parts: Vec<Vec<edits_text::BlockRef>> = drawn.iter().map(|(_, _, a)| block_refs(&a.text)).collect();
             let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
             let (ops, font) = edits_text::pdf_text_parts(&refs, "EditsF0");
             let font = font_objects(&font, true, &mut |o| out.add(o));
@@ -386,7 +382,8 @@ impl Session {
                 }
             }
         }
-        Appearance { w: bw, h: bh, matrix, frame, highlight, text, color: f.color }
+        let text = text.into_iter().map(|(l, x, y, w)| (l, x, y, w, rgb(f.color))).collect();
+        Appearance { w: bw, h: bh, matrix, frame, highlight, text }
     }
 }
 
@@ -487,8 +484,8 @@ struct Appearance {
     matrix: Option<[f32; 6]>,
     frame: String,
     highlight: String,
-    text: Vec<(edits_text::Layout, f32, f32, f32)>,
-    color: [f32; 3],
+    /// Its text, in the field's colour.
+    text: Vec<Block>,
 }
 
 /// The widget's background and border, as /MK and /BS ask.

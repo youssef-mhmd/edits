@@ -607,7 +607,7 @@ pub struct PdfText {
 }
 
 /// Prepares text in the bundled font for a PDF: `blocks` are (layout, left,
-/// top, width, colour); each line is aligned within `width`.
+/// top, width, paints; see [`Blocks`]); each line is aligned within `width`.
 pub fn pdf_text(blocks: &Blocks, res: &str) -> PdfText {
     let (mut ops, font) = pdf_text_parts(&[blocks], res);
     PdfText { ops: ops.pop().unwrap_or_default(), font }
@@ -651,6 +651,7 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
     for blocks in parts {
         let mut ops = String::new();
         for (layout, left, top, width, paints) in blocks.iter() {
+            debug_assert!(!paints.is_empty(), "a block has at least one paint");
             let paint_of = |look: u16| paints.get(look as usize).or(paints.first()).map(String::as_str).unwrap_or("");
             ops += &format!("BT\n{}\n", paint_of(0));
             let mut look = 0u16;

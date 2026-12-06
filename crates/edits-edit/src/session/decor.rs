@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pdf::object::real;
 use crate::pdf::{Dict, Obj};
+use crate::textedit::write::rgb;
 
 /// What to add to pages.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,8 +129,8 @@ pub(super) struct PageText {
     pub marks: Vec<(Block, f32, usize)>,
 }
 
-/// Text laid out, with its left, top, width and colour.
-pub(super) type Block = (edits_text::Layout, f32, f32, f32, [f32; 3]);
+/// Text laid out, with its left, top, width and paint.
+pub(super) use crate::textedit::write::Block;
 
 /// Lays out `decors` on a page at position `index` of `total`.
 pub(super) fn lay_out(decors: &[(usize, &Decor)], frame: Frame, index: usize, total: usize) -> PageText {
@@ -152,7 +153,7 @@ pub(super) fn lay_out(decors: &[(usize, &Decor)], frame: Frame, index: usize, to
                     _ => w - d.margin - lw,
                 };
                 let top = if top_edge { h - d.margin } else { d.margin + lay.height() };
-                plain.push((lay, left, top, lw, d.color));
+                plain.push((lay, left, top, lw, rgb(d.color)));
             }
         }
         let text = d.fill(&d.watermark, n, total);
@@ -162,7 +163,7 @@ pub(super) fn lay_out(decors: &[(usize, &Decor)], frame: Frame, index: usize, to
             let (left, top) = (-lw / 2.0, lay.height() / 2.0);
             // Corner to corner, rising.
             let angle = h.atan2(w);
-            marks.push(((lay, left, top, lw, d.watermark_color), angle, *k));
+            marks.push(((lay, left, top, lw, rgb(d.watermark_color)), angle, *k));
         }
     }
     PageText { frame, plain, marks }

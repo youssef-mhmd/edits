@@ -22,13 +22,13 @@ use super::{EditError, Session, deflate, font_objects};
 use crate::content::layout::{FieldBox, GlyphRef, Layout, layout_with};
 use crate::content::{Element, PageContent, StreamId, page_content, rewrite::rewrite_page_with};
 use crate::pdf::{Dict, Obj, Ref};
-use crate::textedit::breaks::{local_lines, own_layout};
+use crate::textedit::breaks::{Looks, Styled, local_placed, orig_placed, own_layout};
 use crate::textedit::fonts::own::{OWN_SHARE, OwnFont, OwnFonts, own_share};
 use crate::textedit::fonts::{FaceRef, FontResolver};
 use crate::textedit::group::{self, GroupOverride};
 use crate::textedit::read::read_paragraphs;
 use crate::textedit::spans::{self, RunLook, Span, byte_to_utf16, look_of_style, utf16_to_byte};
-use crate::textedit::write::{Block, SetBlock, SetLines, block_ops, font_prefix};
+use crate::textedit::write::{Block, SetBlock, SetLines, block_ops, block_refs, font_prefix};
 
 /// How a paragraph is set, in PDF user space of its page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105,6 +105,10 @@ pub struct TextEdit {
     /// taken off the page and nothing is drawn in their place.
     #[serde(skip)]
     pub(super) hole: bool,
+    /// Every line is set again, even one whose text and looks are the
+    /// file's (tests and the bench).
+    #[serde(skip)]
+    pub force: bool,
 }
 
 /// A change of a paragraph's look; fields left out stay as they are.
@@ -264,6 +268,27 @@ fn may_own(e: &TextEdit) -> bool {
     // shaping rules, and its map often names one letter for all its
     // forms. The installed font is used.
     same_face && !e.style.rtl && e.scan.is_none()
+}
+
+/// Look `look` of edit `e` may be set in the file's font it names: the
+/// block may take its own fonts (`may_own`) and the look has one (a look
+/// whose face was changed has none, `spans::patch_look`).
+fn may_own_look(e: &TextEdit, look: &RunLook) -> bool {
+    look.own.is_some() && may_own(e)
+}
+
+/// The file's fonts an edit's looks were drawn in, by the glyph keys
+/// their looks name (`RunLook::own`).
+pub(super) type OwnMap = HashMap<[u32; 3], Arc<OwnFont>>;
+
+/// The file's font edit `e` is set in, when the block takes the own path:
+/// the font of its style can be used, the face is the one the file has,
+/// the block reads left to right, it is not a scan, and the font sets at
+/// least `OWN_SHARE` of the new text; then each look is set in its own
+/// font, and only the letters it lacks fall back. Otherwise the installed
+/// path sets the whole block. The only place that chooses.
+fn main_own(owns: &OwnMap, e: &TextEdit) -> Option<Arc<OwnFont>> {
+    e.style.own.and_then(|k| owns.get(&k)).filter(|o| may_own(e) && own_share(o, &e.text) >= OWN_SHARE).cloned()
 }
 
 /// Text compared line by line: runs of white space as one space.
@@ -680,6 +705,7 @@ impl Session {
                     orig_style: None,
                     scan: None,
                     hole: false,
+                    force: false,
                 });
                 edits.len() - 1
             }
@@ -689,51 +715,154 @@ impl Session {
         Ok((edits, at, before))
     }
 
-    /// The fallback chain for edit `e`, and the file's own font when the
-    /// edit is set in it. The own path is taken when the font can be used,
-    /// the face is the one the file has, the block reads left to right, it
-    /// is not a scan, and the font sets at least `OWN_SHARE` of the new
-    /// text; then only the letters it lacks fall back. Otherwise the
-    /// installed path sets the whole block. The only place that chooses.
+    /// The fallback chain for edit `e`'s main look, and the file's own font
+    /// when the edit is set in it (`main_own`).
     fn resolver_for(&self, own_fonts: &mut OwnFonts, e: &TextEdit) -> (FontResolver, Option<Arc<OwnFont>>) {
-        self.resolver_with(self.own_font(own_fonts, e), e)
+        let own = main_own(&self.owns_of(own_fonts, e), e);
+        (FontResolver::for_look(own.clone(), &look_of_style(&e.style), e.style.rtl, &e.text), own)
     }
 
-    /// The file's font edit `e` was drawn in, read only when the own path
-    /// may take it (`resolver_with` decides).
-    fn own_font(&self, own_fonts: &mut OwnFonts, e: &TextEdit) -> Option<Arc<OwnFont>> {
-        e.style.own.filter(|_| may_own(e)).and_then(|k| own_fonts.get(&self.base, k))
+    /// The file's fonts edit `e`'s looks were drawn in, by their glyph keys,
+    /// read only when the own path may take the block (`main_own` decides).
+    pub(super) fn owns_of(&self, own_fonts: &mut OwnFonts, e: &TextEdit) -> OwnMap {
+        if may_own(e) { self.read_owns(own_fonts, e) } else { OwnMap::new() }
     }
 
-    /// `resolver_for` with the edit's own font already read.
-    fn resolver_with(&self, own: Option<Arc<OwnFont>>, e: &TextEdit) -> (FontResolver, Option<Arc<OwnFont>>) {
-        let own = own.filter(|o| may_own(e) && own_share(o, &e.text) >= OWN_SHARE);
-        (FontResolver::for_block(own.clone(), &e.style, &e.text), own)
+    /// The file's fonts of edit `e`'s style and looks, whatever the style.
+    pub(super) fn read_owns(&self, own_fonts: &mut OwnFonts, e: &TextEdit) -> OwnMap {
+        let mut out = OwnMap::new();
+        let spans = e.spans_or_style();
+        for k in e.style.own.into_iter().chain(spans.iter().filter_map(|s| s.look.own)) {
+            if !out.contains_key(&k)
+                && let Some(o) = own_fonts.get(&self.base, k)
+            {
+                out.insert(k, o);
+            }
+        }
+        out
     }
 
-    /// Sets edit `e`'s lines as the page writer writes them. `own` is the
-    /// file's font the edit was drawn in (`own_font`); `reach` gives a
+    /// Sets edit `e`'s lines as the page writer writes them. `owns` are the
+    /// file's fonts the edit was drawn in (`owns_of`); `reach` gives a
     /// one-line block's `Reach::stopped`, asked only when the block would
-    /// grow.
+    /// grow. Each span is set in its look; a line is kept when its text and
+    /// its looks are the file's (and the edit is not `force`d).
     pub(super) fn set_block(
         &self,
         _c: &PageContent,
         e: &TextEdit,
-        own: Option<Arc<OwnFont>>,
+        owns: &OwnMap,
         reach: &mut dyn FnMut() -> [bool; 2],
     ) -> SetBlock {
         // On a scan every line is written again, over its cover.
         let restyled = e.restyled() || e.scan.is_some();
-        let (fonts, own) = self.resolver_with(own, e);
+        let own = main_own(owns, e);
+        let spans = e.spans_or_style().into_owned();
+        // The looks, each once, and each character's.
+        let mut looks: Vec<RunLook> = Vec::new();
+        let mut char_looks: Vec<u16> = Vec::with_capacity(e.text.len());
+        let mut at = 0;
+        for s in &spans {
+            let l = match looks.iter().position(|l| *l == s.look) {
+                Some(l) => l,
+                None => {
+                    looks.push(s.look.clone());
+                    looks.len() - 1
+                }
+            };
+            char_looks.extend(e.text[at..s.end].chars().map(|_| l as u16));
+            at = s.end;
+        }
+        let style_look = look_of_style(&e.style);
+        if looks.is_empty() {
+            looks.push(style_look.clone());
+        }
+        // Each look's chain: on the own path its own font first, when it
+        // may take it; then the block's main chain, unless a look is the style's.
+        let mut fonts: Vec<FontResolver> = looks
+            .iter()
+            .map(|l| {
+                let own_l = own.as_ref().and(l.own.filter(|_| may_own_look(e, l))).and_then(|k| owns.get(&k).cloned());
+                FontResolver::for_look(own_l, l, e.style.rtl, &e.text)
+            })
+            .collect();
+        let main = match looks.iter().position(|l| *l == style_look) {
+            Some(m) => m,
+            None => {
+                fonts.push(FontResolver::for_look(own.clone(), &style_look, e.style.rtl, &e.text));
+                fonts.len() - 1
+            }
+        };
+        let set = Looks { looks: &looks, fonts: &fonts[..looks.len()] };
+        let all: Vec<Option<usize>> = (0..char_looks.len()).map(Some).collect();
+        let text = Styled::placed(&e.text, &all, &char_looks, 0);
+        // The file's lines with their looks, where the new text still has them.
+        let orig_looks: Vec<Styled> = orig_placed(e)
+            .iter()
+            .zip(&e.lines)
+            .map(|(places, o)| {
+                let or = o.looks.first().and_then(|l| looks.iter().position(|x| x == l)).unwrap_or(0);
+                Styled::placed(&o.text, places, &char_looks, or as u16)
+            })
+            .collect();
+        let style = e.style.text_style();
+        // A look's size as a share of the block's (1 for the same size, to a thousandth).
+        let ratio = |l: &RunLook| {
+            if (l.size * 1000.0).round() == (e.style.size * 1000.0).round() {
+                1.0
+            } else {
+                l.size / e.style.size.max(0.1)
+            }
+        };
+        // Look 0 in the block's own face, size and baseline: what is not in
+        // a span is set so (its face, then Plex).
+        let plain = |k: usize| {
+            let l = &looks[k];
+            k == 0
+                && l.family == e.style.family
+                && l.bold == e.style.bold
+                && l.italic == e.style.italic
+                && ratio(l) == 1.0
+                && l.rise == 0.0
+        };
+        // The pieces of `t` set in a face of their own, at their look's
+        // size and rise; `measure`: only those not in plain look 0.
+        let font_spans = |t: &Styled, measure: bool| -> Vec<edits_text::FontSpan> {
+            let mut out = Vec::new();
+            let mut seg = 0;
+            while seg < t.text.len() {
+                let k = t.at(seg) as usize;
+                let mut end = seg;
+                while end < t.text.len() && t.at(end) as usize == k {
+                    end += 1;
+                }
+                let start = seg;
+                seg = end;
+                let (Some(l), Some(chain)) = (looks.get(k), fonts.get(k)) else { continue };
+                if measure && plain(k) {
+                    continue;
+                }
+                for run in chain.runs(&t.text[start..end]) {
+                    let FaceRef::Face { id, .. } = chain.face(run.source) else { continue };
+                    let scale = ratio(l) * run.scale;
+                    if plain(k) && (run.source == 0 || (id == style.font && scale == 1.0)) {
+                        continue;
+                    }
+                    let range = start + run.range.start..start + run.range.end;
+                    out.push(edits_text::FontSpan { range, font: id, scale, rise: l.rise, look: k as u16 });
+                }
+            }
+            out
+        };
         // The file's own lines must fit again in the installed face,
         // which may set wider than the file's: grown on the side the
         // text is not lined up on.
         let (x, width) = {
             let mut width = e.style.width.max(1.0);
             if own.is_none() {
-                let style = e.style.text_style();
-                for (k, o) in e.lines.iter().enumerate() {
-                    let natural = edits_text::layout_with(o.text.trim(), &style, 0.0).width;
+                for (k, o) in orig_looks.iter().enumerate() {
+                    let o = o.trimmed();
+                    let natural = edits_text::layout_runs(&o.text, &font_spans(&o, true), &style, 0.0).width;
                     width = width.max(natural + if k == 0 { e.style.indent } else { 0.0 });
                 }
             }
@@ -761,32 +890,15 @@ impl Session {
         };
         // A change inside one line keeps the file's line breaks (and
         // so every other line), when that line still fits.
-        let fixed = if restyled { None } else { local_lines(e) };
-        let installed = |fixed: Option<&[String]>| {
-            let style = e.style.text_style();
-            // The chain's pieces not in the paragraph's face; the
-            // rest is set as before (its face, then Plex).
-            let spans = |text: &str| -> Vec<edits_text::FontSpan> {
-                fonts
-                    .runs(text)
-                    .into_iter()
-                    .filter_map(|run| match fonts.face(run.source) {
-                        FaceRef::Face { id, .. } if run.source != 0 && (id != style.font || run.scale != 1.0) => {
-                            Some(edits_text::FontSpan {
-                                range: run.range,
-                                font: id,
-                                scale: run.scale,
-                                rise: 0.0,
-                                look: 0,
-                            })
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            };
+        let fixed: Option<Vec<Styled>> = if restyled {
+            None
+        } else {
+            local_placed(e).map(|v| v.iter().map(|(t, at)| Styled::placed(t, at, &char_looks, 0)).collect())
+        };
+        let installed = |fixed: Option<&[Styled]>| {
             if let Some(fx) = fixed {
-                let text = fx.join("\n");
-                let mut lay = edits_text::layout_runs(&text, &spans(&text), &style, width);
+                let joined = Styled::join(fx);
+                let mut lay = edits_text::layout_runs(&joined.text, &font_spans(&joined, false), &style, width);
                 if lay.lines.len() == fx.len() {
                     for (k, line) in lay.lines.iter_mut().enumerate() {
                         line.first = k == 0 || e.lines.get(k - 1).is_some_and(|o| o.forced);
@@ -795,11 +907,11 @@ impl Session {
                     return lay;
                 }
             }
-            edits_text::layout_runs(&e.text, &spans(&e.text), &style, width)
+            edits_text::layout_runs(&e.text, &font_spans(&text, false), &style, width)
         };
         let lines = match &own {
             Some(o) => {
-                let layout = |fx| own_layout(&e.text, &e.style, o, &fonts, &e.lines, fx);
+                let layout = |fx| own_layout(&text, &e.style, o, &set, &e.lines, &orig_looks, fx);
                 match fixed.as_deref().and_then(|fx| layout(Some(fx))) {
                     Some(lines) => SetLines::Own(lines),
                     None => SetLines::Own(layout(None).unwrap_or_default()),
@@ -820,8 +932,49 @@ impl Session {
                 .collect(),
             SetLines::Own(own_lines) => own_lines.iter().map(|l| l.text.clone()).collect(),
         };
+        // The looks of a text's characters, its ends' whitespace left out,
+        // adjacent equal ones merged.
+        let merged = |t: &Styled| {
+            let t = t.trimmed();
+            let mut out: Vec<u16> = Vec::new();
+            for (b, _) in t.text.char_indices() {
+                if out.last() != Some(&t.at(b)) {
+                    out.push(t.at(b));
+                }
+            }
+            out
+        };
+        // Each new line's looks: where its text is in the block's; where
+        // it is not found, the file's line's (as the new text has them).
+        let mut from = 0;
+        let new_looks: Vec<Option<Vec<u16>>> = texts
+            .iter()
+            .enumerate()
+            .map(|(k, t)| match crate::textedit::caret::find(&e.text, from, t) {
+                Some(map) => {
+                    let (a, b) = (map[0], map[t.len()]);
+                    from = b;
+                    let looks = text.looks.get(a..b).unwrap_or_default().to_vec();
+                    Some(merged(&Styled { text: e.text.get(a..b).unwrap_or_default().to_string(), looks }))
+                }
+                None => orig_looks.get(k).map(merged),
+            })
+            .collect();
+        let same_looks = |o: &OrigLine, k: usize| {
+            if e.spans.is_empty() || o.looks.is_empty() {
+                // An edit from before spans: one look.
+                return true;
+            }
+            let old: Option<Vec<u16>> =
+                o.looks.iter().map(|l| looks.iter().position(|x| x == l).map(|p| p as u16)).collect();
+            old.is_some() && old == new_looks[k]
+        };
         let kept: Vec<bool> = (0..texts.len())
-            .map(|k| !restyled && e.lines.get(k).zip(texts.get(k)).is_some_and(|(o, t)| squash(&o.text) == squash(t)))
+            .map(|k| {
+                !e.force
+                    && !restyled
+                    && e.lines.get(k).is_some_and(|o| squash(&o.text) == squash(&texts[k]) && same_looks(o, k))
+            })
             .collect();
         // Each changed line on the original line's baseline; with a
         // new size, every line from the first.
@@ -836,7 +989,7 @@ impl Session {
                 }
             })
             .collect();
-        SetBlock { lines, texts, baselines, kept, x, width, own, fonts }
+        SetBlock { lines, texts, baselines, kept, x, width, own, spans, looks, fonts, main }
     }
 
     /// Paragraph `id` of page `index` given `text` and `patch`, then
@@ -855,8 +1008,8 @@ impl Session {
         tweak(&mut e);
         let (n, _) = self.base_page_of(index).unwrap();
         let c = page_content(&self.base, n).unwrap();
-        let own = self.own_font(&mut OwnFonts::new(&c), &e);
-        let set = self.set_block(&c, &e, own, &mut || [true; 2]);
+        let owns = self.owns_of(&mut OwnFonts::new(&c), &e);
+        let set = self.set_block(&c, &e, &owns, &mut || [true; 2]);
         (e, set)
     }
 
@@ -882,6 +1035,9 @@ impl Session {
             // Rectangles covering corrected lines of a scan (drawn first).
             let mut cover = String::new();
             let mut own_fonts = OwnFonts::new(&c);
+            // The page's /ColorSpace resources: a look's paint in one of them
+            // is set again as it is.
+            let spaces = self.color_spaces(&out.objects[at].1);
             // The page's layout, read once and only if a one-line block
             // needs its reach.
             let mut grouped: Option<Layout> = None;
@@ -898,7 +1054,7 @@ impl Session {
                         let _ = writeln!(cover, "{} {} {} {} re f", c[0], c[1], c[2] - c[0], c[3] - c[1]);
                     }
                 }
-                let own = self.own_font(&mut own_fonts, e);
+                let owns = self.owns_of(&mut own_fonts, e);
                 let mut reach = || {
                     let lay = grouped.get_or_insert_with(|| self.grouped_by(gk, Some(n), &c));
                     e.lines[0]
@@ -907,9 +1063,9 @@ impl Session {
                         .and_then(|&k| group::line_of(&c, lay, k))
                         .map_or([true; 2], |i| crate::textedit::read::reach(lay, &lay.lines[i]).stopped)
                 };
-                let set = self.set_block(&c, e, own, &mut reach);
+                let set = self.set_block(&c, e, &owns, &mut reach);
                 let changed: Vec<usize> = (0..set.kept.len()).filter(|&k| !set.kept[k]).collect();
-                let (ops, pieces) = block_ops(&set, &e.style, &changed);
+                let (ops, pieces) = block_ops(&set, &changed, &|k| spaces.iter().any(|s| s == k.as_bytes()));
                 own_text.push_str(&ops);
                 blocks.extend(pieces);
                 for (k, o) in e.lines.iter().enumerate() {
@@ -978,13 +1134,7 @@ impl Session {
         if texts.is_empty() {
             return Ok(());
         }
-        let paints: Vec<Vec<[String; 1]>> =
-            texts.iter().map(|(_, b, _, _)| b.iter().map(|(.., c)| [edits_text::paint(*c)]).collect()).collect();
-        let parts: Vec<Vec<edits_text::BlockRef>> = texts
-            .iter()
-            .zip(&paints)
-            .map(|((_, b, _, _), ps)| b.iter().zip(ps).map(|((l, x, t, w, _), p)| (l, *x, *t, *w, &p[..])).collect())
-            .collect();
+        let parts: Vec<Vec<edits_text::BlockRef>> = texts.iter().map(|(_, b, _, _)| block_refs(b)).collect();
         let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
         // Names free on every page written: a page saved with edited text
         // already has fonts of the first prefix.
@@ -1026,14 +1176,26 @@ impl Session {
         }
         Ok(())
     }
+
+    /// The names of the /ColorSpace resources of page dictionary `page`.
+    fn color_spaces(&self, page: &Obj) -> Vec<Vec<u8>> {
+        let dict = |o: &Obj| self.base.resolve(o).ok().and_then(|o| o.as_dict().cloned());
+        let Obj::Dict(page) = page else { return Vec::new() };
+        page.get(b"Resources")
+            .and_then(dict)
+            .and_then(|res| res.get(b"ColorSpace").and_then(dict))
+            .map(|cs| cs.0.iter().map(|(k, _)| k.clone()).collect())
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::content::tests::{HELV, pdf_with};
     use crate::pdf::{FileSource, PdfFile};
     use crate::session::pages::tests::temp;
+    use crate::textedit::breaks::{Piece, local_lines};
     use crate::textedit::fonts::installed::{ARABIC_CLASSES, arabic_family, family_for};
     use crate::textedit::read::join_lines;
     use crate::textedit::write::FONT_RES;
@@ -1132,13 +1294,13 @@ mod tests {
         let (edits, at, _) = s.edit_of(0, &p.id, Some(&text), None).unwrap();
         let e = &edits[at];
         let c = page_content(&s.base, 0).unwrap();
-        let own = s.own_font(&mut OwnFonts::new(&c), e);
-        let set = s.set_block(&c, e, own, &mut || [true; 2]);
+        let owns = s.owns_of(&mut OwnFonts::new(&c), e);
+        let set = s.set_block(&c, e, &owns, &mut || [true; 2]);
         assert_eq!(set.kept, vec![true, false]);
         assert_eq!(set.baselines, vec![700.0, 688.0]);
         assert!(matches!(set.lines, SetLines::Own(_)));
         // Only line 2 is written.
-        let (ops, pieces) = block_ops(&set, &e.style, &[1]);
+        let (ops, pieces) = block_ops(&set, &[1], &|_| false);
         assert!(ops.contains("688.000 Tm") && !ops.contains("700.000 Tm"), "{ops}");
         assert!(pieces.is_empty());
     }
@@ -1625,6 +1787,7 @@ mod tests {
                 scan: None,
                 spans: vec![],
                 hole: false,
+                force: false,
             })
         };
         let lines = ["The quick brown fox", "jumps over the", "lazy dog."];
@@ -1890,6 +2053,7 @@ mod tests {
             scan: None,
             spans: vec![Span { end: 3, look: l }, Span { end: 5, look: sup }],
             hole: false,
+            force: false,
         };
         let out = e.with(None, Some(&StylePatch { size: Some(18.0), ..Default::default() }));
         assert_eq!((out.spans[1].look.size, out.spans[1].look.rise), (11.7, 6.3));
@@ -1907,5 +2071,329 @@ mod tests {
         });
         assert_eq!(f.spans.len(), 3);
         assert_eq!(f.style, old.style);
+    }
+
+    /// Puts edit `e` on the first page's text list, as a commit would.
+    fn put_edit(s: &mut crate::Session, e: TextEdit) {
+        s.text_lists.push(Arc::new(vec![e]));
+        let mut order = s.order().to_vec();
+        order[0].text = Some(s.text_lists.len() as u32 - 1);
+        s.set_order(order).unwrap();
+    }
+
+    /// Edit `e`'s changed lines as the page writer writes them: the own
+    /// font's operators and the installed blocks' (fonts named as `F`).
+    fn written(s: &crate::Session, e: &TextEdit) -> (String, String) {
+        let c = page_content(&s.base, 0).unwrap();
+        let owns = s.owns_of(&mut OwnFonts::new(&c), e);
+        let set = s.set_block(&c, e, &owns, &mut || [true; 2]);
+        let changed: Vec<usize> = (0..set.kept.len()).filter(|&k| !set.kept[k]).collect();
+        let (ops, blocks) = block_ops(&set, &changed, &|_| false);
+        let refs = block_refs(&blocks);
+        let (text, _) = edits_text::pdf_text_fonts(&[refs.as_slice()], "F");
+        (ops, text.concat())
+    }
+
+    #[test]
+    fn a_stage3_edit_without_spans_draws_as_before() {
+        let path = temp("text-stage3-draw.pdf", &pdf_with(TWO_LINES, HELV));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let text = p.text.replace("lazy dog.", "lazy cat \u{2192}.");
+        let (edits, at, _) = s.edit_of(0, &p.id, Some(&text), None).unwrap();
+        let old = TextEdit { spans: Vec::new(), ..edits[at].clone() };
+        let one = TextEdit { spans: vec![Span { end: text.len(), look: look_of_style(&old.style) }], ..old.clone() };
+        let (own_old, blocks_old) = written(&s, &old);
+        assert_eq!((own_old.clone(), blocks_old.clone()), written(&s, &one));
+        // As stage 3 wrote it.
+        assert_eq!(
+            own_old,
+            "BT\n/F1 10 Tf\n0 0 0 rg\n1 0 0 1 72.000 688.000 Tm [<74686520>] TJ\n1 0 0 1 88.680 688.000 Tm [<6C617A7920>] TJ\n\
+             1 0 0 1 109.240 688.000 Tm [<63617420>] TJ\n1 0 0 1 135.446 688.000 Tm [<2E>] TJ\nET\n"
+        );
+        assert!(blocks_old.starts_with("BT\n0 0 0 rg\n"), "{blocks_old}");
+        for (name, e) in [("old", old), ("one", one)] {
+            let mut s = crate::Session::open(&path).unwrap();
+            put_edit(&mut s, e);
+            let out = path.with_file_name(format!("text-stage3-draw-{name}.pdf"));
+            s.save(&out).unwrap();
+            let q = read_back(&out).remove(0);
+            assert_eq!(q.text, text, "{name}");
+            for (t, l) in span_texts(&q).iter().filter(|(t, _)| !t.contains('\u{2192}')) {
+                assert!(
+                    l.pdf_font == p.style.pdf_font && l.size == p.style.size && !l.bold && !l.italic,
+                    "{name}: {t:?} {l:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn forced_unchanged_text_sets_every_line() {
+        let src =
+            b"BT /F1 10 Tf 12 TL 72 700 Td (A ) Tj /F2 10 Tf (bold) Tj /F1 10 Tf ( word on the first line) Tj T* \
+            (and a square m) Tj /F1 7 Tf 4 Ts (2) Tj 0 Ts /F1 10 Tf ( on the second.) Tj ET";
+        let path = temp("text-forced.pdf", &crate::content::tests::pdf_with_fonts(src, &[HELV, HELV_BOLD]));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert_eq!(p.lines.len(), 2, "{:?}", p.text);
+        let (e, set) = s.block_for(0, &p.id, &p.text, None, |e| e.force = true);
+        assert_eq!(set.kept, vec![false, false]);
+        put_edit(&mut s, e);
+        let out = path.with_file_name("text-forced-saved.pdf");
+        s.save(&out).unwrap();
+        // Every old glyph left: the lines were written again.
+        let q = read_back(&out).remove(0);
+        assert_eq!(q.text, p.text);
+        let strip = |v: Vec<(String, RunLook)>| -> Vec<(String, RunLook)> {
+            v.into_iter().map(|(t, l)| (t, RunLook { own: None, rise: (l.rise * 2.0).round() / 2.0, ..l })).collect()
+        };
+        assert_eq!(strip(span_texts(&q)), strip(span_texts(&p)));
+    }
+
+    #[test]
+    fn a_fallback_in_a_small_span_takes_its_size() {
+        let src = b"BT /F1 12 Tf 72 700 Td (Big words ) Tj /F1 7 Tf (small) Tj /F1 12 Tf ( end here) Tj ET";
+        let s = session_of("text-small-fallback.pdf", src);
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let text = p.text.replace("small", "sma\u{15F}ll");
+        let (_, set) = s.block_for(0, &p.id, &text, None, |_| {});
+        let SetLines::Own(lines) = &set.lines else { panic!("set in the file's font") };
+        let pieces: Vec<&Piece> =
+            lines.iter().flat_map(|l| l.words.iter()).flat_map(|(_, w)| w.pieces.iter().map(|p| &p.1)).collect();
+        let face = pieces
+            .iter()
+            .find_map(|p| match p {
+                Piece::Face { size, glyphs, look, .. } if glyphs.iter().any(|g| g.text == "\u{15F}") => {
+                    Some((*size, *look))
+                }
+                _ => None,
+            })
+            .expect("the letter falls back");
+        assert_eq!(set.looks[face.1 as usize].size, 7.0);
+        let scale = face.0 / 7.0;
+        assert!((0.8..=1.25).contains(&scale), "7 pt times the match scale: {}", face.0);
+        // The small span's own letters are set at 7 pt as well.
+        assert!(pieces.iter().any(|p| matches!(p, Piece::Own { look, .. } if set.looks[*look as usize].size == 7.0)));
+    }
+
+    #[test]
+    fn a_span_set_bold_leaves_its_own_font() {
+        let s = session_of("text-span-bold.pdf", b"BT /F1 10 Tf 72 700 Td (The quick brown fox) Tj ET");
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let a = p.text.find("quick").unwrap() as u32;
+        let format = SpanFormat { start: a, end: a + 5, patch: StylePatch { bold: Some(true), ..Default::default() } };
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |e| *e = e.formatted(&format));
+        let SetLines::Own(lines) = &set.lines else { panic!("the block stays on the file's font") };
+        let Some(arial_bold) = crate::textedit::fonts::installed::FamilySource::new("Arial", true, false) else {
+            eprintln!("Arial is not installed: skipped");
+            return;
+        };
+        for (_, w) in lines.iter().flat_map(|l| l.words.iter()) {
+            for (_, piece) in &w.pieces {
+                match piece {
+                    Piece::Face { font, look, .. } => {
+                        assert_eq!(w.text, "quick", "only the bold word leaves the file's font");
+                        assert!(set.looks[*look as usize].bold);
+                        assert_eq!(*font, arial_bold.id, "the installed bold family");
+                    }
+                    Piece::Own { look, .. } => {
+                        assert_ne!(w.text, "quick");
+                        assert!(!set.looks[*look as usize].bold);
+                    }
+                }
+            }
+        }
+    }
+
+    const HELV_BOLD: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>";
+
+    /// The text of each of `p`'s spans, with its look.
+    fn span_texts(p: &Paragraph) -> Vec<(String, RunLook)> {
+        let units: Vec<u16> = p.text.encode_utf16().collect();
+        p.spans
+            .iter()
+            .map(|s| (String::from_utf16_lossy(&units[s.start as usize..s.end as usize]), s.look.clone()))
+            .collect()
+    }
+
+    /// The paragraphs of the first page of `path`, read again from the file.
+    fn read_back(path: &std::path::Path) -> Vec<Paragraph> {
+        crate::Session::open(path).unwrap().paragraphs(0).unwrap()
+    }
+
+    #[test]
+    fn a_bold_word_survives_a_sentence_rewrite() {
+        let src = b"BT /F1 12 Tf 72 700 Td (A ) Tj /F2 12 Tf (bold) Tj /F1 12 Tf ( word here. Plain end.) Tj ET";
+        let path = temp("text-bold-rewrite.pdf", &crate::content::tests::pdf_with_fonts(src, &[HELV, HELV_BOLD]));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert!(p.mixed, "{:?}", span_texts(&p));
+        let text = p.text.replace("Plain end.", "New plain ending text.");
+        s.set_paragraph_text(0, &p.id, &text).unwrap();
+        let out = path.with_file_name("text-bold-rewrite-saved.pdf");
+        s.save(&out).unwrap();
+        let q = read_back(&out).into_iter().find(|q| q.text.starts_with("A bold")).unwrap();
+        assert_eq!(q.text, text);
+        let spans = span_texts(&q);
+        let bold: Vec<&(String, RunLook)> = spans.iter().filter(|(_, l)| l.bold).collect();
+        assert_eq!(bold.len(), 1, "{spans:?}");
+        assert_eq!(bold[0].0, "bold");
+        assert_eq!(bold[0].1.pdf_font, "Helvetica-Bold");
+        assert!(spans.iter().filter(|(_, l)| !l.bold).all(|(_, l)| l.pdf_font == "Helvetica"), "{spans:?}");
+    }
+
+    #[test]
+    fn a_spot_colour_survives_on_a_changed_line() {
+        let src = b"/CS0 cs 1 scn BT /F1 12 Tf 72 700 Td (Spot words here) Tj ET";
+        let path = temp("text-spot.pdf", &crate::textedit::spans::tests::with_spot(src));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        s.set_paragraph_text(0, &p.id, "Spot words there").unwrap();
+        let out = path.with_file_name("text-spot-saved.pdf");
+        s.save(&out).unwrap();
+        let f = PdfFile::open(FileSource::open(&out).unwrap()).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        let ops = String::from_utf8_lossy(c.data.last().unwrap()).into_owned();
+        assert!(ops.contains("/CS0 cs 1 scn"), "{ops}");
+        assert!(!ops.contains(" rg"), "{ops}");
+        let q = read_back(&out).remove(0);
+        assert_eq!(q.text, "Spot words there");
+        assert!(q.spans.iter().all(|s| s.look.paint.as_ref().is_some_and(|p| p.space == "CS0")), "{:?}", q.spans);
+    }
+
+    #[test]
+    fn a_superscript_keeps_its_rise_on_a_new_line() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (The room measures about forty m) Tj /F1 7 Tf 4 Ts (2) Tj 0 Ts \
+            /F1 10 Tf T* (and it has two windows.) Tj ET";
+        let path = temp("text-sup-wrap.pdf", &pdf_with(src, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert_eq!(p.lines.len(), 2, "{:?}", p.text);
+        assert!(span_texts(&p).iter().any(|(t, l)| t == "2" && (l.rise - 4.0).abs() < 0.01), "{:?}", span_texts(&p));
+        let text = p.text.replace("about", "nearly about");
+        s.set_paragraph_text(0, &p.id, &text).unwrap();
+        let out = path.with_file_name("text-sup-wrap-saved.pdf");
+        s.save(&out).unwrap();
+        // The "2" is now on the second line, raised above it.
+        let two = glyphs_of(&out).into_iter().find(|g| g.0 == "2").unwrap();
+        assert!((two.2 - 692.0).abs() < 0.5, "on the second line, raised: {two:?}");
+        let q = read_back(&out).remove(0);
+        assert_eq!(q.text, text);
+        let spans = span_texts(&q);
+        let sup = spans.iter().find(|(t, _)| t == "2").unwrap_or_else(|| panic!("{spans:?}"));
+        assert!((sup.1.rise - 4.0).abs() < 0.5 && (sup.1.size - 7.0).abs() < 0.01, "{spans:?}");
+    }
+
+    #[test]
+    fn a_format_across_lines_sets_both() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (alpha beta gamma delta epsilon zeta) Tj T* (eta theta iota kappa lambda mu nu) Tj T* (xi omicron pi rho) Tj ET";
+        let s = session_of("text-format-lines.pdf", src);
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert_eq!(p.lines.len(), 3, "{:?}", p.text);
+        let a = p.text.find("zeta").unwrap();
+        let b = p.text.find(" eta").unwrap() + " eta".len();
+        let format = SpanFormat {
+            start: byte_to_utf16(&p.text, a),
+            end: byte_to_utf16(&p.text, b),
+            patch: StylePatch { italic: Some(true), ..Default::default() },
+        };
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |e| *e = e.formatted(&format));
+        assert_eq!(set.kept, vec![false, false, true]);
+        // Unformatted, every line is kept.
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |_| {});
+        assert_eq!(set.kept, vec![true, true, true]);
+    }
+
+    /// A one-page PDF drawing `content` with `fonts` (edits_text subsets).
+    pub(crate) fn pdf_of(content: &str, fonts: &[(String, edits_text::PdfFont)]) -> Vec<u8> {
+        use crate::pdf::object::write;
+        let mut objs: Vec<Obj> = vec![Obj::Null; 3];
+        objs.push(Obj::Stream(crate::pdf::Dict::default(), content.as_bytes().to_vec()));
+        let mut font_dict = crate::pdf::Dict::default();
+        for (name, f) in fonts {
+            let r = crate::session::font_objects(f, true, &mut |o| {
+                objs.push(o);
+                (objs.len() as u32, 0)
+            });
+            font_dict.set(name.as_bytes(), Obj::Ref(r));
+        }
+        let parse = |s: &str| crate::pdf::object::parse(s.as_bytes(), &mut 0).unwrap();
+        objs[0] = parse("<< /Type /Catalog /Pages 2 0 R >>");
+        objs[1] = parse("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        let mut page = parse("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>");
+        if let Obj::Dict(d) = &mut page {
+            let mut res = crate::pdf::Dict::default();
+            res.set(b"Font", Obj::Dict(font_dict));
+            d.set(b"Resources", Obj::Dict(res));
+        }
+        objs[2] = page;
+        let mut b = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(b.len());
+            b.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            write(o, &mut b);
+            b.extend_from_slice(b"\nendobj\n");
+        }
+        let x = b.len();
+        b.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+        for o in offs {
+            b.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+        }
+        b.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF", objs.len() + 1).as_bytes(),
+        );
+        b
+    }
+
+    #[test]
+    fn a_bold_arabic_word_stays_bold() {
+        let w = |cs: &[u32]| cs.iter().map(|&c| char::from_u32(c).unwrap()).collect::<String>();
+        let (salam, kitab, madrasa, bayt, qalam) = (
+            w(&[0x633, 0x644, 0x627, 0x645]),
+            w(&[0x643, 0x62A, 0x627, 0x628]),
+            w(&[0x645, 0x62F, 0x631, 0x633, 0x629]),
+            w(&[0x628, 0x64A, 0x62A]),
+            w(&[0x642, 0x644, 0x645]),
+        );
+        let text = format!("{salam} {kitab} {madrasa} {bayt}");
+        let at = text.find(&kitab).unwrap();
+        let style = edits_text::Style {
+            font: edits_text::DEFAULT_FONT,
+            size: 12.0,
+            line_height: 1.5,
+            align: edits_text::Align::Right,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let bold = edits_text::FontSpan {
+            range: at..at + kitab.len(),
+            font: edits_text::DEFAULT_BOLD,
+            scale: 1.0,
+            rise: 0.0,
+            look: 0,
+        };
+        let lay = edits_text::layout_runs(&text, &[bold], &style, 300.0);
+        let paints = [edits_text::paint([0.0; 3])];
+        let blocks = [(&lay, 200.0, 712.0, 300.0, &paints[..])];
+        let (ops, fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        let path = temp("text-arabic-bold.pdf", &pdf_of(&ops[0], &fonts));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert!(p.style.rtl && p.text == text, "{:?}", p.text);
+        assert!(span_texts(&p).iter().any(|(t, l)| t == &kitab && l.bold), "{:?}", span_texts(&p));
+        let new = text.replace(&bayt, &qalam);
+        s.set_paragraph_text(0, &p.id, &new).unwrap();
+        let out = path.with_file_name("text-arabic-bold-saved.pdf");
+        s.save(&out).unwrap();
+        let q = read_back(&out).remove(0);
+        assert_eq!(q.text, new, "in logical order");
+        let spans = span_texts(&q);
+        let bold: Vec<&(String, RunLook)> = spans.iter().filter(|(_, l)| l.bold).collect();
+        assert_eq!(bold.len(), 1, "{spans:?}");
+        assert_eq!(bold[0].0, kitab, "{spans:?}");
+        assert!(bold[0].1.pdf_font.contains("Bold"), "{spans:?}");
+        assert!(spans.iter().filter(|(_, l)| !l.bold).all(|(_, l)| !l.pdf_font.contains("Bold")), "{spans:?}");
     }
 }

@@ -15,7 +15,8 @@ use edits_text::Script;
 use self::installed::{Class, FamilySource, class_of};
 use self::metric::metric_families;
 use self::own::{OwnFont, OwnSource};
-use crate::session::{ParaStyle, Substitution};
+use super::spans::RunLook;
+use crate::session::Substitution;
 
 /// Whether a source can draw a character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,13 +129,13 @@ impl FontResolver {
         FontResolver { sources, faces, heights, bold, italic }
     }
 
-    /// The chain for a block (spec 5.3): the file's own font, the
-    /// paragraph's family, families with the same metrics, the nearest
-    /// installed font for each script of `text`, then Plex. Sources that
-    /// are not installed or may not be embedded are left out, and so is a
-    /// face already in the chain.
-    pub(crate) fn for_block(own: Option<Arc<OwnFont>>, style: &ParaStyle, text: &str) -> FontResolver {
-        let (bold, italic) = (style.bold, style.italic);
+    /// The chain for text in `look` (spec 5.3): the file's own font (not
+    /// in a right-to-left block), the look's family, families with the same
+    /// metrics, the nearest installed font for each script of `text`, then
+    /// Plex. Sources that are not installed or may not be embedded are left
+    /// out, and so is a face already in the chain.
+    pub(crate) fn for_look(own: Option<Arc<OwnFont>>, look: &RunLook, rtl: bool, text: &str) -> FontResolver {
+        let (bold, italic) = (look.bold, look.italic);
         let mut sources: Vec<Box<dyn FontSource>> = Vec::new();
         let mut faces: Vec<FaceRef> = Vec::new();
         let mut add = |source: Box<dyn FontSource>| {
@@ -144,21 +145,21 @@ impl FontResolver {
                 sources.push(source);
             }
         };
-        if let Some(own) = own {
+        if let Some(own) = own.filter(|_| !rtl) {
             add(Box::new(OwnSource(own)));
         }
-        if let Some(s) = FamilySource::new(&style.family, bold, italic) {
+        if let Some(s) = FamilySource::new(&look.family, bold, italic) {
             add(Box::new(s));
         }
-        for family in metric_families(&style.pdf_font) {
-            if family.eq_ignore_ascii_case(&style.family) {
+        for family in metric_families(&look.pdf_font) {
+            if family.eq_ignore_ascii_case(&look.family) {
                 continue;
             }
             if let Some(s) = FamilySource::new(family, bold, italic) {
                 add(Box::new(s));
             }
         }
-        let class: Class = class_of(&style.pdf_font);
+        let class: Class = class_of(&look.pdf_font);
         let mut scripts: Vec<Script> = Vec::new();
         for c in text.chars() {
             let s = edits_text::script_of(c);
@@ -166,7 +167,7 @@ impl FontResolver {
                 continue;
             }
             scripts.push(s);
-            let Some((id, family)) = script::nearest(s, class, text, style.size, 0.0) else { continue };
+            let Some((id, family)) = script::nearest(s, class, text, look.size, 0.0) else { continue };
             // The family's face of the paragraph's style, when it has one.
             let source = FamilySource::new(&family, bold, italic).unwrap_or(FamilySource { id, family });
             add(Box::new(source));
@@ -226,6 +227,14 @@ impl FontResolver {
             (self.heights[0].0, self.heights[source].0)
         };
         match_scale(want, have)
+    }
+
+    /// The file's own font, when it is the chain's first source.
+    pub(crate) fn own(&self) -> Option<&Arc<OwnFont>> {
+        match self.faces.first() {
+            Some(FaceRef::Own(o)) => Some(o),
+            _ => None,
+        }
     }
 
     /// The face of source `source` (the last one for an index beyond).
@@ -362,7 +371,8 @@ mod tests {
     #[test]
     fn a_source_that_cannot_load_is_left_out() {
         assert!(installed::FamilySource::new("No Such Font", false, false).is_none());
-        let r = FontResolver::for_block(None, &style_with_family("No Such Font"), "abc");
+        let style = style_with_family("No Such Font");
+        let r = FontResolver::for_look(None, &crate::textedit::spans::look_of_style(&style), false, "abc");
         let last = r.sources.len() - 1;
         assert!(
             matches!(r.face(last), FaceRef::Face { id, .. } if id == edits_text::DEFAULT_FONT),

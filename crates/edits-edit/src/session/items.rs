@@ -24,7 +24,7 @@ use crate::pdf::{Dict, Obj, PdfFile, Ref, Source};
 pub type Rgb = [f32; 3];
 
 /// A text block: layout, left, top, width, colour.
-type Block = (edits_text::Layout, f32, f32, f32, Rgb);
+use crate::textedit::write::{Block, block_refs, rgb};
 
 /// How text in an item is set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -403,7 +403,7 @@ pub(super) fn draw(items: &[Item]) -> Drawn {
                 }
                 d.ops.push(Some(s));
                 let lay = edits_text::layout_with(&t.text, &t.style.style(), (w - 2.0 * t.padding).max(1.0));
-                text(&mut d, vec![(lay, t.padding, h - t.padding, w - 2.0 * t.padding, t.style.color())]);
+                text(&mut d, vec![(lay, t.padding, h - t.padding, w - 2.0 * t.padding, rgb(t.style.color()))]);
                 s = String::new();
             }
             ItemKind::Image { image } => {
@@ -498,7 +498,7 @@ pub(super) fn draw(items: &[Item]) -> Drawn {
                         let Some(cw) = t.widths.get(c) else { continue };
                         let inner = (cw - 2.0 * t.padding).max(1.0);
                         let lay = edits_text::layout_with(cell, &style, inner);
-                        blocks.push((lay, lefts[c] + t.padding, top - t.padding, inner, st.color()));
+                        blocks.push((lay, lefts[c] + t.padding, top - t.padding, inner, rgb(st.color())));
                     }
                     top -= heights.get(r).copied().unwrap_or(0.0);
                 }
@@ -521,16 +521,8 @@ impl Session {
     /// is in `out.objects`, and its items) into those pages.
     pub(super) fn draw_items(&self, pages: &[(usize, Arc<Vec<Item>>)], out: &mut Out) {
         let drawn: Vec<Drawn> = pages.iter().map(|(_, items)| draw(items)).collect();
-        let paints: Vec<Vec<[String; 1]>> = drawn
-            .iter()
-            .flat_map(|d| d.parts.iter().map(|p| p.iter().map(|b| [edits_text::paint(b.4)]).collect()))
-            .collect();
-        let owned: Vec<Vec<edits_text::BlockRef>> = drawn
-            .iter()
-            .flat_map(|d| d.parts.iter())
-            .zip(&paints)
-            .map(|(p, ps)| p.iter().zip(ps).map(|(b, c)| (&b.0, b.1, b.2, b.3, &c[..])).collect())
-            .collect();
+        let owned: Vec<Vec<edits_text::BlockRef>> =
+            drawn.iter().flat_map(|d| d.parts.iter()).map(|p| block_refs(p)).collect();
         let refs: Vec<&edits_text::Blocks> = owned.iter().map(|p| p.as_slice()).collect();
         let (texts, fonts) = edits_text::pdf_text_fonts(&refs, FONT_RES);
         let fonts: Vec<(String, Ref)> =

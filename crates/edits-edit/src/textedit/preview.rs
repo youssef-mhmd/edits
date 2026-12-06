@@ -14,7 +14,8 @@ use crate::pdf::copy::{Copier, place};
 use crate::pdf::object::write;
 use crate::pdf::{Dict, Obj, PdfError, PdfFile, Ref, Source};
 
-use super::write::pdf_name;
+use super::spans::LookPaint;
+use super::write::{num, paint_of, pdf_name};
 
 /// What every snippet of a block shares: the copied objects written out,
 /// the resources with their values, and the page's boxes.
@@ -148,9 +149,25 @@ impl SnippetBase {
     }
 
     /// The operators that set fill `p`: g, rg or k for device colours,
-    /// else its colour space (copied) and operands. `fill`, as RGB, when
-    /// its space or pattern was not copied.
+    /// else its colour space (copied) and operands (`write::paint_of`).
+    /// `fill`, as RGB, when its space or pattern was not copied.
     fn paint_ops(&self, p: &Paint, fill: [f32; 3]) -> String {
+        let copied = |list: &[(Vec<u8>, Obj)], k: &[u8]| list.iter().any(|(n, _)| n == k);
+        let numbers: Option<Vec<f32>> = p.args.iter().map(Obj::as_f32).collect();
+        if let Some(args) = numbers.filter(|_| p.space != b"Pattern") {
+            let space =
+                if p.space.is_empty() { "DeviceGray".into() } else { String::from_utf8_lossy(&p.space).into_owned() };
+            // No operands: the space's initial colour.
+            let args = match (space.as_str(), args.is_empty()) {
+                ("DeviceGray", true) => vec![0.0],
+                ("DeviceRGB", true) => vec![0.0; 3],
+                ("DeviceCMYK", true) => vec![0.0, 0.0, 0.0, 1.0],
+                _ => args,
+            };
+            let paint = LookPaint { space, args };
+            return format!("{}\n", paint_of(&paint, fill, &|k| copied(&self.spaces, k.as_bytes())));
+        }
+        // A pattern: its space and its name, when both were copied.
         let args = |a: &[Obj]| {
             let mut out = Vec::new();
             for (i, o) in a.iter().enumerate() {
@@ -161,28 +178,13 @@ impl SnippetBase {
             }
             String::from_utf8_lossy(&out).into_owned()
         };
-        let numeric = p.args.iter().all(|a| a.as_f32().is_some());
-        let copied = |list: &[(Vec<u8>, Obj)], k: &[u8]| list.iter().any(|(n, _)| n == k);
         let patterns_ok = p.args.iter().all(|a| match a {
             Obj::Name(n) => copied(&self.patterns, n),
             _ => true,
         });
-        let op = match (p.space.as_slice(), p.args.len()) {
-            (b"" | b"DeviceGray", 0) => return "0 g\n".into(),
-            (b"DeviceRGB", 0) => return "0 0 0 rg\n".into(),
-            (b"DeviceCMYK", 0) => return "0 0 0 1 k\n".into(),
-            (b"" | b"DeviceGray", 1) if numeric => "g",
-            (b"DeviceRGB", 3) if numeric => "rg",
-            (b"DeviceCMYK", 4) if numeric => "k",
-            _ => "",
-        };
-        if !op.is_empty() {
-            return format!("{} {op}\n", args(&p.args));
-        }
         let known = device_space(&p.space) || copied(&self.spaces, &p.space);
         if p.space.is_empty() || !known || !patterns_ok {
-            let [r, g, b] = fill;
-            return format!("{} {} {} rg\n", num(r as f64, 4), num(g as f64, 4), num(b as f64, 4));
+            return format!("{}\n", edits_text::paint(fill));
         }
         if p.args.is_empty() {
             format!("{} cs\n", pdf_name(&p.space))
@@ -190,14 +192,11 @@ impl SnippetBase {
             format!("{} cs {} scn\n", pdf_name(&p.space), args(&p.args))
         }
     }
-}
 
-/// A number for content operators: `places` decimals, trimmed.
-fn num(v: f64, places: usize) -> String {
-    let v = if v.is_finite() { v } else { 0.0 };
-    let s = format!("{v:.places$}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" || s.is_empty() { "0".into() } else { s.into() }
+    /// /ColorSpace `k` was copied (a paint in it can be set).
+    pub(crate) fn has_space(&self, k: &str) -> bool {
+        self.spaces.iter().any(|(n, _)| n == k.as_bytes())
+    }
 }
 
 /// Kept lines, glyph by glyph: `BT /key 1 Tf <fill> <Tr> a b c d x y Tm
