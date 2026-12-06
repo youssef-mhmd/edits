@@ -319,7 +319,10 @@ pub(crate) fn own_layout(
                 let first = k == 0 || orig.get(k - 1).is_some_and(|o| o.forced);
                 let need = words.iter().map(|w| w.width).sum::<f32>() + spaced(&words, tightest);
                 let room = style.width.max(1.0) - if first { style.indent } else { 0.0 };
-                if need > room + 0.01 {
+                // A line with the file's text and looks fitted there: measured with
+                // the font's rounded widths it may not seem to.
+                let as_file = orig_looks.get(k).is_some_and(|o| o.text == t.text && o.looks == t.looks);
+                if need > room + 0.01 && !as_file {
                     return None;
                 }
                 let last = k + 1 == fixed.len() || orig.get(k).is_some_and(|o| o.forced);

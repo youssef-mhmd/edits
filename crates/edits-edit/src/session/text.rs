@@ -936,6 +936,20 @@ impl Session {
             if let Some(fx) = fixed {
                 let joined = Styled::join(fx);
                 let mut lay = edits_text::layout_runs(&joined.text, &font_spans(&joined, false), &style, width);
+                if lay.lines.len() != fx.len() {
+                    // A line with the file's text and looks fitted there,
+                    // whatever the installed face measures: unwrapped, the
+                    // breaks are the file's when every other line fits.
+                    let free = edits_text::layout_runs(&joined.text, &font_spans(&joined, false), &style, 1.0e6);
+                    let fits = free.lines.len() == fx.len()
+                        && free.lines.iter().zip(fx.iter()).enumerate().all(|(k, (l, t))| {
+                            l.width <= width + 0.01
+                                || orig_looks.get(k).is_some_and(|o| o.text == t.text && o.looks == t.looks)
+                        });
+                    if fits {
+                        lay = free;
+                    }
+                }
                 if lay.lines.len() == fx.len() {
                     for (k, line) in lay.lines.iter_mut().enumerate() {
                         line.first = k == 0 || e.lines.get(k - 1).is_some_and(|o| o.forced);
@@ -957,14 +971,17 @@ impl Session {
             None => SetLines::Installed(installed(fixed.as_deref())),
         };
         let texts: Vec<String> = match &lines {
-            // In reading order (glyphs are in visual order).
+            // In reading order (glyphs are in visual order). A glyph's text
+            // is the text it was shaped from, so a bracket drawn mirrored
+            // already reads as it should: the order only, no mirroring.
             SetLines::Installed(lay) => lay
                 .lines
                 .iter()
                 .map(|l| {
                     let units: Vec<String> =
                         l.glyphs.iter().filter(|g| !g.text.is_empty()).map(|g| g.text.clone()).collect();
-                    crate::content::layout::reading_order(&units)
+                    let (order, _) = crate::content::layout::reading_permutation(&units);
+                    order.iter().map(|&u| units[u].as_str()).collect()
                 })
                 .collect(),
             SetLines::Own(own_lines) => own_lines.iter().map(|l| l.text.clone()).collect(),
@@ -1477,6 +1494,24 @@ pub(crate) mod tests {
         assert_eq!(cid.name(b"Subtype"), Some(&b"CIDFontType2"[..]));
         let desc = dict(cid.get(b"FontDescriptor").unwrap());
         assert!(desc.get(b"FontFile2").is_some(), "the program is embedded");
+    }
+
+    #[test]
+    fn unchanged_lines_tighter_than_the_font_measures_are_kept() {
+        // Justified lines the file set with less room than the font's
+        // widths give: unchanged, they keep the file's breaks and are kept.
+        let src = b"BT /F1 10 Tf -0.6 Tc 72 700 Td (aaaa aaaa aaaa aaaa) Tj ET \
+            BT /F1 10 Tf -0.6 Tc 72 688 Td (bbbb bbbb bbbb bbbb) Tj ET BT /F1 10 Tf 72 676 Td (end) Tj ET";
+        let path = temp("text-tight-kept.pdf", &pdf_with(src, HELV));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert_eq!(p.lines.len(), 3, "{:?}", p.text);
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |_| {});
+        assert_eq!(set.kept, vec![true, true, true], "{:?} {:?}", p.style.align, set.texts);
+        // A change in the last line keeps the others too.
+        let text = p.text.replace("end", "fin");
+        let (_, set) = s.block_for(0, &p.id, &text, None, |_| {});
+        assert_eq!(set.kept, vec![true, true, false], "{:?}", set.texts);
     }
 
     #[test]
@@ -2513,6 +2548,79 @@ pub(crate) mod tests {
             format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF", objs.len() + 1).as_bytes(),
         );
         b
+    }
+
+    #[test]
+    fn an_unchanged_arabic_line_wider_in_the_installed_face_is_kept() {
+        // A line set in Plex but named Tahoma, which measures it wider than
+        // the room it took; the line cannot grow (text on both sides).
+        // Unchanged, it is not broken again: it is kept.
+        let w = |cs: &[u32]| cs.iter().map(|&c| char::from_u32(c).unwrap()).collect::<String>();
+        let words = [
+            w(&[0x633, 0x644, 0x627, 0x645]),
+            w(&[0x643, 0x62A, 0x627, 0x628]),
+            w(&[0x645, 0x62F, 0x631, 0x633, 0x629]),
+        ];
+        let text = (0..6).map(|i| words[i % 3].as_str()).collect::<Vec<_>>().join(" ");
+        let style = edits_text::Style {
+            font: edits_text::DEFAULT_FONT,
+            size: 12.0,
+            line_height: 1.5,
+            align: edits_text::Align::Right,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let lay = edits_text::layout_runs(&text, &[], &style, 0.0);
+        assert_eq!(lay.lines.len(), 1);
+        let paints = [edits_text::paint([0.0; 3])];
+        let blocks = [(&lay, 200.0, 712.0, lay.width, &paints[..])];
+        let (ops, mut fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        fonts[0].1.base_font = "ABCDEF+Tahoma".into();
+        let path = temp("text-arabic-wide-kept.pdf", &pdf_of(&ops[0], &fonts));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert!(p.style.rtl && p.text == text, "{:?}", p.text);
+        if p.style.family != "Tahoma" {
+            return; // Tahoma is not installed here.
+        }
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |_| {});
+        assert!(matches!(set.lines, SetLines::Installed(_)));
+        assert_eq!(set.kept, vec![true], "{:?}", set.texts);
+    }
+
+    #[test]
+    fn an_unchanged_arabic_line_with_brackets_is_kept() {
+        // Brackets in right-to-left text are drawn mirrored; the installed
+        // path's line text must still read as the file's.
+        let w = |cs: &[u32]| cs.iter().map(|&c| char::from_u32(c).unwrap()).collect::<String>();
+        let text = format!(
+            "{} ({}) \u{BB}{}\u{AB}",
+            w(&[0x633, 0x644, 0x627, 0x645]),
+            w(&[0x643, 0x62A, 0x627, 0x628]),
+            w(&[0x645, 0x62F, 0x631, 0x633])
+        );
+        let style = edits_text::Style {
+            font: edits_text::DEFAULT_FONT,
+            size: 12.0,
+            line_height: 1.5,
+            align: edits_text::Align::Right,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let lay = edits_text::layout_runs(&text, &[], &style, 0.0);
+        let paints = [edits_text::paint([0.0; 3])];
+        let blocks = [(&lay, 200.0, 712.0, lay.width, &paints[..])];
+        let (ops, fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        let path = temp("text-arabic-brackets-kept.pdf", &pdf_of(&ops[0], &fonts));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |_| {});
+        if matches!(set.lines, SetLines::Installed(_)) {
+            assert_eq!(set.kept, vec![true], "{:?} for {:?}", set.texts, p.text);
+        }
+        // Set again, the line reads as it did.
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |e| e.force = true);
+        assert_eq!(set.texts, vec![p.text.clone()]);
     }
 
     #[test]
