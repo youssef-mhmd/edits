@@ -13,6 +13,15 @@ const THAI: [&[&str]; 3] = [&["Leelawadee UI", "Tahoma"], &["Leelawadee UI", "Ta
 const CJK: &[&str] = &["Microsoft YaHei", "Yu Gothic", "Malgun Gothic", "SimSun"];
 const OTHER: &[&str] = &["Segoe UI", "Arial"];
 
+/// Installed fonts for symbols and pictographs (`is_symbol`), best first.
+pub(crate) const SYMBOLS: &[&str] = &["Segoe UI Symbol", "Segoe UI Emoji", "Arial Unicode MS"];
+
+/// `c` is a symbol or pictograph of the blocks text fonts rarely have:
+/// arrows, mathematical and technical signs, shapes, dingbats, and emoji.
+pub(crate) fn is_symbol(c: char) -> bool {
+    matches!(c as u32, 0x2190..=0x2BFF | 0x1F000..=0x1FAFF)
+}
+
 /// The installed families to try for `script` in `class`, best first.
 pub(crate) fn candidates(script: Script, class: Class) -> &'static [&'static str] {
     let by_class = |t: &[&'static [&'static str]; 3]| match class {

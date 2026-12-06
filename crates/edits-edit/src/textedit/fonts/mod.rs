@@ -172,6 +172,15 @@ impl FontResolver {
             let source = FamilySource::new(&family, bold, italic).unwrap_or(FamilySource { id, family });
             add(Box::new(source));
         }
+        // Symbols and pictographs belong to no script: installed symbol
+        // fonts, so they are not left to Plex, which has none of them.
+        if text.chars().any(script::is_symbol) {
+            for family in script::SYMBOLS {
+                if let Some(s) = FamilySource::new(family, false, false) {
+                    add(Box::new(s));
+                }
+            }
+        }
         // Plex always ends the chain.
         sources.push(Box::new(FamilySource::plex(bold)));
         FontResolver::new(sources, bold, italic)
@@ -366,6 +375,23 @@ mod tests {
             rtl: false,
             own: None,
         }
+    }
+
+    #[test]
+    fn a_symbol_no_font_of_the_chain_has_is_set_in_a_symbol_font() {
+        // U+270E (a pencil): neither Segoe UI nor Plex draws it.
+        if installed::FamilySource::new("Segoe UI Symbol", false, false).is_none() {
+            return;
+        }
+        let pencil = char::from_u32(0x270E).unwrap();
+        let text = format!("{pencil} ok");
+        let style = style_with_family("Segoe UI");
+        let r = FontResolver::for_look(None, &crate::textedit::spans::look_of_style(&style), true, &text);
+        let runs = r.runs(&text);
+        let face = r.face(runs[0].source);
+        assert!(!matches!(face, FaceRef::Face { id, .. } if id == edits_text::DEFAULT_FONT), "not Plex's .notdef");
+        let ctx = Context { unit: &text[..3], script: Script::Common, bold: false, italic: false };
+        assert_eq!(r.sources[runs[0].source].covers(pencil, &ctx), Coverage::Covered);
     }
 
     #[test]
