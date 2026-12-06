@@ -61,6 +61,9 @@ pub struct Unit {
     /// Indexes into `Line::glyphs`. A letter's marks, the glyphs that are
     /// part of its text and the copies drawn for fake bold belong to it.
     pub glyphs: Vec<usize>,
+    /// For a space: the space glyph drawn there (an index into
+    /// `Line::glyphs`); None for a space put in for a gap.
+    pub space: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -634,6 +637,8 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
     let mut marks: Vec<(String, [f32; 4], usize)> = Vec::new();
     // Each glyph's unit, and the glyphs that are part of another's text.
     let mut glyph_unit: Vec<Option<usize>> = vec![None; glyphs.len()];
+    // Space units drawn as a glyph: the unit, and the glyph.
+    let mut drawn: std::collections::HashMap<usize, usize> = Default::default();
     let mut parts: Vec<usize> = Vec::new();
     // Glyphs drawn again beside another (fake bold), and the glyph they repeat.
     let mut repeats: Vec<(usize, usize)> = Vec::new();
@@ -701,6 +706,7 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
         if space {
             if !text.is_empty() && !text.ends_with(' ') {
                 text.push(' ');
+                drawn.insert(units.len(), k);
                 units.push((" ".into(), g.bbox, Vec::new()));
             }
         } else if g.text.is_empty() {
@@ -794,7 +800,7 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
         if range.start >= lead && range.end <= lead + logical.len() && !t.is_empty() {
             let mut g = units[*u].2.clone();
             g.sort_unstable();
-            spans.push(Unit { range: range.start - lead..range.end - lead, glyphs: g });
+            spans.push(Unit { range: range.start - lead..range.end - lead, glyphs: g, space: drawn.get(u).copied() });
         }
     }
     Line {
@@ -1822,6 +1828,7 @@ mod tests {
             if k == 5 {
                 assert_eq!(&line.logical[u.range.clone()], " ");
                 assert!(u.glyphs.is_empty(), "the space has no glyph");
+                assert_eq!(u.space.map(|j| line.glyphs[j].g), Some(5), "but it names the space drawn there");
             } else {
                 assert_eq!(u.glyphs.len(), 1);
                 assert_eq!(line.logical[u.range.clone()], line.logical[k..k + 1], "unit {k}");
@@ -1885,6 +1892,10 @@ mod tests {
         let bold = lay(b"BT /F1 10 Tf 72 700 Td (o) Tj ET BT /F1 10 Tf 72.3 700 Td (o) Tj ET");
         assert_eq!(unit_view(&bold.lines[0]), vec![("o", 2)]);
         // Spaces the trim cuts off leave no unit.
+        // A space put in for a gap names no glyph.
+        let gap = lay(b"BT /F1 10 Tf 72 700 Td (one) Tj 20 0 Td (two) Tj ET");
+        assert_eq!(gap.lines[0].logical, "one two");
+        assert_eq!(gap.lines[0].units[3].space, None);
         let padded = lay(b"BT /F1 10 Tf 72 700 Td (  ab  ) Tj ET");
         assert_eq!(padded.lines[0].logical, "ab");
         assert_eq!(unit_view(&padded.lines[0]), vec![("a", 1), ("b", 1)]);

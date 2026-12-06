@@ -88,24 +88,24 @@ impl<'a> LookReader<'a> {
         let (bold, italic) = (run.font.bold, run.font.italic);
         let own = self.owns.get(&(run.font.name.clone(), bold, italic)).copied().flatten();
         let (family, _) = self.family(&run.font.name, bold, italic);
-        let fin = |v: f32, or: f32| if v.is_finite() { v } else { or };
         RunLook {
             pdf_font: run.font.name.clone(),
             own,
             family,
             bold,
             italic,
-            size: fin(run.size, 0.0),
-            color: run.fill.map(|v| fin(v, 0.0)),
+            size: milli(run.size, 0.0),
+            color: run.fill.map(|v| milli(v, 0.0)),
             paint: look_paint(&run.paint),
             rise,
-            h_scale: fin(run.state.h_scale as f32, 1.0),
+            h_scale: milli(run.state.h_scale as f32, 1.0),
         }
     }
 
     /// The look of each character of `line`'s logical text: each unit has
     /// its letter's (its first glyph that is not a mark or a part, else its
-    /// first); characters no glyph drew (spaces) are None.
+    /// first), a space the look of the space glyph drawn there; spaces put
+    /// in for gaps are None (`fill_gaps` gives them one).
     fn line(&mut self, line: &Line) -> Vec<Option<usize>> {
         let mut by_byte: Vec<Option<usize>> = vec![None; line.logical.len()];
         for u in &line.units {
@@ -114,7 +114,8 @@ impl<'a> LookReader<'a> {
                 matches!(self.c.elements.get(r.el), Some(Element::Text(run))
                     if run.glyphs.get(r.g).is_some_and(|g| !g.part && !(g.text.chars().all(is_mark) && !g.text.is_empty())))
             });
-            let Some(k) = letter.or(u.glyphs.first().copied()).and_then(|j| self.glyph(line, j)) else { continue };
+            let drawn = letter.or(u.glyphs.first().copied()).or(u.space);
+            let Some(k) = drawn.and_then(|j| self.glyph(line, j)) else { continue };
             for b in u.range.clone() {
                 if let Some(x) = by_byte.get_mut(b) {
                     *x = Some(k);
@@ -141,28 +142,52 @@ fn rise(line: &Line, x: f32, y: f32) -> f32 {
 }
 
 /// A run's colour as the file set it, kept when it can be set again as it
-/// is: device spaces and named colour spaces with numbers. Patterns, and
-/// the initial black, are not.
+/// is: device spaces and named colour spaces with numbers (to a
+/// thousandth). Patterns are not, and black in grey or RGB is the initial
+/// black (None), so runs that look the same have the same look.
 fn look_paint(p: &Paint) -> Option<LookPaint> {
     if p.space.is_empty() || p.space == b"Pattern" {
         return None;
     }
-    let args: Option<Vec<f32>> = p.args.iter().map(|a| a.as_f32().filter(|v| v.is_finite())).collect();
-    Some(LookPaint { space: String::from_utf8_lossy(&p.space).into_owned(), args: args? })
+    let args: Vec<f32> =
+        p.args.iter().map(|a| a.as_f32().filter(|v| v.is_finite()).map(|v| milli(v, 0.0))).collect::<Option<_>>()?;
+    let black = args.iter().all(|v| *v == 0.0);
+    if black && matches!(p.space.as_slice(), b"DeviceGray" | b"DeviceRGB") {
+        return None;
+    }
+    Some(LookPaint { space: String::from_utf8_lossy(&p.space).into_owned(), args })
 }
 
-/// Characters' looks with the gaps filled: from the character before, or
-/// after at the start; `or` when none has one.
-fn filled(looks: &[Option<usize>], or: usize) -> Vec<usize> {
-    let first = looks.iter().flatten().next().copied().unwrap_or(or);
-    let mut last = first;
+/// `v` to a thousandth (`or` when it is not a number), so that looks
+/// compare without the noise of multiplying matrices.
+fn milli(v: f32, or: f32) -> f32 {
+    if v.is_finite() { (v * 1000.0).round() / 1000.0 } else { or }
+}
+
+/// Characters' looks with the gaps (spaces no glyph drew, line joins)
+/// filled: from the character before, unless that one is raised or lowered
+/// and the one after is not (the space after a superscript is the body's);
+/// at the start from the one after; `or` when none has one.
+fn fill_gaps(looks: &[Option<usize>], all: &[RunLook], or: usize) -> Vec<usize> {
+    let mut next: Vec<Option<usize>> = vec![None; looks.len()];
+    let mut after = None;
+    for (i, k) in looks.iter().enumerate().rev() {
+        after = k.or(after);
+        next[i] = after;
+    }
+    let mut before: Option<usize> = None;
     looks
         .iter()
-        .map(|k| {
-            if let Some(k) = k {
-                last = *k;
+        .zip(next)
+        .map(|(k, n)| match (k, before, n) {
+            (Some(k), ..) => {
+                before = Some(*k);
+                *k
             }
-            last
+            (None, Some(p), Some(n)) if all[p].rise != 0.0 && all[n].rise == 0.0 => n,
+            (None, Some(p), _) => p,
+            (None, None, Some(n)) => n,
+            (None, None, None) => or,
         })
         .collect()
 }
@@ -462,8 +487,8 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
         let forced = forced_breaks(&lines, align, right);
         let lines = full;
         let (text, ranges) = join_ranges(lines.iter().map(|l| l.logical.as_str()).zip(forced.iter().copied()));
-        // Each character's look: a line's own, and the look of the line's
-        // end for what joins it to the next.
+        // Each character's look: a line's own; spaces put in for gaps and
+        // what joins a line to the next by `fill_gaps`.
         let mut per_char: Vec<Option<usize>> = vec![None; text.chars().count()];
         for (&(a, b, _), ls) in ranges.iter().zip(&line_looks) {
             for (i, k) in (a..b).zip(ls) {
@@ -475,7 +500,7 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
             Some(k) => k,
             None => looks.push(look_of_style(&style)),
         };
-        let per_char = filled(&per_char, fallback);
+        let per_char = fill_gaps(&per_char, &looks.looks, fallback);
         let spans = from_chars(&text, &looks.looks, &per_char);
         let para = Paragraph {
             id,
@@ -495,10 +520,11 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
         let orig = lines
             .iter()
             .zip(&forced)
-            .zip(&line_looks)
-            .map(|((l, &f), ls)| {
+            .zip(&ranges)
+            .map(|((l, &f), &(a, b, _))| {
+                // The paragraph's looks over the line's characters.
                 let mut line_looks: Vec<RunLook> = Vec::new();
-                for k in filled(ls, fallback) {
+                for &k in per_char.get(a..b).unwrap_or_default() {
                     if line_looks.last() != Some(&looks.looks[k]) {
                         line_looks.push(looks.looks[k].clone());
                     }
@@ -543,6 +569,17 @@ mod tests {
     use crate::content::page_content;
     use crate::content::tests::{HELV, pdf_with};
     use crate::pdf::PdfFile;
+
+    #[test]
+    fn a_position_that_is_not_a_number_has_no_rise() {
+        let f = PdfFile::open(pdf_with(b"BT /F1 10 Tf 72 700 Td (Words) Tj ET", HELV)).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        let line = &layout(&c).lines[0];
+        assert_eq!(rise(line, f32::NAN, f32::NAN), 0.0);
+        assert_eq!(rise(line, 72.0, f32::INFINITY), 0.0);
+        assert_eq!(rise(line, 72.0, 704.0), 4.0);
+        assert_eq!(rise(line, 72.0, 701.0), 0.0, "under 0.15 of the size");
+    }
 
     #[test]
     fn reach_stops_at_text_and_walls() {

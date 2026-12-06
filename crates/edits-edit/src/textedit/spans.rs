@@ -21,7 +21,9 @@ pub struct RunLook {
     /// The font the file used.
     pub pdf_font: String,
     /// A glyph drawn in that font (content stream, operator, glyph), to find
-    /// the font object (`OwnFonts::get`).
+    /// the font object (`OwnFonts::get`). It is any glyph of the font in the
+    /// paragraph (the first read), not one of this span's: every look in
+    /// one font names the same glyph, so runs of it read as one span.
     #[serde(default)]
     pub own: Option<[u32; 3]>,
     /// The installed family the text is set in, and its style.
@@ -186,8 +188,7 @@ mod tests {
         let ps = paragraphs(pdf_with_fonts(src, &[HELV, HELV_BOLD]));
         let p = &ps[0].0;
         assert_eq!(p.text, "A bold word");
-        assert_eq!(p.spans.len(), 3, "{:?}", texts(p));
-        assert_eq!(texts(p)[1].trim(), "bold", "{:?}", texts(p));
+        assert_eq!(texts(p), ["A ", "bold", " word"], "the space drawn in F1 is F1's");
         assert!(p.spans[1].look.bold && !p.spans[0].look.bold && !p.spans[2].look.bold);
         assert!(p.mixed);
         assert!(!p.style.bold, "the block's look is the most used");
@@ -199,12 +200,65 @@ mod tests {
         let src = b"BT /F1 12 Tf 72 700 Td (Area 5 m) Tj /F1 7 Tf 4 Ts (2) Tj 0 Ts /F1 12 Tf ( here) Tj ET";
         let ps = paragraphs(pdf_with(src, HELV));
         let p = &ps[0].0;
-        let k = texts(p).iter().position(|t| t.trim() == "2").unwrap_or_else(|| panic!("{:?}", texts(p)));
-        let look = &p.spans[k].look;
+        assert_eq!(texts(p), ["Area 5 m", "2", " here"]);
+        let look = &p.spans[1].look;
         assert!((3.5..=4.5).contains(&look.rise), "{look:?}");
         assert_eq!(look.size, 7.0);
         assert_eq!(p.spans[0].look.rise, 0.0);
         assert!(p.mixed);
+    }
+
+    #[test]
+    fn a_gap_after_a_superscript_is_the_bodys() {
+        // No space is drawn after the "2": the gap is a space put in.
+        let src = b"BT /F1 12 Tf 72 700 Td (m) Tj /F1 7 Tf 4 Ts (2) Tj 0 Ts /F1 12 Tf [-500 (here)] TJ ET";
+        let ps = paragraphs(pdf_with(src, HELV));
+        let p = &ps[0].0;
+        assert_eq!(texts(p), ["m", "2", " here"]);
+        assert_eq!((p.spans[2].look.size, p.spans[2].look.rise), (12.0, 0.0));
+        assert_eq!(p.spans[2].look, p.spans[0].look);
+    }
+
+    #[test]
+    fn a_superscript_raised_by_tm_reads_as_one() {
+        // As Word writes it: no Ts, the "2" set on its own raised baseline.
+        let src = b"BT /F1 12 Tf 1 0 0 1 72 700 Tm (m) Tj /F1 7 Tf 1 0 0 1 82 704 Tm (2) Tj             /F1 12 Tf 1 0 0 1 86 700 Tm ( here) Tj ET";
+        let ps = paragraphs(pdf_with(src, HELV));
+        let p = &ps[0].0;
+        assert_eq!(texts(p), ["m", "2", " here"]);
+        assert!((p.spans[1].look.rise - 4.0).abs() < 0.01, "{:?}", p.spans[1].look);
+        assert_eq!(p.spans[1].look.size, 7.0);
+    }
+
+    #[test]
+    fn black_set_explicitly_is_the_initial_black() {
+        let src = b"BT /F1 12 Tf 72 700 Td (one ) Tj 0 g (two ) Tj 0 0 0 rg (three) Tj ET";
+        let ps = paragraphs(pdf_with(src, HELV));
+        assert_eq!(ps[0].0.spans.len(), 1, "{:?}", texts(&ps[0].0));
+        assert_eq!(ps[0].0.spans[0].look.paint, None);
+    }
+
+    #[test]
+    fn float_noise_does_not_split_a_look() {
+        // The same 12 pt reached by two matrices: 12 x 1 and 120 x 0.1.
+        let src = b"BT /F1 12 Tf 1 0 0 1 72 700 Tm (one ) Tj /F1 120 Tf 0.1 0 0 0.1 100 700 Tm (two) Tj ET";
+        let ps = paragraphs(pdf_with(src, HELV));
+        assert_eq!(ps[0].0.spans.len(), 1, "{:?}", ps[0].0.spans);
+    }
+
+    #[test]
+    fn odd_runs_read_without_panic() {
+        // A run of size 0, a degenerate matrix and positions that overflow.
+        let srcs: [&[u8]; 3] = [
+            b"BT /F1 12 Tf 72 700 Td (ab) Tj /F1 0 Tf (zero) Tj /F1 12 Tf (cd) Tj ET",
+            b"BT /F1 12 Tf 72 700 Td (ab) Tj 0 0 0 0 0 0 Tm (gone) Tj ET",
+            b"BT /F1 12 Tf 72 700 Td (ab) Tj 1e39 1e39 Td (far) Tj -1e39 -1e39 Td (back) Tj ET",
+        ];
+        for src in srcs {
+            for (p, _) in paragraphs(pdf_with(src, HELV)) {
+                assert!(check(&p.text, &byte_spans(&p)), "{:?} {:?}", p.text, p.spans);
+            }
+        }
     }
 
     #[test]
@@ -229,8 +283,7 @@ mod tests {
         let src = b"BT /F1 12 Tf 72 700 Td (Black ) Tj 1 0 0 rg (red) Tj 0 g ( black again) Tj ET";
         let ps = paragraphs(pdf_with(src, HELV));
         let p = &ps[0].0;
-        assert_eq!(p.spans.len(), 3, "{:?}", texts(p));
-        assert_eq!(texts(p)[1].trim(), "red");
+        assert_eq!(texts(p), ["Black ", "red", " black again"]);
         assert_eq!(p.spans[1].look.color, [1.0, 0.0, 0.0]);
         assert_eq!(p.style.color, [0.0, 0.0, 0.0], "the most used colour");
         assert!(p.mixed);
