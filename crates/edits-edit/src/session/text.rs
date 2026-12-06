@@ -1898,6 +1898,21 @@ pub(crate) mod tests {
         assert!(["Segoe UI", "Tahoma", "Arial"].contains(&kufi.0.as_str()), "{kufi:?}");
     }
 
+    #[test]
+    fn faces_edits_embedded_read_back_under_their_family() {
+        if !cfg!(windows) {
+            return;
+        }
+        // Names as edits_text embeds installed faces, with a subset tag.
+        assert_eq!(family_for("QWERTY+TimesNewRoman-Bold"), ("Times New Roman".to_string(), true));
+        assert_eq!(family_for("QWERTY+SegoeUI-BoldItalic"), ("Segoe UI".to_string(), true));
+        let tnr = arabic_family("QWERTY+TimesNewRoman-Bold", true, false, "سلام عليكم", 12.0, 50.0);
+        assert_eq!(tnr, ("Times New Roman".to_string(), true));
+        // A tagged name from another producer reads the same way.
+        let arial = arabic_family("ABCDEF+Arial-BoldMT", true, false, "سلام عليكم", 12.0, 50.0);
+        assert_eq!(arial, ("Arial".to_string(), true));
+    }
+
     /// A session on a page drawn by `src` in Helvetica.
     fn session_of(name: &str, src: &[u8]) -> crate::Session {
         crate::Session::open(&temp(name, &pdf_with(src, HELV))).unwrap()

@@ -43,7 +43,9 @@ pub struct Font {
     data: &'static [u8],
     /// Index in a font collection (.ttc), 0 otherwise.
     index: u32,
-    /// The PostScript name, as embedded (letters and digits only).
+    /// The name it is embedded under: its family (letters and digits
+    /// only) and style, as `TimesNewRoman-Bold` (`embedded_name`), so a
+    /// reader finds the family again.
     pub name: String,
     pub units_per_em: f32,
     /// Ascent and descent in font units (descent is negative).
@@ -54,21 +56,39 @@ pub struct Font {
     pub bbox: [f32; 4],
 }
 
+/// The name a face is embedded under: its family, letters and digits only
+/// (the typographic family, else the family; English first), then `-Bold`,
+/// `-Italic` or `-BoldItalic` as the face is. Without a family name, its
+/// PostScript name (letters and digits only), else `fallback`.
+fn embedded_name(face: &Face, fallback: &str) -> String {
+    use ttf_parser::name_id::{FAMILY, POST_SCRIPT_NAME, TYPOGRAPHIC_FAMILY};
+    let find = |id: u16| -> Option<String> {
+        let names: Vec<_> = face.names().into_iter().filter(|n| n.name_id == id).collect();
+        let english = names.iter().filter(|n| n.language_id == 0x0409).find_map(|n| n.to_string());
+        english
+            .or_else(|| names.iter().find_map(|n| n.to_string()))
+            .map(|s| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(family) = find(TYPOGRAPHIC_FAMILY).or_else(|| find(FAMILY)) {
+        let style = match (face.is_bold(), face.is_italic()) {
+            (true, true) => "-BoldItalic",
+            (true, false) => "-Bold",
+            (false, true) => "-Italic",
+            (false, false) => "",
+        };
+        return format!("{family}{style}");
+    }
+    find(POST_SCRIPT_NAME).unwrap_or_else(|| fallback.chars().filter(char::is_ascii_alphanumeric).collect())
+}
+
 impl Font {
     fn parse(data: &'static [u8], index: u32, fallback_name: &str) -> Result<Font, String> {
         let face = Face::from_slice(data, index).ok_or("not a font edits can read")?;
         if face.tables().glyf.is_none() {
             return Err("only TrueType fonts can be embedded".into());
         }
-        let name = face
-            .names()
-            .into_iter()
-            .filter(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
-            .find_map(|n| n.to_string())
-            .unwrap_or_else(|| fallback_name.to_string())
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .collect::<String>();
+        let name = embedded_name(&face, fallback_name);
         let b = face.global_bounding_box();
         Ok(Font {
             units_per_em: face.units_per_em() as f32,
@@ -998,6 +1018,24 @@ mod tests {
         let lig: Vec<&Glyph> = glyphs.iter().filter(|g| g.text == "\u{644}\u{627}").collect();
         assert_eq!(lig.len(), 1, "{glyphs:?}");
         assert_eq!(lig[0].cluster, 3);
+    }
+
+    #[test]
+    fn an_installed_face_is_embedded_under_its_family_and_style() {
+        // Any bold installed face: the subset's name is its family, then -Bold.
+        let faces = system::fonts();
+        let Some(face) = faces.iter().find(|f| f.bold && !f.italic) else { return };
+        let Ok(id) = load(&face.path, face.index) else { return };
+        let l = layout_with("ab", &Style { font: id, ..Style::default() }, 0.0);
+        let (_, pdf) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, &[paint([0.0; 3])])]], "F");
+        let family: String = face.family.chars().filter(char::is_ascii_alphanumeric).collect();
+        let base = &pdf.iter().find(|(r, _)| *r == font_res("F", id)).unwrap().1.base_font;
+        let (tag, name) = base.split_once('+').unwrap();
+        assert_eq!(tag.len(), 6);
+        assert!(name.ends_with("-Bold") || name.ends_with("-BoldItalic"), "{base}");
+        assert!(name.to_ascii_lowercase().starts_with(&family.to_ascii_lowercase()), "{base} for {}", face.family);
+        // The bundled font keeps the name earlier versions wrote.
+        assert_eq!(get(DEFAULT_FONT).name, FONT_NAME);
     }
 
     #[test]

@@ -164,10 +164,10 @@ pub(crate) fn arabic_family(
     width: f32,
 ) -> (String, bool) {
     let faces = crate::session::system_fonts();
-    let base = pdf_name.split(['-', ',', '+']).next().unwrap_or(pdf_name);
     let squash = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
-    let mut want = squash(base);
-    for suffix in ["psmt", "mt", "ps", "bold", "regular", "italic"] {
+    // Without a subset tag ("ABCDEF+"), as edits names the faces it embeds.
+    let mut want = squashed(pdf_name);
+    for suffix in ["bold", "regular", "italic"] {
         if want.len() > suffix.len() + 2 && want.ends_with(suffix) {
             want.truncate(want.len() - suffix.len());
         }
