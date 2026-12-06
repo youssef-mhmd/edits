@@ -78,8 +78,11 @@ impl<'a> LookReader<'a> {
         let Some(Element::Text(run)) = self.c.elements.get(r.el) else { return None };
         let g = run.glyphs.get(r.g)?;
         // Arabic letters and marks move up and down as they join (cursive
-        // attachment, stacked forms): that is shaping, not a rise.
-        let rise = if g.text.chars().any(joins) { 0.0 } else { rise(line, g.x, g.y) };
+        // attachment, stacked forms): that is shaping, not a rise. A joined
+        // letter takes its word's rise, the middle of its letters' offsets,
+        // so a few letters moved by shaping do not count but a raised word
+        // does.
+        let rise = if g.text.chars().any(joins) { self.word_rise(line, j) } else { rise(line, g.x, g.y) };
         if let Some(&k) = self.seen.get(&(r.el, rise.to_bits())) {
             return Some(k);
         }
@@ -87,6 +90,39 @@ impl<'a> LookReader<'a> {
         let k = self.push(look);
         self.seen.insert((r.el, rise.to_bits()), k);
         Some(k)
+    }
+
+    /// The rise of the word of joined letters glyph `j` of `line` is in:
+    /// the median of their offsets from the baseline (see `rise`).
+    fn word_rise(&self, line: &Line, j: usize) -> f32 {
+        let text_of = |k: usize| -> Option<(&str, f32, f32)> {
+            let r = line.glyphs.get(k)?;
+            let Some(Element::Text(run)) = self.c.elements.get(r.el) else { return None };
+            let g = run.glyphs.get(r.g)?;
+            Some((g.text.as_str(), g.x, g.y))
+        };
+        // A glyph with no text (a part of a letter) stays in the word.
+        let in_word = |k: usize| text_of(k).is_some_and(|(t, _, _)| t.is_empty() || t.chars().any(joins));
+        let mut a = j;
+        while a > 0 && in_word(a - 1) {
+            a -= 1;
+        }
+        let mut b = j;
+        while in_word(b + 1) {
+            b += 1;
+        }
+        let mut offsets: Vec<f32> = (a..=b)
+            .filter_map(text_of)
+            .filter(|(t, _, _)| t.chars().any(joins))
+            .filter_map(|(_, x, y)| offset(line, x, y))
+            .collect();
+        if offsets.is_empty() {
+            return 0.0;
+        }
+        offsets.sort_by(f32::total_cmp);
+        let n = offsets.len();
+        let m = if n % 2 == 1 { offsets[n / 2] } else { (offsets[n / 2 - 1] + offsets[n / 2]) / 2.0 };
+        at_least(line, m)
     }
 
     fn run_look(&mut self, run: &TextRun, rise: f32) -> RunLook {
@@ -142,11 +178,22 @@ fn joins(c: char) -> bool {
 /// lines only, and only when it is at least 0.15 of the line's size (to a
 /// thousandth of a point).
 fn rise(line: &Line, x: f32, y: f32) -> f32 {
+    offset(line, x, y).map_or(0.0, |r| at_least(line, r))
+}
+
+/// How far a glyph's baseline is above the line's, on upright lines.
+fn offset(line: &Line, x: f32, y: f32) -> Option<f32> {
     let d = line.dir;
     if d[1].atan2(d[0]).to_degrees().round() as i32 != 0 {
-        return 0.0;
+        return None;
     }
     let r = (-d[1] * x + d[0] * y) - line.baseline;
+    r.is_finite().then_some(r)
+}
+
+/// Offset `r` as a rise: 0 below 0.15 of the line's size, else to a
+/// thousandth of a point.
+fn at_least(line: &Line, r: f32) -> f32 {
     if !r.is_finite() || r.abs() < 0.15 * line.size {
         return 0.0;
     }

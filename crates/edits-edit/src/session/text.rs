@@ -2805,4 +2805,54 @@ pub(crate) mod tests {
         assert!(bold[0].1.pdf_font.contains("Bold"), "{spans:?}");
         assert!(spans.iter().filter(|(_, l)| !l.bold).all(|(_, l)| !l.pdf_font.contains("Bold")), "{spans:?}");
     }
+
+    #[test]
+    fn an_arabic_superscript_word_keeps_its_rise() {
+        let w = |cs: &[u32]| cs.iter().map(|&c| char::from_u32(c).unwrap()).collect::<String>();
+        let (salam, kitab, madrasa, bayt, qalam) = (
+            w(&[0x633, 0x644, 0x627, 0x645]),
+            w(&[0x643, 0x62A, 0x627, 0x628]),
+            w(&[0x645, 0x62F, 0x631, 0x633, 0x629]),
+            w(&[0x628, 0x64A, 0x62A]),
+            w(&[0x642, 0x644, 0x645]),
+        );
+        let text = format!("{salam} {kitab} {madrasa} {bayt}");
+        let at = text.find(&kitab).unwrap();
+        let style = edits_text::Style {
+            font: edits_text::DEFAULT_FONT,
+            size: 12.0,
+            line_height: 1.5,
+            align: edits_text::Align::Right,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let raised = edits_text::FontSpan {
+            range: at..at + kitab.len(),
+            font: edits_text::DEFAULT_FONT,
+            scale: 0.65,
+            rise: 4.0,
+            look: 0,
+            h_scale: 1.0,
+        };
+        let lay = edits_text::layout_runs(&text, &[raised], &style, 300.0);
+        let paints = [edits_text::paint([0.0; 3])];
+        let blocks = [(&lay, 200.0, 712.0, 300.0, &paints[..])];
+        let (ops, fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        let path = temp("text-arabic-raised.pdf", &pdf_of(&ops[0], &fonts));
+        let rise_of = |p: &Paragraph, word: &str| {
+            span_texts(p).into_iter().find(|(t, _)| t.contains(word)).map(|(_, l)| l.rise).unwrap_or(f32::NAN)
+        };
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert!((rise_of(&p, &kitab) - 4.0).abs() < 0.1, "{:?}", span_texts(&p));
+        assert_eq!(rise_of(&p, &salam), 0.0, "{:?}", span_texts(&p));
+        // Another word changed, saved and opened again: still raised.
+        let new = text.replace(&bayt, &qalam);
+        s.set_paragraph_text(0, &p.id, &new).unwrap();
+        let out = path.with_file_name("text-arabic-raised-saved.pdf");
+        s.save(&out).unwrap();
+        let q = read_back(&out).remove(0);
+        assert!((rise_of(&q, &kitab) - 4.0).abs() < 0.1, "{:?}", span_texts(&q));
+        assert_eq!(rise_of(&q, &qalam), 0.0, "{:?}", span_texts(&q));
+    }
 }
