@@ -74,7 +74,9 @@ impl<'a> LookReader<'a> {
         let r = *line.glyphs.get(j)?;
         let Some(Element::Text(run)) = self.c.elements.get(r.el) else { return None };
         let g = run.glyphs.get(r.g)?;
-        let rise = rise(line, g.x, g.y);
+        // Arabic letters and marks move up and down as they join (cursive
+        // attachment, stacked forms): that is shaping, not a rise.
+        let rise = if g.text.chars().any(joins) { 0.0 } else { rise(line, g.x, g.y) };
         if let Some(&k) = self.seen.get(&(r.el, rise.to_bits())) {
             return Some(k);
         }
@@ -124,6 +126,13 @@ impl<'a> LookReader<'a> {
         }
         line.logical.char_indices().map(|(b, _)| by_byte[b]).collect()
     }
+}
+
+/// `c` is an Arabic letter or mark (not a digit or punctuation): shaping
+/// moves its glyph up or down.
+fn joins(c: char) -> bool {
+    matches!(c as u32, 0x0621..=0x064A | 0x064B..=0x065F | 0x0670..=0x06D3 | 0x06D5..=0x06ED | 0x06FA..=0x06FF
+        | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC)
 }
 
 /// A glyph's rise: how far its baseline is above the line's, on upright

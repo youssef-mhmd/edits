@@ -2516,6 +2516,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn arabic_letters_shaping_moves_down_read_no_rise() {
+        // Segoe UI Bold draws some joined letters lower (cursive
+        // attachment): written so, the paragraph reads one look, no rise.
+        let Some(face) = edits_text::system::pick(super::super::items::system_fonts(), "Segoe UI", true, false) else {
+            return;
+        };
+        let Ok(font) = edits_text::load(&face.path, face.index) else { return };
+        let w = |cs: &[u32]| cs.iter().map(|&c| char::from_u32(c).unwrap()).collect::<String>();
+        // "al-muwajjah", with its marks, twice, between plain words.
+        let word = w(&[0x627, 0x644, 0x645, 0x64F, 0x648, 0x62C, 0x64E, 0x651, 0x647]);
+        let text = format!("{} {word} {} {word}", w(&[0x633, 0x644, 0x627, 0x645]), w(&[0x643, 0x62A, 0x627, 0x628]));
+        let style = edits_text::Style {
+            font,
+            size: 14.5,
+            line_height: 1.5,
+            align: edits_text::Align::Right,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let lay = edits_text::layout_runs(&text, &[], &style, 0.0);
+        if lay.lines[0].glyphs.iter().all(|g| g.y.abs() < 0.15 * 14.5) {
+            return; // This Segoe UI moves nothing down.
+        }
+        let paints = [edits_text::paint([0.0; 3])];
+        let blocks = [(&lay, 200.0, 712.0, lay.width, &paints[..])];
+        let (ops, fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        let path = temp("text-arabic-shaped-down.pdf", &pdf_of(&ops[0], &fonts));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert!(p.spans.iter().all(|v| v.look.rise == 0.0), "{:?}", span_texts(&p));
+    }
+
+    #[test]
     fn a_bold_arabic_word_stays_bold() {
         let w = |cs: &[u32]| cs.iter().map(|&c| char::from_u32(c).unwrap()).collect::<String>();
         let (salam, kitab, madrasa, bayt, qalam) = (
