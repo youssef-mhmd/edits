@@ -116,6 +116,9 @@ pub struct StylePatch {
     pub size: Option<f32>,
     pub color: Option<[f32; 3]>,
     pub align: Option<String>,
+    /// "super", "sub" or "none": size and rise from the block's size.
+    #[serde(default)]
+    pub script: Option<String>,
 }
 
 impl TextEdit {
@@ -134,21 +137,73 @@ impl TextEdit {
         self.orig_style.as_ref().is_some_and(|o| *o != self.style)
     }
 
-    /// This edit given `text` and `style` (left out: as they are).
-    pub(super) fn with(&self, text: Option<&str>, style: Option<&StylePatch>) -> TextEdit {
+    /// This edit given `text` and `style` (left out: as they are). The
+    /// spans follow the text, and a style patch applies to every span as
+    /// well as the block (a size scales every span's size and rise).
+    pub fn with(&self, text: Option<&str>, style: Option<&StylePatch>) -> TextEdit {
         let mut e = self.clone();
+        // Spans that fit the current text; none for an edit from before spans.
+        let mut spans: Vec<Span> = if spans::check(&self.text, &self.spans) { self.spans.clone() } else { Vec::new() };
         if let Some(text) = text {
             e.text = text.replace("\r\n", "\n");
+            if e.text != self.text {
+                spans = spans::follow(&self.text, &spans, &e.text, None);
+            }
         }
         if let Some(patch) = style {
             let restyled = e.style.patched(patch);
+            let needs_spans = patch.script.is_some();
+            if spans.is_empty() && needs_spans && !e.text.is_empty() {
+                let mut base = TextEdit { text: e.text.clone(), spans: Vec::new(), ..self.clone() };
+                base.style = self.style.clone();
+                spans = base.spans_or_style().into_owned();
+            }
+            let k = restyled.size / self.style.size.max(0.1);
+            for s in &mut spans {
+                let mut l = spans::patch_look(&s.look, &StylePatch { size: None, ..patch.clone() }, restyled.size);
+                if patch.size.is_some() && (k - 1.0).abs() > 1e-6 {
+                    // The block's size changed: every span's size and rise scale with it.
+                    l.size = (s.look.size * k * 1000.0).round() / 1000.0;
+                    l.rise = (s.look.rise * k * 1000.0).round() / 1000.0;
+                    if patch.script.is_some() {
+                        l = spans::patch_look(
+                            &l,
+                            &StylePatch { script: patch.script.clone(), ..Default::default() },
+                            restyled.size,
+                        );
+                    }
+                }
+                s.look = l;
+            }
             if restyled != e.style {
                 e.orig_style.get_or_insert_with(|| self.style.clone());
                 e.style = restyled;
             }
         }
+        e.spans = if spans.is_empty() { spans } else { spans::merge(spans) };
         e
     }
+
+    /// This edit with `f.patch` applied to the range `f.start..f.end` (UTF-16
+    /// offsets into the text). The block's style stays as it is.
+    pub fn formatted(&self, f: &SpanFormat) -> TextEdit {
+        let mut e = self.clone();
+        let (a, b) = (utf16_to_byte(&e.text, f.start), utf16_to_byte(&e.text, f.end));
+        if a >= b {
+            return e;
+        }
+        e.spans = spans::format(&e.text, &self.spans_or_style(), a..b, &f.patch, e.style.size);
+        e
+    }
+}
+
+/// A range of a paragraph's text and a change of its look (UTF-16 offsets
+/// into the text of the step it comes with).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpanFormat {
+    pub start: u32,
+    pub end: u32,
+    pub patch: StylePatch,
 }
 
 /// The text list of a page slot whose block is open for typing: the
@@ -1780,5 +1835,68 @@ mod tests {
         let c = page_content(&f, 0).unwrap();
         let keys: BTreeSet<Vec<u8>> = c.runs().map(|r| r.font_key.clone()).collect();
         assert!(keys.len() >= 2, "two edits, two names at least: {keys:?}");
+    }
+
+    #[test]
+    fn a_whole_block_size_patch_scales_spans_and_rise() {
+        let l = look_of_style(&ParaStyle {
+            x: 72.0,
+            indent: 0.0,
+            baseline: 700.0,
+            width: 400.0,
+            size: 12.0,
+            spacing: 14.0,
+            align: "left".into(),
+            color: [0.0; 3],
+            family: "Arial".into(),
+            bold: false,
+            italic: false,
+            pdf_font: "F1".into(),
+            rtl: false,
+            own: None,
+        });
+        let style = ParaStyle {
+            x: 72.0,
+            indent: 0.0,
+            baseline: 700.0,
+            width: 400.0,
+            size: 12.0,
+            spacing: 14.0,
+            align: "left".into(),
+            color: [0.0; 3],
+            family: "Arial".into(),
+            bold: false,
+            italic: false,
+            pdf_font: "F1".into(),
+            rtl: false,
+            own: None,
+        };
+        let sup = RunLook { size: 7.8, rise: 4.2, ..l.clone() };
+        let e = TextEdit {
+            id: "p".into(),
+            lines: Vec::new(),
+            text: "hello".into(),
+            style,
+            orig_style: None,
+            scan: None,
+            spans: vec![Span { end: 3, look: l }, Span { end: 5, look: sup }],
+            hole: false,
+        };
+        let out = e.with(None, Some(&StylePatch { size: Some(18.0), ..Default::default() }));
+        assert_eq!((out.spans[1].look.size, out.spans[1].look.rise), (11.7, 6.3));
+        assert_eq!(out.spans[0].look.size, 18.0);
+        assert_eq!(out.style.size, 18.0);
+        // Old data stays old data; typing follows the spans.
+        let typed = e.with(Some("helXlo"), None);
+        assert!(spans::check(&typed.text, &typed.spans));
+        let old = TextEdit { spans: Vec::new(), ..e.clone() };
+        assert!(old.with(Some("hi"), None).spans.is_empty());
+        let f = old.formatted(&SpanFormat {
+            start: 1,
+            end: 3,
+            patch: StylePatch { bold: Some(true), ..Default::default() },
+        });
+        assert_eq!(f.spans.len(), 3);
+        assert_eq!(f.style, old.style);
     }
 }

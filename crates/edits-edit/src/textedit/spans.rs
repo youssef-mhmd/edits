@@ -3,9 +3,11 @@
 //! offsets into the paragraph's text; on every wire offsets are UTF-16 code
 //! units, converted only here (`utf16_to_byte`, `byte_to_utf16`).
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
-use crate::session::ParaStyle;
+use crate::session::{ParaStyle, StylePatch};
 
 /// A fill colour as the file set it: its colour space (`DeviceGray`,
 /// `DeviceRGB`, `DeviceCMYK` or a /ColorSpace resource name) and operands.
@@ -121,6 +123,159 @@ pub(crate) fn from_chars(text: &str, looks: &[RunLook], per_char: &[usize]) -> V
         }
     }
     out
+}
+
+/// Looks are kept to a thousandth of a point, as they are read.
+fn r3(v: f32) -> f32 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// Adjacent spans with equal looks joined and empty spans dropped (a text
+/// that is empty keeps one empty span).
+pub(crate) fn merge(spans: Vec<Span>) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::with_capacity(spans.len());
+    for s in spans {
+        match out.last_mut() {
+            None => out.push(s),
+            Some(last) if s.end <= last.end => {}
+            Some(last) if last.end == 0 => *last = s,
+            Some(last) if last.look == s.look => last.end = s.end,
+            Some(_) => out.push(s),
+        }
+    }
+    out
+}
+
+/// `spans` of `old` made to cover `new`. The common prefix and suffix (by
+/// characters) keep their looks and removed text takes its looks with it.
+/// Inserted text takes the look of the character before it (at the start,
+/// of the first); `typing` is a look for an insertion exactly at its byte
+/// offset. An emptied text keeps one empty span with the first look.
+pub(crate) fn follow(old: &str, spans: &[Span], new: &str, typing: Option<(usize, &RunLook)>) -> Vec<Span> {
+    let Some(first) = spans.first() else { return Vec::new() };
+    if new.is_empty() {
+        return vec![Span { end: 0, look: first.look.clone() }];
+    }
+    // The old text's look per character, as an index into `looks`.
+    let mut looks: Vec<RunLook> = spans.iter().map(|s| s.look.clone()).collect();
+    let mut old_looks: Vec<usize> = Vec::with_capacity(old.len());
+    let mut k = 0;
+    for (b, _) in old.char_indices() {
+        while k + 1 < spans.len() && spans[k].end <= b {
+            k += 1;
+        }
+        old_looks.push(k);
+    }
+    let old_c: Vec<char> = old.chars().collect();
+    let new_c: Vec<char> = new.chars().collect();
+    let mut p = 0;
+    while p < old_c.len() && p < new_c.len() && old_c[p] == new_c[p] {
+        p += 1;
+    }
+    let mut s = 0;
+    while s < old_c.len() - p && s < new_c.len() - p && old_c[old_c.len() - 1 - s] == new_c[new_c.len() - 1 - s] {
+        s += 1;
+    }
+    let inserted = new_c.len() - p - s;
+    let fill = if p > 0 { old_looks[p - 1] } else { 0 };
+    let typed = match typing {
+        Some((at, look)) if inserted > 0 && new.char_indices().nth(p).map(|(b, _)| b) == Some(at) => {
+            looks.push(look.clone());
+            Some(looks.len() - 1)
+        }
+        _ => None,
+    };
+    let mut per_char = Vec::with_capacity(new_c.len());
+    per_char.extend(old_looks[..p].iter().copied());
+    per_char.extend(std::iter::repeat_n(typed.unwrap_or(fill), inserted));
+    per_char.extend(old_looks[old_c.len() - s..].iter().copied());
+    from_chars(new, &looks, &per_char)
+}
+
+/// `look` with `patch` applied. A family, bold or italic that changes the
+/// face drops the own font (it cannot draw another face), a colour drops
+/// the file's paint, a size sets the size, and a script sets size and rise
+/// from the block's main size.
+pub(crate) fn patch_look(look: &RunLook, patch: &StylePatch, main: f32) -> RunLook {
+    let mut l = look.clone();
+    if let Some(f) = &patch.family
+        && !f.trim().is_empty()
+        && f.trim() != l.family
+    {
+        l.family = f.trim().to_string();
+        l.own = None;
+    }
+    if let Some(b) = patch.bold
+        && b != l.bold
+    {
+        l.bold = b;
+        l.own = None;
+    }
+    if let Some(i) = patch.italic
+        && i != l.italic
+    {
+        l.italic = i;
+        l.own = None;
+    }
+    if let Some(c) = patch.color {
+        let c = c.map(|v| r3(v.clamp(0.0, 1.0)));
+        if c != l.color {
+            l.color = c;
+            l.paint = None;
+        }
+    }
+    if let Some(size) = patch.size
+        && size.is_finite()
+    {
+        l.size = r3(size.clamp(1.0, 400.0));
+    }
+    let (size, rise) = match patch.script.as_deref() {
+        Some("super") => (Some(0.65 * main), Some(0.35 * main)),
+        Some("sub") => (Some(0.65 * main), Some(-0.15 * main)),
+        Some("none") => (Some(main), Some(0.0)),
+        _ => (None, None),
+    };
+    if let (Some(size), Some(rise)) = (size, rise)
+        && main.is_finite()
+    {
+        l.size = r3(size);
+        l.rise = r3(rise);
+    }
+    l
+}
+
+/// `spans` of `text` with `patch` applied to the bytes in `range`.
+pub(crate) fn format(text: &str, spans: &[Span], range: Range<usize>, patch: &StylePatch, main: f32) -> Vec<Span> {
+    let mut start = range.start.min(text.len());
+    let mut end = range.end.min(text.len());
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if start >= end {
+        return spans.to_vec();
+    }
+    let mut out = Vec::with_capacity(spans.len() + 2);
+    let mut at = 0;
+    for s in spans {
+        let (a, b) = (at, s.end);
+        at = s.end;
+        let (ia, ib) = (a.max(start), b.min(end));
+        if ia >= ib {
+            out.push(s.clone());
+            continue;
+        }
+        if a < ia {
+            out.push(Span { end: ia, look: s.look.clone() });
+        }
+        out.push(Span { end: ib, look: patch_look(&s.look, patch, main) });
+        if ib < b {
+            out.push(Span { end: b, look: s.look.clone() });
+        }
+    }
+    merge(out)
 }
 
 #[cfg(test)]
@@ -336,6 +491,145 @@ mod tests {
         assert_eq!(utf16_to_byte(text, 2), 1, "inside the surrogate pair");
         assert_eq!(utf16_to_byte(text, 99), text.len(), "clamped");
         assert_eq!(byte_to_utf16(text, 99), 4);
+    }
+
+    fn look(bold: bool) -> RunLook {
+        RunLook {
+            pdf_font: "F1".into(),
+            own: Some([0, 0, 0]),
+            family: "Arial".into(),
+            bold,
+            italic: false,
+            size: 12.0,
+            color: [0.0; 3],
+            paint: None,
+            rise: 0.0,
+            h_scale: 1.0,
+        }
+    }
+
+    fn sp(end: usize, bold: bool) -> Span {
+        Span { end, look: look(bold) }
+    }
+
+    fn ends(s: &[Span]) -> Vec<(usize, bool)> {
+        s.iter().map(|s| (s.end, s.look.bold)).collect()
+    }
+
+    fn rbr() -> Vec<Span> {
+        vec![sp(2, false), sp(6, true), sp(8, false)]
+    }
+
+    #[test]
+    fn follow_typing_after_a_bold_word_continues_bold() {
+        let out = follow("a BOLD b", &rbr(), "a BOLDX b", None);
+        assert_eq!(ends(&out), [(2, false), (7, true), (9, false)]);
+    }
+
+    #[test]
+    fn follow_typing_at_the_start_takes_the_first_look() {
+        let out = follow("a BOLD b", &rbr(), "Xa BOLD b", None);
+        assert_eq!(ends(&out), [(3, false), (7, true), (9, false)]);
+        let out = follow("BOLD b", &[sp(4, true), sp(6, false)], "XBOLD b", None);
+        assert_eq!(ends(&out), [(5, true), (7, false)]);
+    }
+
+    #[test]
+    fn follow_deleting_a_bold_word_leaves_no_empty_span() {
+        let out = follow("a BOLD b", &rbr(), "a  b", None);
+        assert_eq!(ends(&out), [(4, false)]);
+    }
+
+    #[test]
+    fn follow_emptying_keeps_one_look() {
+        let out = follow("a BOLD b", &rbr(), "", None);
+        assert_eq!(ends(&out), [(0, false)]);
+        assert!(check("", &out));
+        let out = follow("", &out, "x", None);
+        assert_eq!(ends(&out), [(1, false)]);
+    }
+
+    #[test]
+    fn follow_typing_look_applies_at_its_offset_only() {
+        let b = look(true);
+        let r = vec![sp(5, false)];
+        let at2 = follow("hello", &r, "heXllo", Some((2, &b)));
+        assert_eq!(ends(&at2), [(2, false), (3, true), (6, false)]);
+        let at3 = follow("hello", &r, "helXlo", Some((2, &b)));
+        assert_eq!(ends(&at3), [(6, false)]);
+    }
+
+    #[test]
+    fn format_bolds_a_range_inside_one_span() {
+        let patch = StylePatch { bold: Some(true), ..Default::default() };
+        let out = format("hello world", &[sp(11, false)], 2..5, &patch, 12.0);
+        assert_eq!(ends(&out), [(2, false), (5, true), (11, false)]);
+        assert_eq!(out[1].look.own, None, "the own font cannot draw bold");
+        assert_eq!(out[0].look.own, Some([0, 0, 0]));
+        let same = format("hello world", &[sp(11, false)], 4..4, &patch, 12.0);
+        assert_eq!(ends(&same), [(11, false)]);
+    }
+
+    #[test]
+    fn format_across_spans_keeps_their_other_fields() {
+        let patch = StylePatch { color: Some([1.0, 0.0, 0.0]), ..Default::default() };
+        let out = format("a BOLD b", &rbr(), 1..4, &patch, 12.0);
+        assert_eq!(ends(&out), [(1, false), (2, false), (4, true), (6, true), (8, false)]);
+        assert_eq!(out[1].look.color, [1.0, 0.0, 0.0]);
+        assert_eq!(out[2].look.color, [1.0, 0.0, 0.0]);
+        assert_eq!(out[3].look.color, [0.0; 3]);
+    }
+
+    #[test]
+    fn superscript_sets_size_and_rise() {
+        let r = look(false);
+        let up = patch_look(&r, &StylePatch { script: Some("super".into()), ..Default::default() }, 12.0);
+        assert_eq!((up.size, up.rise), (7.8, 4.2));
+        let down = patch_look(&r, &StylePatch { script: Some("sub".into()), ..Default::default() }, 12.0);
+        assert_eq!((down.size, down.rise), (7.8, -1.8));
+        let none = patch_look(&up, &StylePatch { script: Some("none".into()), ..Default::default() }, 12.0);
+        assert_eq!((none.size, none.rise), (12.0, 0.0));
+        assert_eq!(none, r);
+    }
+
+    #[test]
+    fn check_holds_after_every_operation() {
+        let mut seed = 12345u64;
+        let mut rnd = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % n.max(1)
+        };
+        let alphabet = ['a', 'b', ' ', '\u{628}', '\u{1F600}', 'z'];
+        let mut text = String::from("hello \u{628}\u{627} world");
+        let mut spans = vec![Span { end: text.len(), look: look(false) }];
+        for step in 0..200 {
+            if rnd(2) == 0 {
+                let chars: Vec<char> = text.chars().collect();
+                let a = rnd(chars.len() + 1);
+                let b = (a + rnd(4)).min(chars.len());
+                let mut new: String = chars[..a].iter().collect();
+                for _ in 0..rnd(4) {
+                    new.push(alphabet[rnd(alphabet.len())]);
+                }
+                new.extend(&chars[b..]);
+                let typing = look(true);
+                let at = (rnd(3) == 0).then(|| (new.char_indices().nth(a).map_or(new.len(), |(i, _)| i), &typing));
+                spans = follow(&text, &spans, &new, at);
+                text = new;
+            } else {
+                let a = utf16_to_byte(&text, rnd(20) as u32);
+                let b = utf16_to_byte(&text, rnd(20) as u32);
+                let patch = match rnd(4) {
+                    0 => StylePatch { bold: Some(rnd(2) == 0), ..Default::default() },
+                    1 => StylePatch { color: Some([1.0, 0.0, 0.0]), ..Default::default() },
+                    2 => StylePatch { script: Some("super".into()), ..Default::default() },
+                    _ => StylePatch { size: Some(10.0 + rnd(5) as f32), ..Default::default() },
+                };
+                spans = format(&text, &spans, a.min(b)..a.max(b), &patch, 12.0);
+            }
+            assert!(check(&text, &spans), "step {step}: {text:?} {:?}", ends(&spans));
+            assert!(spans.windows(2).all(|w| w[0].look != w[1].look), "step {step}: not merged");
+        }
     }
 
     #[test]
