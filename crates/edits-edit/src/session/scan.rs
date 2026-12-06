@@ -343,6 +343,7 @@ impl Session {
                     forced: false,
                     bbox: line.bbox,
                     looks: Vec::new(),
+                    char_looks: Vec::new(),
                 }],
                 text,
                 style: scan_style(&[line.bbox], &line.text, ink, Some(look)),

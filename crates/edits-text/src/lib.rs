@@ -201,6 +201,9 @@ pub struct Glyph {
     pub cluster: usize,
     /// The paint of the [`FontSpan`] that set the glyph (0 elsewhere).
     pub look: u16,
+    /// Its horizontal scale (a [`FontSpan`]'s; 1 elsewhere): its advance
+    /// and `x` already include it.
+    pub h_scale: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -325,6 +328,8 @@ pub struct FontSpan {
     pub rise: f32,
     /// Which paint the span is written in (an index into a block's paints).
     pub look: u16,
+    /// Horizontal scale of its glyphs (`Tz` / 100; 1 for none).
+    pub h_scale: f32,
 }
 
 /// One run of text set the same way: its font, scale, rise and look.
@@ -334,6 +339,7 @@ struct RunFace {
     scale: f32,
     rise: f32,
     look: u16,
+    h_scale: f32,
 }
 
 /// Text cut into the runs of one face: byte ranges in logical order.
@@ -352,12 +358,12 @@ fn font_runs(text: &str, base: usize, spans: &[FontSpan], font: FontId) -> FontR
         let end = i + c.len_utf8();
         let span = spans.iter().find(|s| s.range.contains(&(base + i)));
         let want = match (span, out.last()) {
-            (Some(s), _) => RunFace { font: s.font, scale: s.scale, rise: s.rise, look: s.look },
+            (Some(s), _) => RunFace { font: s.font, scale: s.scale, rise: s.rise, look: s.look, h_scale: s.h_scale },
             (None, Some(&(_, _, f))) if !in_span && (follows(c) || c == ' ') => f,
             _ if font != DEFAULT_FONT && !primary.has(c) && plex.has(c) => {
-                RunFace { font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 0 }
+                RunFace { font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 0, h_scale: 1.0 }
             }
-            _ => RunFace { font, scale: 1.0, rise: 0.0, look: 0 },
+            _ => RunFace { font, scale: 1.0, rise: 0.0, look: 0, h_scale: 1.0 },
         };
         in_span = span.is_some();
         match out.last_mut() {
@@ -384,13 +390,14 @@ fn shape_spans(text: &str, base: usize, spans: &[FontSpan], rtl: bool, size: f32
     for (s, e, f) in runs {
         let (gs, w) = shape_one(&text[s..e], base + s, rtl, size * f.scale, f.font);
         glyphs.extend(gs.into_iter().map(|mut g| {
-            g.x += x;
+            g.x = x + g.x * f.h_scale;
             g.y += f.rise;
             g.scale = f.scale;
             g.look = f.look;
+            g.h_scale = f.h_scale;
             g
         }));
-        x += w;
+        x += w * f.h_scale;
     }
     (glyphs, x)
 }
@@ -426,6 +433,7 @@ fn shape_one(text: &str, at: usize, rtl: bool, size: f32, font: FontId) -> (Vec<
             scale: 1.0,
             cluster: at + c,
             look: 0,
+            h_scale: 1.0,
         });
         x += p.x_advance as f32 * scale;
     }
@@ -657,6 +665,8 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
             let mut look = 0u16;
             // The font and scale the last Tf set.
             let mut current: Option<(FontId, f32)> = None;
+            // The horizontal scale the last Tz set.
+            let mut h_scale = 1.0f32;
             let mut baseline = top - layout.first_baseline();
             for line in &layout.lines {
                 let stretch = layout.space_stretch(line, *width);
@@ -680,6 +690,10 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
                         ops += &format!("{}\n", paint_of(g.look));
                         look = g.look;
                     }
+                    if (g.h_scale - h_scale).abs() > 1e-4 {
+                        ops += &format!("{} Tz\n", n(g.h_scale * 100.0));
+                        h_scale = g.h_scale;
+                    }
                     let (remap, to_uni) = used.entry(g.font).or_default();
                     let new = remap.remap(g.id);
                     if !g.text.is_empty() {
@@ -689,6 +703,10 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
                     ops += &format!("1 0 0 1 {} {} Tm <{new:04X}> Tj\n", n(x0 + g.x + shift), n(baseline + g.y));
                 }
                 baseline -= layout.leading;
+            }
+            // Tz outlives the text object: put back.
+            if (h_scale - 1.0).abs() > 1e-4 {
+                ops += "100 Tz\n";
             }
             ops += "ET\n";
         }
@@ -893,7 +911,7 @@ mod tests {
         let text = "one two three";
         let style = Style { size: 10.0, ..Style::default() };
         let plain = layout_runs(text, &[], &style, 0.0);
-        let span = FontSpan { range: 4..7, font: DEFAULT_BOLD, scale: 1.1, rise: 0.0, look: 0 };
+        let span = FontSpan { range: 4..7, font: DEFAULT_BOLD, scale: 1.1, rise: 0.0, look: 0, h_scale: 1.0 };
         let l = layout_runs(text, &[span], &style, 0.0);
         let line = &l.lines[0];
         let bold: String = line.glyphs.iter().filter(|g| g.font == DEFAULT_BOLD).map(|g| g.text.as_str()).collect();
@@ -909,7 +927,7 @@ mod tests {
     fn a_span_rise_lifts_its_glyphs() {
         let style = Style { size: 10.0, ..Style::default() };
         let plain = layout_runs("one two three", &[], &style, 0.0);
-        let span = FontSpan { range: 4..7, font: DEFAULT_FONT, scale: 1.0, rise: 4.0, look: 0 };
+        let span = FontSpan { range: 4..7, font: DEFAULT_FONT, scale: 1.0, rise: 4.0, look: 0, h_scale: 1.0 };
         let l = layout_runs("one two three", &[span], &style, 0.0);
         for (a, b) in l.lines[0].glyphs.iter().zip(&plain.lines[0].glyphs) {
             let inside = (4..7).contains(&a.cluster);
@@ -919,9 +937,30 @@ mod tests {
     }
 
     #[test]
+    fn a_span_scale_narrows_its_glyphs_and_writes_tz() {
+        let style = Style { size: 10.0, ..Style::default() };
+        let plain = layout_runs("one two three", &[], &style, 0.0);
+        let span = FontSpan { range: 4..7, font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 0, h_scale: 0.8 };
+        let l = layout_runs("one two three", &[span], &style, 0.0);
+        let x = |lay: &Layout, c: usize| lay.lines[0].glyphs.iter().find(|g| g.cluster == c).unwrap().x;
+        // "two" is 0.8 as wide: what follows moves left by a fifth of it.
+        let two = x(&plain, 7) - x(&plain, 4);
+        assert!((x(&l, 7) - x(&l, 4) - 0.8 * two).abs() < 1e-3);
+        assert!((x(&l, 8) - (x(&plain, 8) - 0.2 * two)).abs() < 1e-3);
+        let paints = [paint([0.0; 3])];
+        let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, &paints[..])]], "F");
+        let lines: Vec<&str> = ops[0].lines().collect();
+        let tz: Vec<&&str> = lines.iter().filter(|x| x.ends_with("Tz")).collect();
+        assert_eq!(tz, [&"80 Tz", &"100 Tz"], "{}", ops[0]);
+        // No scale, no Tz.
+        let (ops, _) = pdf_text_fonts(&[&[(&plain, 0.0, 100.0, 200.0, &paints[..])]], "F");
+        assert!(!ops[0].contains("Tz"));
+    }
+
+    #[test]
     fn paints_switch_per_look() {
         let style = Style { size: 10.0, ..Style::default() };
-        let span = FontSpan { range: 3..6, font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 1 };
+        let span = FontSpan { range: 3..6, font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 1, h_scale: 1.0 };
         let l = layout_runs("abcdefg", &[span], &style, 0.0);
         let paints = [paint([0.0; 3]), paint([1.0, 0.0, 0.0])];
         let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, &paints[..])]], "F");

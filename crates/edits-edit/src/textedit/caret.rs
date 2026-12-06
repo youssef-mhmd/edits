@@ -390,7 +390,8 @@ fn installed_stops(line: &edits_text::Line, lay: &edits_text::Layout, set: &SetB
         }
         let shift = if space { (spaces - 1.0) * stretch } else { spaces * stretch };
         let left = x0 + g.x + shift;
-        let adv = edits_text::advance(g.font, g.id) * lay.size * g.scale + if space { stretch } else { 0.0 };
+        let adv =
+            edits_text::advance(g.font, g.id) * lay.size * g.scale * g.h_scale + if space { stretch } else { 0.0 };
         let s = spans.entry(g.cluster).or_insert_with(|| (String::new(), f32::MAX, f32::MIN));
         s.0.push_str(&g.text);
         s.1 = s.1.min(left);

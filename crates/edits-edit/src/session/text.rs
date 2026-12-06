@@ -78,6 +78,11 @@ pub struct OrigLine {
     /// edits from before spans).
     #[serde(default)]
     pub looks: Vec<RunLook>,
+    /// Each character's look, as an index into `looks`: the characters of
+    /// the paragraph's text the line holds (its text trimmed, without a
+    /// line-end hyphen the paragraph took out). Empty in older edits.
+    #[serde(default)]
+    pub char_looks: Vec<u16>,
 }
 
 /// A paragraph's new text.
@@ -288,7 +293,30 @@ pub(super) type OwnMap = HashMap<[u32; 3], Arc<OwnFont>>;
 /// font, and only the letters it lacks fall back. Otherwise the installed
 /// path sets the whole block. The only place that chooses.
 fn main_own(owns: &OwnMap, e: &TextEdit) -> Option<Arc<OwnFont>> {
-    e.style.own.and_then(|k| owns.get(&k)).filter(|o| may_own(e) && own_share(o, &e.text) >= OWN_SHARE).cloned()
+    e.style.own.and_then(|k| owns.get(&k)).filter(|_| may_own(e) && looks_share(owns, e) >= OWN_SHARE).cloned()
+}
+
+/// The share of edit `e`'s new text (white space left out) that the file's
+/// fonts set, each character in its own look's font (`own_share` for an
+/// edit in one look).
+fn looks_share(owns: &OwnMap, e: &TextEdit) -> f32 {
+    let spans = e.spans_or_style();
+    if let [one] = &spans[..] {
+        return one.look.own.and_then(|k| owns.get(&k)).map_or(0.0, |o| own_share(o, &e.text));
+    }
+    let (mut all, mut set) = (0usize, 0usize);
+    let mut at = 0;
+    for s in spans.iter() {
+        let own = s.look.own.and_then(|k| owns.get(&k));
+        for c in e.text.get(at..s.end).unwrap_or_default().chars().filter(|c| !c.is_whitespace()) {
+            all += 1;
+            if own.is_some_and(|o| o.covers(c)) {
+                set += 1;
+            }
+        }
+        at = s.end;
+    }
+    if all == 0 { 1.0 } else { set as f32 / all as f32 }
 }
 
 /// Text compared line by line: runs of white space as one space.
@@ -793,6 +821,13 @@ impl Session {
                 fonts.len() - 1
             }
         };
+        // An edit from before spans has one look, the style's, with no
+        // scale of its own: it takes the own font's, as stage 3 set it.
+        if e.spans.is_empty()
+            && let (Some(o), [only]) = (&own, &mut looks[..])
+        {
+            only.h_scale = o.h_scale;
+        }
         let set = Looks { looks: &looks, fonts: &fonts[..looks.len()] };
         let all: Vec<Option<usize>> = (0..char_looks.len()).map(Some).collect();
         let text = Styled::placed(&e.text, &all, &char_looks, 0);
@@ -824,6 +859,7 @@ impl Session {
                 && l.italic == e.style.italic
                 && ratio(l) == 1.0
                 && l.rise == 0.0
+                && (l.h_scale - 1.0).abs() < 1e-3
         };
         // The pieces of `t` set in a face of their own, at their look's
         // size and rise; `measure`: only those not in plain look 0.
@@ -849,7 +885,8 @@ impl Session {
                         continue;
                     }
                     let range = start + run.range.start..start + run.range.end;
-                    out.push(edits_text::FontSpan { range, font: id, scale, rise: l.rise, look: k as u16 });
+                    let h_scale = l.h_scale;
+                    out.push(edits_text::FontSpan { range, font: id, scale, rise: l.rise, look: k as u16, h_scale });
                 }
             }
             out
@@ -932,20 +969,26 @@ impl Session {
                 .collect(),
             SetLines::Own(own_lines) => own_lines.iter().map(|l| l.text.clone()).collect(),
         };
-        // The looks of a text's characters, its ends' whitespace left out,
-        // adjacent equal ones merged.
-        let merged = |t: &Styled| {
-            let t = t.trimmed();
+        // Each character's look, its ends' whitespace left out and each
+        // run of whitespace as one (as `squash` compares the text).
+        fn squashed(chars: impl Iterator<Item = (char, Option<u16>)>) -> Option<Vec<u16>> {
             let mut out: Vec<u16> = Vec::new();
-            for (b, _) in t.text.char_indices() {
-                if out.last() != Some(&t.at(b)) {
-                    out.push(t.at(b));
+            let mut space: Option<Option<u16>> = None;
+            for (c, l) in chars {
+                if c.is_whitespace() {
+                    space = space.or(Some(l));
+                    continue;
                 }
+                if let (Some(sp), false) = (space.take(), out.is_empty()) {
+                    out.push(sp?);
+                }
+                out.push(l?);
             }
-            out
-        };
-        // Each new line's looks: where its text is in the block's; where
-        // it is not found, the file's line's (as the new text has them).
+            Some(out)
+        }
+        let styled = |t: &Styled| squashed(t.text.char_indices().map(|(b, c)| (c, Some(t.at(b)))));
+        // Each new line's: where its text is in the block's; where it is
+        // not found, the file's line's (as the new text has them).
         let mut from = 0;
         let new_looks: Vec<Option<Vec<u16>>> = texts
             .iter()
@@ -954,20 +997,33 @@ impl Session {
                 Some(map) => {
                     let (a, b) = (map[0], map[t.len()]);
                     from = b;
-                    let looks = text.looks.get(a..b).unwrap_or_default().to_vec();
-                    Some(merged(&Styled { text: e.text.get(a..b).unwrap_or_default().to_string(), looks }))
+                    let seg = e.text.get(a..b)?;
+                    squashed(seg.char_indices().map(|(i, c)| (c, Some(text.at(a + i)))))
                 }
-                None => orig_looks.get(k).map(merged),
+                None => orig_looks.get(k).and_then(styled),
             })
             .collect();
+        // A line keeps its looks when each of its characters has the look
+        // it had (a line-end hyphen the paragraph took out has none).
         let same_looks = |o: &OrigLine, k: usize| {
             if e.spans.is_empty() || o.looks.is_empty() {
                 // An edit from before spans: one look.
                 return true;
             }
-            let old: Option<Vec<u16>> =
-                o.looks.iter().map(|l| looks.iter().position(|x| x == l).map(|p| p as u16)).collect();
-            old.is_some() && old == new_looks[k]
+            let Some(new) = &new_looks[k] else { return false };
+            let block_look = |i: &u16| looks.iter().position(|x| Some(x) == o.looks.get(*i as usize)).map(|p| p as u16);
+            if o.char_looks.is_empty() {
+                // Older data: the looks in order, adjacent equal ones merged.
+                let old: Option<Vec<u16>> =
+                    o.looks.iter().map(|l| looks.iter().position(|x| x == l).map(|p| p as u16)).collect();
+                let mut merged = new.clone();
+                merged.dedup();
+                return old.is_some_and(|old| old == merged);
+            }
+            let chars = o.text.trim().chars().zip(o.char_looks.iter().map(block_look));
+            let Some(old) = squashed(chars) else { return false };
+            // The new line may end in the hyphen the old one had no look for.
+            new.len() >= old.len() && new.len() <= old.len() + 1 && new[..old.len()] == old[..]
         };
         let kept: Vec<bool> = (0..texts.len())
             .map(|k| {
@@ -1760,6 +1816,7 @@ pub(crate) mod tests {
                     forced: false,
                     bbox: [0.0; 4],
                     looks: vec![],
+                    char_looks: vec![],
                 })
                 .collect();
             let style = ParaStyle {
@@ -2305,6 +2362,102 @@ pub(crate) mod tests {
         assert_eq!(set.kept, vec![true, true, true]);
     }
 
+    #[test]
+    fn a_format_edge_moved_inside_a_line_redraws_it() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (The ) Tj /F2 10 Tf (quick brown) Tj /F1 10 Tf ( fox jumps over the lazy dog and) Tj \
+            T* (runs far away into the deep green woods.) Tj ET";
+        let path = temp("text-format-edge.pdf", &crate::content::tests::pdf_with_fonts(src, &[HELV, HELV_BOLD]));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert_eq!(p.lines.len(), 2, "{:?}", p.text);
+        // "quick brown" bold, then only "quick", in the same two looks:
+        // plain, bold, plain before and after; only the edge moved.
+        let quick = p.text.find("quick").unwrap() + "quick".len();
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |e| {
+            let k = e.spans.iter().position(|s| s.look.bold).expect("a bold span");
+            e.spans[k].end = quick;
+        });
+        assert_eq!(set.kept, vec![false, true]);
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |_| {});
+        assert_eq!(set.kept, vec![true, true]);
+    }
+
+    #[test]
+    fn a_gap_after_a_small_word_is_a_small_space() {
+        let src = b"BT /F1 12 Tf 72 700 Td (Big words ) Tj /F1 7 Tf (small tiny ) Tj /F1 12 Tf (end here) Tj ET";
+        let path = temp("text-small-gap.pdf", &pdf_with(src, HELV));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |e| e.force = true);
+        let SetLines::Own(lines) = &set.lines else { panic!("set in the file's font") };
+        let words: Vec<(f32, f32, &str)> =
+            lines.iter().flat_map(|l| l.words.iter()).map(|(x, w)| (*x, w.width, w.text.as_str())).collect();
+        let at = |t: &str| words.iter().position(|w| w.2 == t).unwrap();
+        let (small, tiny) = (words[at("small")], words[at("tiny")]);
+        // Helvetica's space is 0.278 em: at 7 pt, not 12.
+        let gap = tiny.0 - (small.0 + small.1);
+        assert!((gap - 0.278 * 7.0).abs() < 0.01, "{gap} {words:?}");
+        // The words sit where the file drew them.
+        let before = glyphs_of(&path);
+        let x_of = |t: &str| before.iter().find(|g| g.0 == t).unwrap().1;
+        assert!((tiny.0 - x_of("t")).abs() < 0.01, "{} {}", tiny.0, x_of("t"));
+    }
+
+    #[test]
+    fn a_narrow_span_keeps_its_scale_on_the_own_path() {
+        let src = b"BT /F1 10 Tf 72 700 Td (Wide words ) Tj 80 Tz (narrow words) Tj 100 Tz ( normal end) Tj ET";
+        let path = temp("text-tz.pdf", &pdf_with(src, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert!(span_texts(&p).iter().any(|(t, l)| t.contains("narrow") && (l.h_scale - 0.8).abs() < 1e-3));
+        let before = glyphs_of(&path);
+        let (e, set) = s.block_for(0, &p.id, &p.text, None, |e| e.force = true);
+        assert!(set.own.is_some());
+        let (ops, _) = written(&s, &e);
+        assert!(ops.contains("80 Tz"), "{ops}");
+        put_edit(&mut s, e);
+        let out = path.with_file_name("text-tz-saved.pdf");
+        s.save(&out).unwrap();
+        // Every glyph drawn again where it was.
+        let after: Vec<(String, f32, f32)> = glyphs_of(&out).into_iter().filter(|g| !g.0.trim().is_empty()).collect();
+        let before: Vec<(String, f32, f32)> = before.into_iter().filter(|g| !g.0.trim().is_empty()).collect();
+        assert_eq!(after.len(), before.len());
+        for (a, b) in after.iter().zip(&before) {
+            assert!(a.0 == b.0 && (a.1 - b.1).abs() < 0.01, "{a:?} {b:?}");
+        }
+    }
+
+    /// Helvetica-Bold with l-slash at code 128 (Helvetica has none).
+    const HELV_BOLD_L: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding << /Type /Encoding \
+        /BaseEncoding /WinAnsiEncoding /Differences [128 /lslash] >> >>";
+
+    #[test]
+    fn letters_only_a_spans_font_has_keep_the_block_on_the_own_path() {
+        let src =
+            b"BT /F1 10 Tf 72 700 Td (Plain words come first here, ) Tj /F2 10 Tf (bold) Tj /F1 10 Tf ( end.) Tj ET";
+        let path = temp("text-share.pdf", &crate::content::tests::pdf_with_fonts(src, &[HELV, HELV_BOLD_L]));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let many = "\u{142}".repeat(40);
+        let text = p.text.replace("bold", &format!("bo{many}ld"));
+        let (e, set) = s.block_for(0, &p.id, &text, None, |_| {});
+        let bold = e.spans.iter().find(|s| s.look.bold).expect("a bold span");
+        assert!(e.text[..bold.end].ends_with(&format!("{many}ld")), "{:?}", e.spans);
+        assert!(set.own.is_some(), "the bold letters are in the bold look's own font");
+    }
+
+    #[test]
+    fn a_block_opens_in_its_first_pieces_look() {
+        let src = b"BT /F2 10 Tf 72 700 Td (Bold) Tj /F1 10 Tf ( plain words come after the bold one here) Tj ET";
+        let path = temp("text-open-look.pdf", &crate::content::tests::pdf_with_fonts(src, &[HELV, HELV_BOLD]));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let (e, set) = s.block_for(0, &p.id, &p.text, None, |e| e.force = true);
+        assert!(set.own.is_some());
+        let (ops, _) = written(&s, &e);
+        assert!(ops.starts_with("BT\n/F2 10 Tf\n0 0 0 rg\n1 0 0 1"), "{ops}");
+    }
+
     /// A one-page PDF drawing `content` with `fonts` (edits_text subsets).
     pub(crate) fn pdf_of(content: &str, fonts: &[(String, edits_text::PdfFont)]) -> Vec<u8> {
         use crate::pdf::object::write;
@@ -2373,6 +2526,7 @@ pub(crate) mod tests {
             scale: 1.0,
             rise: 0.0,
             look: 0,
+            h_scale: 1.0,
         };
         let lay = edits_text::layout_runs(&text, &[bold], &style, 300.0);
         let paints = [edits_text::paint([0.0; 3])];

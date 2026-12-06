@@ -27,6 +27,35 @@ impl Looks<'_> {
     pub(crate) fn size(&self, l: u16) -> f32 {
         self.looks.get(l as usize).map_or(1.0, |x| x.size)
     }
+
+    /// Look `l`'s horizontal scale (`Tz` / 100).
+    pub(crate) fn h_scale(&self, l: u16) -> f32 {
+        self.looks.get(l as usize).map_or(1.0, |x| x.h_scale)
+    }
+
+    /// How far code `code` of `own` moves the pen in look `l`.
+    pub(crate) fn advance(&self, l: u16, own: &OwnFont, code: u32) -> f32 {
+        own.font.width(code) as f32 * self.size(l) * self.h_scale(l)
+    }
+
+    /// A space in look `l`: its own font's (else `own`'s), at its size and scale.
+    pub(crate) fn space(&self, l: u16, own: &OwnFont) -> f32 {
+        let o = self.own(l).map_or(own, |o| o.as_ref());
+        match o.chars.get(&' ') {
+            Some(&c) if o.font.width(c) > 0.0 => self.advance(l, o, c),
+            _ => 0.25 * self.size(l) * self.h_scale(l),
+        }
+    }
+
+    /// The space after word `w`: in the look the text gives it, else `main`.
+    fn gap(&self, w: &OwnWord, own: &OwnFont, main: f32) -> f32 {
+        w.space.map_or(main, |l| self.space(l, own))
+    }
+
+    /// The spaces between `words` (after each but the last).
+    fn gaps(&self, words: &[OwnWord], own: &OwnFont, main: f32) -> f32 {
+        words.iter().rev().skip(1).map(|w| self.gap(w, own, main)).sum()
+    }
 }
 
 /// Text with a look for each of its bytes.
@@ -249,6 +278,8 @@ pub(crate) fn own_layout(
 ) -> Option<Vec<OwnLine>> {
     let space = own.space(style.size);
     let justify = style.align == "justify";
+    // The spaces after words, each in its look, times `share`.
+    let spaced = |words: &[OwnWord], share: f32| -> f32 { set.gaps(words, own, space) * share };
     // The file's own lines must fit again: measured with the font's widths
     // (which producers round), one can come out a little wider than the
     // room it took.
@@ -259,7 +290,7 @@ pub(crate) fn own_layout(
                 continue;
             }
             let words = styled_words(line, set);
-            let natural = words.iter().map(|w| w.width).sum::<f32>() + space * words.len().saturating_sub(1) as f32;
+            let natural = words.iter().map(|w| w.width).sum::<f32>() + spaced(&words, 1.0);
             let indent = if k == 0 { style.indent } else { 0.0 };
             wider.width = wider.width.max(natural + indent);
         }
@@ -273,19 +304,20 @@ pub(crate) fn own_layout(
     }
     let style = &wider;
     // Justified lines may squeeze their spaces as far as the file's own
-    // lines did (Word and TeX both do), so unchanged lines break where they did.
-    let tightest = if justify { tightest_space(orig_looks, style, set, space) } else { space };
+    // lines did (Word and TeX both do), so unchanged lines break where they
+    // did: as a share of each space.
+    let tightest = if justify { tightest_space(orig_looks, style, set, space) / space.max(1e-3) } else { 1.0 };
     let mut lines = match fixed {
         // The file's lines, one changed: each must fit as it is.
         Some(fixed) => {
             // A justified line squeezes as hard as it would to save a line,
             // so a change keeps the other lines where they are.
-            let tightest = if justify { tightest.min(space * SQUEEZE) } else { tightest };
+            let tightest = if justify { tightest.min(SQUEEZE) } else { tightest };
             let mut out = Vec::new();
             for (k, t) in fixed.iter().enumerate() {
                 let words = styled_words(t, set);
                 let first = k == 0 || orig.get(k - 1).is_some_and(|o| o.forced);
-                let need = words.iter().map(|w| w.width).sum::<f32>() + tightest * words.len().saturating_sub(1) as f32;
+                let need = words.iter().map(|w| w.width).sum::<f32>() + spaced(&words, tightest);
                 let room = style.width.max(1.0) - if first { style.indent } else { 0.0 };
                 if need > room + 0.01 {
                     return None;
@@ -300,7 +332,7 @@ pub(crate) fn own_layout(
     // A line more than the file had would run into what follows: squeeze
     // harder if that saves it.
     if fixed.is_none() && justify && !orig.is_empty() && lines.len() > orig.len() {
-        let tight = own_break(text, style, own, set, orig, space * SQUEEZE);
+        let tight = own_break(text, style, own, set, orig, SQUEEZE);
         if tight.len() < lines.len() {
             lines = tight;
         }
@@ -311,17 +343,18 @@ pub(crate) fn own_layout(
         let indent = if first && style.align != "center" { style.indent } else { 0.0 };
         let room = width - indent;
         let gaps = line.len().saturating_sub(1) as f32;
-        let natural: f32 = line.iter().map(|w| w.width).sum::<f32>() + space * gaps;
-        let (start, gap) = match style.align.as_str() {
-            "right" => (style.x + width - natural, space),
-            "center" => (style.x + (width - natural) / 2.0, space),
-            "justify" if gaps > 0.0 && (!last || natural > room) => (style.x + indent, space + (room - natural) / gaps),
-            _ => (style.x + indent, space),
+        let natural: f32 = line.iter().map(|w| w.width).sum::<f32>() + spaced(&line, 1.0);
+        // Where the line starts, and what each gap gets beyond its space.
+        let (start, extra) = match style.align.as_str() {
+            "right" => (style.x + width - natural, 0.0),
+            "center" => (style.x + (width - natural) / 2.0, 0.0),
+            "justify" if gaps > 0.0 && (!last || natural > room) => (style.x + indent, (room - natural) / gaps),
+            _ => (style.x + indent, 0.0),
         };
         let mut x = start;
         let mut placed = Vec::new();
         for w in line {
-            let next = x + w.width + gap;
+            let next = x + w.width + set.gap(&w, own, space) + extra;
             placed.push((x, w));
             x = next;
         }
@@ -400,6 +433,7 @@ impl OwnWord {
             }
             let Some(fonts) = set.fonts.get(look as usize) else { break };
             let size = set.size(look);
+            let h_scale = set.h_scale(look);
             let seg_text = &text[seg..end];
             for run in fonts.runs(seg_text) {
                 let part = &seg_text[run.range.clone()];
@@ -408,11 +442,16 @@ impl OwnWord {
                     FaceRef::Face { id, .. } => {
                         let size = size * run.scale;
                         let rtl = right_to_left(part);
-                        let (glyphs, width) = edits_text::shape_text(part, rtl, size, id);
+                        let (mut glyphs, width) = edits_text::shape_text(part, rtl, size, id);
+                        let width = width * h_scale;
+                        for g in &mut glyphs {
+                            g.x *= h_scale;
+                            g.h_scale = h_scale;
+                        }
                         // Each cluster's left and right edges, by its start.
                         let mut spans: std::collections::BTreeMap<usize, (f32, f32)> = Default::default();
                         for g in &glyphs {
-                            let adv = edits_text::advance(g.font, g.id) * size * g.scale;
+                            let adv = edits_text::advance(g.font, g.id) * size * g.scale * h_scale;
                             let e = spans.entry(g.cluster).or_insert((f32::MAX, f32::MIN));
                             e.0 = e.0.min(g.x);
                             e.1 = e.1.max(g.x + adv);
@@ -432,7 +471,7 @@ impl OwnWord {
                             if start > 0 && graphemes.binary_search(&(base + start)).is_ok() {
                                 edges.push((base + start, at));
                             }
-                            at += own.advance(c, size) + kern * size;
+                            at += set.advance(look, &own, c) + kern * size;
                         }
                         edges.push((base + part.len(), at));
                         let codes: Vec<(u32, f32)> = placed.iter().map(|&(c, k, _)| (c, k)).collect();
@@ -490,7 +529,8 @@ fn own_codes_at(text: &str, own: &OwnFont) -> Vec<(u32, f32, usize)> {
 /// A line's words, whether it starts a paragraph and whether it ends one.
 pub(crate) type BrokenLine = (Vec<OwnWord>, bool, bool);
 
-/// Greedy line breaking with spaces of at least `tightest`; the first line
+/// Greedy line breaking with spaces of at least `tightest` of each word's
+/// space (`Looks::gap`); the first line
 /// is shorter by the indent. A word the file broke with a hyphen at a
 /// line's end may be broken at the same place again.
 pub(crate) fn own_break(
@@ -514,9 +554,11 @@ pub(crate) fn own_break(
         let mut cur: Vec<OwnWord> = Vec::new();
         let mut used = 0.0;
         let mut first = true;
+        let space = own.space(style.size);
         while let Some(w) = queue.pop_front() {
             let room = width - if first { style.indent } else { 0.0 };
-            let need = if cur.is_empty() { w.width } else { used + tightest + w.width };
+            let gap = cur.last().map_or(0.0, |p: &OwnWord| set.gap(p, own, space) * tightest);
+            let need = if cur.is_empty() { w.width } else { used + gap + w.width };
             if cur.is_empty() || need <= room + 0.01 {
                 used = need;
                 cur.push(w);
@@ -528,7 +570,7 @@ pub(crate) fn own_break(
                 let mut head_looks = w.looks[..cut].to_vec();
                 head_looks.push(head_looks.last().copied().unwrap_or(0));
                 let head = OwnWord::new(&format!("{}-", &w.text[..cut]), &head_looks, set);
-                if used + tightest + head.width <= room + 0.01 {
+                if used + gap + head.width <= room + 0.01 {
                     cur.push(head);
                     let mut tail = OwnWord::new(&w.text[cut..], &w.looks[cut..], set);
                     tail.space = w.space;
@@ -589,7 +631,7 @@ pub(crate) fn tightest_space(orig: &[Styled], style: &ParaStyle, set: &Looks, sp
             .filter_map(|(b, c)| {
                 let l = line.at(b);
                 let own = set.own(l)?;
-                own.chars.get(&c).map(|&code| own.advance(code, set.size(l)))
+                own.chars.get(&c).map(|&code| set.advance(l, own, code))
             })
             .sum();
         let room = style.width - if k == 0 { style.indent } else { 0.0 };

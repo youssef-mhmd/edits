@@ -524,10 +524,12 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
             .map(|((l, &f), &(a, b, _))| {
                 // The paragraph's looks over the line's characters.
                 let mut line_looks: Vec<RunLook> = Vec::new();
+                let mut char_looks: Vec<u16> = Vec::with_capacity(b - a);
                 for &k in per_char.get(a..b).unwrap_or_default() {
                     if line_looks.last() != Some(&looks.looks[k]) {
                         line_looks.push(looks.looks[k].clone());
                     }
+                    char_looks.push(line_looks.len() as u16 - 1);
                 }
                 OrigLine {
                     text: l.logical.clone(),
@@ -536,6 +538,7 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
                     forced: f,
                     bbox: l.bbox,
                     looks: line_looks,
+                    char_looks,
                 }
             })
             .collect::<Vec<OrigLine>>();

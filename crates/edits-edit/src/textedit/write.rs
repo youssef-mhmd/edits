@@ -204,9 +204,10 @@ fn own_paint(look: &RunLook, has_space: &dyn Fn(&str) -> bool) -> String {
 /// Content operators for lines set in the file's own fonts, each with its
 /// baseline, and the pieces in other faces as one-line blocks (embedded as
 /// subsets by `edits_text::pdf_text_fonts`). `own` is the block's main own
-/// font: the text object opens in it, in look 0. Each piece is set in its
-/// look (font, size, paint, horizontal scale, rise); operators are written
-/// only where those change.
+/// font. The text object opens in the look of its first piece in an own
+/// font (else in `own` and look 0); each piece is set in its look (font,
+/// size, paint, horizontal scale, rise), and operators are written only
+/// where those change.
 pub(crate) fn own_ops(
     lines: &[(&OwnLine, f32)],
     own: &OwnFont,
@@ -217,11 +218,19 @@ pub(crate) fn own_ops(
     let look = |l: u16| &set.looks[(l as usize).min(set.looks.len() - 1)];
     let mut ops = String::from("BT\n");
     let mut state = TextState { font: Vec::new(), size: f32::NAN, paint: String::new(), h_scale: 1.0 };
+    let first =
+        lines.iter().flat_map(|(line, _)| line.words.iter()).flat_map(|(_, w)| w.pieces.iter()).find_map(|(_, p)| {
+            match p {
+                Piece::Own { look, .. } => set.own(*look).map(|o| (*look, o.as_ref())),
+                _ => None,
+            }
+        });
+    let (l0, o0) = first.unwrap_or((0, own));
     let opening = TextState {
-        font: own.key.clone(),
-        size: look(0).size,
-        paint: own_paint(look(0), has_space),
-        h_scale: own.h_scale,
+        font: o0.key.clone(),
+        size: look(l0).size,
+        paint: own_paint(look(l0), has_space),
+        h_scale: look(l0).h_scale,
     };
     state.to(opening, &mut ops);
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
@@ -249,7 +258,7 @@ pub(crate) fn own_ops(
                         for &(code, kern) in codes {
                             bytes.extend(o.font.code_bytes(code));
                             if kern.abs() > 1e-5 {
-                                let _ = write!(parts, "<{}> {} ", hex(&bytes), -kern * 1000.0 / o.h_scale);
+                                let _ = write!(parts, "<{}> {} ", hex(&bytes), -kern * 1000.0 / look(l).h_scale);
                                 bytes.clear();
                             }
                         }
@@ -268,7 +277,7 @@ pub(crate) fn own_ops(
                                 font: o.key.clone(),
                                 size: look(l).size,
                                 paint: own_paint(look(l), has_space),
-                                h_scale: o.h_scale,
+                                h_scale: look(l).h_scale,
                             };
                             state.to(want, &mut ops);
                             let x = x + dx;
@@ -308,7 +317,7 @@ pub(crate) fn own_ops(
                         font: o.key.clone(),
                         size: look(l).size,
                         paint: own_paint(look(l), has_space),
-                        h_scale: o.h_scale,
+                        h_scale: look(l).h_scale,
                     };
                     state.to(want, &mut ops);
                     let (x, y) = (x + word.width, baseline + look(l).rise);
