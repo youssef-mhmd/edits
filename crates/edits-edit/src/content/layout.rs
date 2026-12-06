@@ -635,6 +635,8 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
     // Each glyph's unit, and the glyphs that are part of another's text.
     let mut glyph_unit: Vec<Option<usize>> = vec![None; glyphs.len()];
     let mut parts: Vec<usize> = Vec::new();
+    // Glyphs drawn again beside another (fake bold), and the glyph they repeat.
+    let mut repeats: Vec<(usize, usize)> = Vec::new();
     let mut bbox = glyphs[0].bbox;
     let mut end = f32::NEG_INFINITY;
     let (mut rtl, mut ltr) = (0, 0);
@@ -674,10 +676,7 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
                 && (p.b - g.b).abs() < 0.2 * g.size
         });
         if let Some(j) = repeat {
-            if let Some(u) = glyph_unit[j] {
-                units[u].2.push(k);
-                glyph_unit[k] = Some(u);
-            }
+            repeats.push((k, j));
             end = end.max(g.t + g.adv);
             continue;
         }
@@ -760,11 +759,19 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
             }
         }
     }
+    // A repeat belongs to the unit of the glyph it repeats (marks have theirs
+    // only now); repeats of repeats come in order.
+    for (k, j) in repeats {
+        if let Some(u) = glyph_unit[j] {
+            units[u].2.push(k);
+            glyph_unit[k] = Some(u);
+        }
+    }
     // A glyph that is part of another's text goes with the nearest glyph
     // that has a unit.
     for k in parts {
         let mid = (glyphs[k].bbox[0] + glyphs[k].bbox[2]) / 2.0;
-        let near = (0..glyphs.len()).filter(|&j| glyph_unit[j].is_some() && !glyphs[j].part).min_by(|&a, &b| {
+        let near = (0..glyphs.len()).filter(|&j| glyph_unit[j].is_some()).min_by(|&a, &b| {
             let d = |j: usize| (glyphs[j].bbox[0] - mid).max(mid - glyphs[j].bbox[2]).max(0.0);
             d(a).total_cmp(&d(b))
         });
@@ -1839,6 +1846,30 @@ mod tests {
         assert_eq!(line.units[0].glyphs.len(), 1);
         assert_eq!(&line.logical[line.units[1].range.clone()], "\u{628}\u{64E}");
         assert_eq!(line.units[1].glyphs.len(), 2, "the letter and its mark");
+    }
+
+    #[test]
+    fn a_repeated_mark_joins_its_letter() {
+        // A fatha drawn twice at one place (fake bold) over beh.
+        let src = b"BT /F1 10 Tf 72 700 Td /Span <</ActualText <FEFF0628>>> BDC (m) Tj EMC ET \
+            BT /F1 10 Tf 74 700 Td /Span <</ActualText <FEFF064E>>> BDC (i) Tj EMC ET \
+            BT /F1 10 Tf 74 700 Td /Span <</ActualText <FEFF064E>>> BDC (i) Tj EMC ET";
+        let l = lay(src);
+        let line = &l.lines[0];
+        assert_eq!(unit_view(line), vec![("\u{628}\u{64E}", 3)], "{:?}", line.logical);
+    }
+
+    #[test]
+    fn a_part_glyph_joins_the_nearest_unit() {
+        // The ActualText goes to the wider glyph; the narrow one before it is
+        // a part. A letter further right is not nearer.
+        let src = b"BT /F1 10 Tf 72 700 Td /Span <</ActualText <FEFF0628>>> BDC (i) Tj (m) Tj EMC ET \
+            BT /F1 10 Tf 90 700 Td (x) Tj ET";
+        let l = lay(src);
+        let line = &l.lines[0];
+        assert_eq!(line.logical, "\u{628} x", "{:?}", unit_view(line));
+        assert_eq!(line.units[0].glyphs.len(), 2, "the part and the letter");
+        assert_eq!(line.units.last().unwrap().glyphs.len(), 1);
     }
 
     #[test]
