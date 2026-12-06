@@ -93,7 +93,8 @@ impl<'a> LookReader<'a> {
     }
 
     /// The rise of the word of joined letters glyph `j` of `line` is in:
-    /// the median of their offsets from the baseline (see `rise`).
+    /// the median of their offsets from the baseline (see `rise`), the
+    /// middle nearer the baseline when there are two.
     fn word_rise(&self, line: &Line, j: usize) -> f32 {
         let text_of = |k: usize| -> Option<(&str, f32, f32)> {
             let r = line.glyphs.get(k)?;
@@ -111,18 +112,12 @@ impl<'a> LookReader<'a> {
         while in_word(b + 1) {
             b += 1;
         }
-        let mut offsets: Vec<f32> = (a..=b)
+        let offsets: Vec<f32> = (a..=b)
             .filter_map(text_of)
             .filter(|(t, _, _)| t.chars().any(joins))
             .filter_map(|(_, x, y)| offset(line, x, y))
             .collect();
-        if offsets.is_empty() {
-            return 0.0;
-        }
-        offsets.sort_by(f32::total_cmp);
-        let n = offsets.len();
-        let m = if n % 2 == 1 { offsets[n / 2] } else { (offsets[n / 2 - 1] + offsets[n / 2]) / 2.0 };
-        at_least(line, m)
+        middle(offsets).map_or(0.0, |m| at_least(line, m))
     }
 
     fn run_look(&mut self, run: &TextRun, rise: f32) -> RunLook {
@@ -164,6 +159,20 @@ impl<'a> LookReader<'a> {
             }
         }
         line.logical.char_indices().map(|(b, _)| by_byte[b]).collect()
+    }
+}
+
+/// The median of `offsets`; of two middle ones, the one nearer 0, so a
+/// two-letter word with one letter moved by shaping is not raised. None
+/// when there are none.
+fn middle(mut offsets: Vec<f32>) -> Option<f32> {
+    offsets.sort_by(f32::total_cmp);
+    let n = offsets.len();
+    match n {
+        0 => None,
+        _ if n % 2 == 1 => Some(offsets[n / 2]),
+        _ if offsets[n / 2 - 1].abs() <= offsets[n / 2].abs() => Some(offsets[n / 2 - 1]),
+        _ => Some(offsets[n / 2]),
     }
 }
 
@@ -626,6 +635,18 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_word_s_offset_is_its_middle_letter_s() {
+        assert_eq!(super::middle(vec![]), None);
+        assert_eq!(super::middle(vec![0.0, -3.96, 0.0]), Some(0.0), "one letter moved");
+        // Two letters, one moved by shaping (Simplified Arabic Bold): no rise.
+        assert_eq!(super::middle(vec![-7.03, 0.0]), Some(0.0));
+        assert_eq!(super::middle(vec![0.0, 4.6]), Some(0.0));
+        // A raised word: every letter up, some more than others.
+        assert_eq!(super::middle(vec![4.0, 4.0, 0.1]), Some(4.0));
+        assert_eq!(super::middle(vec![4.0, 5.5]), Some(4.0));
+    }
+
     use super::*;
     use crate::content::layout::layout;
     use crate::content::page_content;
