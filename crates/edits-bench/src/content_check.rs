@@ -526,7 +526,7 @@ fn render_page(engine: &Engine, path: &Path, page: u32, w: u32) -> Res<(Vec<u8>,
     Ok((tile.rgba, tile.w, tile.h, info.doc))
 }
 
-fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Res<()> {
+pub(crate) fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Res<()> {
     let file = std::fs::File::create(path)?;
     let mut e = png::Encoder::new(std::io::BufWriter::new(file), w, h);
     e.set_color(png::ColorType::Rgba);
@@ -543,10 +543,17 @@ fn compare(a: &[u8], b: &[u8], w: u32, h: u32, boxes: &[[i64; 4]]) -> (usize, us
 /// Differences of smoothing at the edges of shapes and letters (a page
 /// written again can be smoothed a little differently, up to about 56 of
 /// 255); a letter or line appearing or going changes pixels by far more.
-const SMOOTHING: i32 = 64;
+pub(crate) const SMOOTHING: i32 = 64;
 
 /// As `compare`, counting pixels that differ by more than `least`.
-fn compare_at(a: &[u8], b: &[u8], w: u32, h: u32, boxes: &[[i64; 4]], least: i32) -> (usize, usize, Vec<u8>) {
+pub(crate) fn compare_at(
+    a: &[u8],
+    b: &[u8],
+    w: u32,
+    h: u32,
+    boxes: &[[i64; 4]],
+    least: i32,
+) -> (usize, usize, Vec<u8>) {
     let (mut inside, mut outside) = (0, 0);
     let mut diff = a.to_vec();
     for y in 0..h as i64 {

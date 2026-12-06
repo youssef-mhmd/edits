@@ -678,6 +678,32 @@ impl Session {
         Ok(())
     }
 
+    /// For checks only (`edits-bench style-check`): sets every line of
+    /// paragraph `id` on the page at `index` again with its own text and
+    /// looks, even lines the file already has (`TextEdit::force`). One undo
+    /// step; the flag is not saved in recovery.
+    pub fn set_paragraph_forced(&mut self, index: u32, id: &str) -> Result<(), EditError> {
+        self.push_unchanged(index, id, true)
+    }
+
+    /// For checks only (`edits-bench style-check`): gives paragraph `id` on
+    /// the page at `index` a text edit with its own text and looks, as an
+    /// edit that changed nothing would be. Lines are kept or set again by
+    /// the usual rule. One undo step.
+    pub fn set_paragraph_unchanged(&mut self, index: u32, id: &str) -> Result<(), EditError> {
+        self.push_unchanged(index, id, false)
+    }
+
+    fn push_unchanged(&mut self, index: u32, id: &str, force: bool) -> Result<(), EditError> {
+        self.checked(&[index])?;
+        let (mut edits, at, _) = self.edit_of(index, id, None, None)?;
+        edits[at].force = force;
+        self.text_lists.push(Arc::new(edits));
+        let mut order = self.order().to_vec();
+        order[index as usize].text = Some(self.text_lists.len() as u32 - 1);
+        self.set_order(order)
+    }
+
     /// The letters of `text` that paragraph `id` on the page at `index`
     /// would set in a face other than its first one, for the note in the
     /// editor: each face with its letters. Reads only. Empty when the
@@ -2270,6 +2296,37 @@ pub(crate) mod tests {
             v.into_iter().map(|(t, l)| (t, RunLook { own: None, rise: (l.rise * 2.0).round() / 2.0, ..l })).collect()
         };
         assert_eq!(strip(span_texts(&q)), strip(span_texts(&p)));
+    }
+
+    #[test]
+    fn set_paragraph_forced_writes_every_line_again() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (A ) Tj /F2 10 Tf (bold) Tj /F1 10 Tf ( word here.) Tj ET";
+        let path = temp("text-forced-hook.pdf", &crate::content::tests::pdf_with_fonts(src, &[HELV, HELV_BOLD]));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        s.set_paragraph_forced(0, &p.id).unwrap();
+        assert!(s.paragraphs(0).unwrap()[0].edited);
+        let out = path.with_file_name("text-forced-hook-saved.pdf");
+        s.save(&out).unwrap();
+        let q = read_back(&out).remove(0);
+        assert_eq!(q.text, p.text);
+        // The old glyphs are gone: the line was written again.
+        assert_ne!(q.id, p.id);
+    }
+
+    #[test]
+    fn set_paragraph_unchanged_keeps_every_line() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (A ) Tj /F2 10 Tf (bold) Tj /F1 10 Tf ( word here.) Tj ET";
+        let path = temp("text-unchanged-hook.pdf", &crate::content::tests::pdf_with_fonts(src, &[HELV, HELV_BOLD]));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        s.set_paragraph_unchanged(0, &p.id).unwrap();
+        assert!(s.paragraphs(0).unwrap()[0].edited);
+        let out = path.with_file_name("text-unchanged-hook-saved.pdf");
+        s.save(&out).unwrap();
+        let q = read_back(&out).remove(0);
+        // The file's own glyphs stay: the line was kept.
+        assert_eq!((q.id, q.text), (p.id, p.text));
     }
 
     #[test]
