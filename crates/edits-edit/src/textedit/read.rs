@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::fonts::installed::{arabic_family, family_for};
+use super::fonts::installed::{arabic_family, family_for, family_without_arabic};
 use super::spans::{LookPaint, RunLook, Span, from_chars, look_of_style};
 use crate::content::layout::{Align, GlyphRef, Layout, Line, is_mark};
 use crate::content::{Element, PageContent, Paint, StreamId, TextRun};
@@ -50,7 +50,10 @@ impl<'a> LookReader<'a> {
             return f.clone();
         }
         let f = if self.rtl {
-            arabic_family(name, bold, italic, self.sample, self.size, self.width)
+            match family_without_arabic(name) {
+                Some(family) => (family, true),
+                None => arabic_family(name, bold, italic, self.sample, self.size, self.width),
+            }
         } else {
             family_for(name)
         };

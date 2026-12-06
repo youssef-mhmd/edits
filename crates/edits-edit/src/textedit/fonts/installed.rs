@@ -29,6 +29,25 @@ pub(crate) fn class_of(pdf_name: &str) -> Class {
     }
 }
 
+/// The installed family a PDF font name names, when that family has no
+/// Arabic letters (a symbol font, or a Latin one): such a font draws no
+/// Arabic, so in a right-to-left paragraph it is still that family.
+pub(crate) fn family_without_arabic(pdf_name: &str) -> Option<String> {
+    let faces = crate::session::system_fonts();
+    let squash = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let want = squashed(pdf_name);
+    let mut named = faces.iter().filter(|f| squash(&f.family) == want).peekable();
+    named.peek()?;
+    let mut family = None;
+    for f in named {
+        if f.arabic {
+            return None;
+        }
+        family = Some(f.family.clone());
+    }
+    family
+}
+
 /// The installed family for a PDF font name ("TimesNewRomanPS-BoldMT",
 /// "Calibri,Bold", "CMR10"), and whether it is the same family.
 pub(crate) fn family_for(pdf_name: &str) -> (String, bool) {

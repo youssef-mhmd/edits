@@ -1269,7 +1269,7 @@ pub(crate) mod tests {
     use crate::pdf::{FileSource, PdfFile};
     use crate::session::pages::tests::temp;
     use crate::textedit::breaks::{Piece, local_lines};
-    use crate::textedit::fonts::installed::{ARABIC_CLASSES, arabic_family, family_for};
+    use crate::textedit::fonts::installed::{ARABIC_CLASSES, arabic_family, family_for, family_without_arabic};
     use crate::textedit::read::join_lines;
     use crate::textedit::write::FONT_RES;
 
@@ -1946,6 +1946,20 @@ pub(crate) mod tests {
         // A tagged name from another producer reads the same way.
         let arial = arabic_family("ABCDEF+Arial-BoldMT", true, false, "سلام عليكم", 12.0, 50.0);
         assert_eq!(arial, ("Arial".to_string(), true));
+    }
+
+    #[test]
+    fn a_font_named_for_an_installed_face_without_arabic_is_that_face() {
+        if !cfg!(windows) {
+            return;
+        }
+        // In a right-to-left paragraph a symbol font reads as itself, not
+        // as the Arabic face whose width is nearest the paragraph's.
+        assert_eq!(family_without_arabic("IVSLED+SegoeUISymbol"), Some("Segoe UI Symbol".to_string()));
+        assert_eq!(family_without_arabic("FAAAAA+SegoeUISymbol"), Some("Segoe UI Symbol".to_string()));
+        // Faces with Arabic letters are left to arabic_family.
+        assert_eq!(family_without_arabic("ABCDEF+Arial-BoldMT"), None);
+        assert_eq!(family_without_arabic("NotoNaskhArabic-Bold"), None);
     }
 
     /// A session on a page drawn by `src` in Helvetica.
@@ -2654,6 +2668,36 @@ pub(crate) mod tests {
         let s = crate::Session::open(&path).unwrap();
         let p = s.paragraphs(0).unwrap().remove(0);
         assert!(p.spans.iter().all(|v| v.look.rise == 0.0), "{:?}", span_texts(&p));
+    }
+
+    #[test]
+    fn a_symbol_in_a_right_to_left_paragraph_reads_as_its_font() {
+        let Some(sym) = crate::textedit::fonts::installed::FamilySource::new("Segoe UI Symbol", false, false) else {
+            return;
+        };
+        let w = |cs: &[u32]| cs.iter().map(|&c| char::from_u32(c).unwrap()).collect::<String>();
+        let pencil = w(&[0x270E]);
+        let text = format!("{} {} {}", pencil, w(&[0x633, 0x644, 0x627, 0x645]), w(&[0x643, 0x62A, 0x627, 0x628]));
+        let style = edits_text::Style {
+            font: edits_text::DEFAULT_FONT,
+            size: 12.0,
+            line_height: 1.5,
+            align: edits_text::Align::Right,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let span =
+            edits_text::FontSpan { range: 0..pencil.len(), font: sym.id, scale: 1.0, rise: 0.0, look: 0, h_scale: 1.0 };
+        let lay = edits_text::layout_runs(&text, &[span], &style, 300.0);
+        let paints = [edits_text::paint([0.0; 3])];
+        let blocks = [(&lay, 200.0, 712.0, 300.0, &paints[..])];
+        let (ops, fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        let path = temp("text-arabic-symbol.pdf", &pdf_of(&ops[0], &fonts));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert!(p.style.rtl, "{:?}", p.text);
+        let spans = span_texts(&p);
+        assert!(spans.iter().any(|(t, l)| t.contains(&pencil) && l.family == "Segoe UI Symbol"), "{spans:?}");
     }
 
     #[test]
