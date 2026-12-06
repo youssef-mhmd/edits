@@ -3,9 +3,169 @@
 use std::collections::HashMap;
 
 use super::fonts::installed::{arabic_family, family_for};
-use crate::content::layout::{Align, GlyphRef, Layout};
-use crate::content::{Element, PageContent, StreamId};
-use crate::session::{OrigLine, ParaLine, ParaStyle, Paragraph};
+use super::spans::{LookPaint, RunLook, Span, from_chars, look_of_style};
+use crate::content::layout::{Align, GlyphRef, Layout, Line, is_mark};
+use crate::content::{Element, PageContent, Paint, StreamId, TextRun};
+use crate::session::{OrigLine, ParaLine, ParaStyle, Paragraph, span_views};
+
+/// A font as paragraphs tell them apart: its name, bold and italic.
+type FontKey = (String, bool, bool);
+
+/// Reads the looks of a paragraph's glyphs, each kept once.
+struct LookReader<'a> {
+    c: &'a PageContent,
+    /// For `arabic_family`: the paragraph reads right to left, and its
+    /// longest line's text, size and width.
+    rtl: bool,
+    sample: &'a str,
+    size: f32,
+    width: f32,
+    families: HashMap<FontKey, (String, bool)>,
+    /// Each font's first glyph in the paragraph: the looks' `own`.
+    owns: HashMap<FontKey, Option<[u32; 3]>>,
+    looks: Vec<RunLook>,
+    /// A run's look at a rise (its bits): an index into `looks`.
+    seen: HashMap<(usize, u32), usize>,
+}
+
+impl<'a> LookReader<'a> {
+    fn new(c: &'a PageContent, rtl: bool, sample: &'a str, size: f32, width: f32) -> Self {
+        LookReader {
+            c,
+            rtl,
+            sample,
+            size,
+            width,
+            families: HashMap::new(),
+            owns: HashMap::new(),
+            looks: Vec::new(),
+            seen: HashMap::new(),
+        }
+    }
+
+    /// The installed family a font is set in, and whether it is the same font.
+    fn family(&mut self, name: &str, bold: bool, italic: bool) -> (String, bool) {
+        let k = (name.to_string(), bold, italic);
+        if let Some(f) = self.families.get(&k) {
+            return f.clone();
+        }
+        let f = if self.rtl {
+            arabic_family(name, bold, italic, self.sample, self.size, self.width)
+        } else {
+            family_for(name)
+        };
+        self.families.insert(k, f.clone());
+        f
+    }
+
+    /// `look` kept once: its index.
+    fn push(&mut self, look: RunLook) -> usize {
+        match self.looks.iter().position(|l| *l == look) {
+            Some(k) => k,
+            None => {
+                self.looks.push(look);
+                self.looks.len() - 1
+            }
+        }
+    }
+
+    /// The look of glyph `j` of `line` (None: not text).
+    fn glyph(&mut self, line: &Line, j: usize) -> Option<usize> {
+        let r = *line.glyphs.get(j)?;
+        let Some(Element::Text(run)) = self.c.elements.get(r.el) else { return None };
+        let g = run.glyphs.get(r.g)?;
+        let rise = rise(line, g.x, g.y);
+        if let Some(&k) = self.seen.get(&(r.el, rise.to_bits())) {
+            return Some(k);
+        }
+        let look = self.run_look(run, rise);
+        let k = self.push(look);
+        self.seen.insert((r.el, rise.to_bits()), k);
+        Some(k)
+    }
+
+    fn run_look(&mut self, run: &TextRun, rise: f32) -> RunLook {
+        let (bold, italic) = (run.font.bold, run.font.italic);
+        let own = self.owns.get(&(run.font.name.clone(), bold, italic)).copied().flatten();
+        let (family, _) = self.family(&run.font.name, bold, italic);
+        let fin = |v: f32, or: f32| if v.is_finite() { v } else { or };
+        RunLook {
+            pdf_font: run.font.name.clone(),
+            own,
+            family,
+            bold,
+            italic,
+            size: fin(run.size, 0.0),
+            color: run.fill.map(|v| fin(v, 0.0)),
+            paint: look_paint(&run.paint),
+            rise,
+            h_scale: fin(run.state.h_scale as f32, 1.0),
+        }
+    }
+
+    /// The look of each character of `line`'s logical text: each unit has
+    /// its letter's (its first glyph that is not a mark or a part, else its
+    /// first); characters no glyph drew (spaces) are None.
+    fn line(&mut self, line: &Line) -> Vec<Option<usize>> {
+        let mut by_byte: Vec<Option<usize>> = vec![None; line.logical.len()];
+        for u in &line.units {
+            let letter = u.glyphs.iter().copied().find(|&j| {
+                let Some(r) = line.glyphs.get(j) else { return false };
+                matches!(self.c.elements.get(r.el), Some(Element::Text(run))
+                    if run.glyphs.get(r.g).is_some_and(|g| !g.part && !(g.text.chars().all(is_mark) && !g.text.is_empty())))
+            });
+            let Some(k) = letter.or(u.glyphs.first().copied()).and_then(|j| self.glyph(line, j)) else { continue };
+            for b in u.range.clone() {
+                if let Some(x) = by_byte.get_mut(b) {
+                    *x = Some(k);
+                }
+            }
+        }
+        line.logical.char_indices().map(|(b, _)| by_byte[b]).collect()
+    }
+}
+
+/// A glyph's rise: how far its baseline is above the line's, on upright
+/// lines only, and only when it is at least 0.15 of the line's size (to a
+/// thousandth of a point).
+fn rise(line: &Line, x: f32, y: f32) -> f32 {
+    let d = line.dir;
+    if d[1].atan2(d[0]).to_degrees().round() as i32 != 0 {
+        return 0.0;
+    }
+    let r = (-d[1] * x + d[0] * y) - line.baseline;
+    if !r.is_finite() || r.abs() < 0.15 * line.size {
+        return 0.0;
+    }
+    (r * 1000.0).round() / 1000.0
+}
+
+/// A run's colour as the file set it, kept when it can be set again as it
+/// is: device spaces and named colour spaces with numbers. Patterns, and
+/// the initial black, are not.
+fn look_paint(p: &Paint) -> Option<LookPaint> {
+    if p.space.is_empty() || p.space == b"Pattern" {
+        return None;
+    }
+    let args: Option<Vec<f32>> = p.args.iter().map(|a| a.as_f32().filter(|v| v.is_finite())).collect();
+    Some(LookPaint { space: String::from_utf8_lossy(&p.space).into_owned(), args: args? })
+}
+
+/// Characters' looks with the gaps filled: from the character before, or
+/// after at the start; `or` when none has one.
+fn filled(looks: &[Option<usize>], or: usize) -> Vec<usize> {
+    let first = looks.iter().flatten().next().copied().unwrap_or(or);
+    let mut last = first;
+    looks
+        .iter()
+        .map(|k| {
+            if let Some(k) = k {
+                last = *k;
+            }
+            last
+        })
+        .collect()
+}
 
 pub(crate) fn key(c: &PageContent, g: &GlyphRef) -> Option<[u32; 3]> {
     let Element::Text(run) = c.elements.get(g.el)? else { return None };
@@ -25,6 +185,7 @@ pub(crate) fn align_name(a: Align) -> &'static str {
 /// A paragraph's lines as one text: a word broken with a hyphen at a
 /// line's end ("no-" then "tations") is one word again. A line marked as
 /// ending in a forced break is followed by a line break.
+#[cfg(test)]
 pub(crate) fn join_lines<'a>(lines: impl Iterator<Item = (&'a str, bool)>) -> String {
     join_ranges(lines).0
 }
@@ -193,36 +354,50 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
             None
         }
         .map(String::from);
-        // The font most of the paragraph is in, and its colour.
-        type Count = (usize, [f32; 3], Option<[u32; 3]>);
-        let mut counts: HashMap<(String, bool, bool), Count> = HashMap::new();
+        // Each glyph's look, and the font most of the paragraph is in (the
+        // first of those used most), with its first glyph and its most used look.
+        // Right to left, families are matched by style, then by how wide the
+        // paragraph's longest line sets.
+        let longest = lines.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))).unwrap_or(&first);
+        let mut looks = LookReader::new(c, first.rtl, &longest.logical, first.size, longest.end - longest.start);
+        let mut fonts: Vec<(FontKey, usize, Option<[u32; 3]>)> = Vec::new();
         for g in &refs {
             if let Some(Element::Text(run)) = c.elements.get(g.el) {
-                let e = counts.entry((run.font.name.clone(), run.font.bold, run.font.italic)).or_insert((
-                    0,
-                    run.fill,
-                    key(c, g),
-                ));
-                e.0 += 1;
+                let k = (run.font.name.clone(), run.font.bold, run.font.italic);
+                match fonts.iter_mut().find(|f| f.0 == k) {
+                    Some(f) => f.1 += 1,
+                    None => fonts.push((k, 1, key(c, g))),
+                }
             }
         }
-        // Text in another font or size: set in the main style when its line changes.
-        let mixed = counts.len() > 1
-            || refs.iter().any(|g| {
-                matches!(c.elements.get(g.el), Some(Element::Text(run))
-                    if (run.size - first.size).abs() > 0.08 * first.size && !run.glyphs[g.g].text.trim().is_empty())
+        looks.owns = fonts.iter().map(|f| (f.0.clone(), f.2)).collect();
+        let main_font = fonts.iter().fold(None, |best: Option<&(FontKey, usize, Option<[u32; 3]>)>, f| match best {
+            Some(b) if b.1 >= f.1 => Some(b),
+            _ => Some(f),
+        });
+        let ((pdf_font, bold, italic), own) =
+            main_font.map(|f| (f.0.clone(), f.2)).unwrap_or(((String::new(), false, false), None));
+        let line_looks: Vec<Vec<Option<usize>>> = lines.iter().map(|l| looks.line(l)).collect();
+        let mut used: Vec<usize> = Vec::new();
+        for line in &lines {
+            for j in 0..line.glyphs.len() {
+                if let Some(k) = looks.glyph(line, j) {
+                    used.resize(used.len().max(k + 1), 0);
+                    used[k] += 1;
+                }
+            }
+        }
+        let main_look = (0..looks.looks.len())
+            .filter(|&k| {
+                let x = &looks.looks[k];
+                x.pdf_font == pdf_font && x.bold == bold && x.italic == italic
+            })
+            .fold(None, |best: Option<usize>, k| match best {
+                Some(b) if used.get(b) >= used.get(k) => Some(b),
+                _ => Some(k),
             });
-        let ((pdf_font, bold, italic), (_, color, own)) = counts
-            .into_iter()
-            .max_by_key(|(_, (n, _, _))| *n)
-            .unwrap_or(((String::new(), false, false), (0, [0.0; 3], None)));
-        let (family, same) = if first.rtl {
-            // Matched by style, then by how wide the paragraph's longest line sets.
-            let longest = lines.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))).unwrap_or(&first);
-            arabic_family(&pdf_font, bold, italic, &longest.logical, first.size, longest.end - longest.start)
-        } else {
-            family_for(&pdf_font)
-        };
+        let color = main_look.map_or([0.0; 3], |k| looks.looks[k].color);
+        let (family, same) = looks.family(&pdf_font, bold, italic);
         let substitute = (!same).then(|| family.clone());
         // Where lines start and end, from where they start: a right-to-left
         // paragraph is measured mirrored (its lines start at the right) and
@@ -286,7 +461,22 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
         };
         let forced = forced_breaks(&lines, align, right);
         let lines = full;
-        let text = join_lines(lines.iter().map(|l| l.logical.as_str()).zip(forced.iter().copied()));
+        let (text, ranges) = join_ranges(lines.iter().map(|l| l.logical.as_str()).zip(forced.iter().copied()));
+        // Each character's look: a line's own, and the look of the line's
+        // end for what joins it to the next.
+        let mut per_char: Vec<Option<usize>> = vec![None; text.chars().count()];
+        for (&(a, b, _), ls) in ranges.iter().zip(&line_looks) {
+            for (i, k) in (a..b).zip(ls) {
+                per_char[i] = *k;
+            }
+        }
+        let main_look = main_look.or_else(|| per_char.iter().flatten().next().copied());
+        let fallback = match main_look {
+            Some(k) => k,
+            None => looks.push(look_of_style(&style)),
+        };
+        let per_char = filled(&per_char, fallback);
+        let spans = from_chars(&text, &looks.looks, &per_char);
         let para = Paragraph {
             id,
             text,
@@ -295,21 +485,32 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
             refused,
             substitute,
             own_chars: None,
-            mixed,
+            mixed: false,
             scan: first.invisible,
             edited: false,
             lines: Vec::new(),
             unsure: p.unsure.clone(),
+            spans: Vec::new(),
         };
         let orig = lines
             .iter()
             .zip(&forced)
-            .map(|(l, &f)| OrigLine {
-                text: l.logical.clone(),
-                baseline: l.baseline,
-                glyphs: l.glyphs.iter().filter_map(|g| key(c, g)).collect(),
-                forced: f,
-                bbox: l.bbox,
+            .zip(&line_looks)
+            .map(|((l, &f), ls)| {
+                let mut line_looks: Vec<RunLook> = Vec::new();
+                for k in filled(ls, fallback) {
+                    if line_looks.last() != Some(&looks.looks[k]) {
+                        line_looks.push(looks.looks[k].clone());
+                    }
+                }
+                OrigLine {
+                    text: l.logical.clone(),
+                    baseline: l.baseline,
+                    glyphs: l.glyphs.iter().filter_map(|g| key(c, g)).collect(),
+                    forced: f,
+                    bbox: l.bbox,
+                    looks: line_looks,
+                }
             })
             .collect::<Vec<OrigLine>>();
         // On a scan the invisible text's size is its box's: the line's look
@@ -322,10 +523,13 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
                 Some(ParaLine { key: format!("{}.{}.{}", k[0], k[1], k[2]), bbox: l.bbox })
             })
             .collect();
+        (para.spans, para.mixed) = span_views(&para.text, &spans);
         if para.scan {
             let boxes: Vec<[f32; 4]> = orig.iter().map(|l| l.bbox).collect();
             para.style = crate::session::scan_style(&boxes, &para.text, [0.0; 3], None);
             para.substitute = None;
+            let one = [Span { end: para.text.len(), look: look_of_style(&para.style) }];
+            (para.spans, para.mixed) = span_views(&para.text, &one);
         }
         out.push((para, orig));
     }

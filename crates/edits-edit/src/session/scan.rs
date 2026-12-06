@@ -262,19 +262,28 @@ impl Session {
             .into_iter()
             .enumerate()
             .filter(|(_, l)| !l.text.is_empty())
-            .map(|(i, l)| Paragraph {
-                id: format!("ocr{k}.{i}"),
-                style: scan_style(&[l.bbox], &l.text, [0.0; 3], None),
-                lines: vec![super::ParaLine { key: format!("ocr{k}.{i}"), bbox: l.bbox }],
-                text: l.text,
-                bbox: l.bbox,
-                refused: None,
-                substitute: None,
-                own_chars: None,
-                mixed: false,
-                scan: true,
-                edited: false,
-                unsure: Vec::new(),
+            .map(|(i, l)| {
+                let style = scan_style(&[l.bbox], &l.text, [0.0; 3], None);
+                let one = [crate::textedit::spans::Span {
+                    end: l.text.len(),
+                    look: crate::textedit::spans::look_of_style(&style),
+                }];
+                let (spans, _) = super::text::span_views(&l.text, &one);
+                Paragraph {
+                    id: format!("ocr{k}.{i}"),
+                    style,
+                    lines: vec![super::ParaLine { key: format!("ocr{k}.{i}"), bbox: l.bbox }],
+                    text: l.text,
+                    bbox: l.bbox,
+                    refused: None,
+                    substitute: None,
+                    own_chars: None,
+                    mixed: false,
+                    scan: true,
+                    edited: false,
+                    unsure: Vec::new(),
+                    spans,
+                }
             })
             .collect()
     }
@@ -333,11 +342,13 @@ impl Session {
                     glyphs: Vec::new(),
                     forced: false,
                     bbox: line.bbox,
+                    looks: Vec::new(),
                 }],
                 text,
                 style: scan_style(&[line.bbox], &line.text, ink, Some(look)),
                 orig_style: None,
                 scan: Some(ScanCover { rects: ink_cover(look), background }),
+                spans: Vec::new(),
                 hole: false,
             });
         } else {
@@ -357,6 +368,7 @@ impl Session {
                     rects: if boxes.len() == 1 { ink_cover(look) } else { covers(&boxes) },
                     background,
                 }),
+                spans: Vec::new(),
                 hole: false,
             });
         }

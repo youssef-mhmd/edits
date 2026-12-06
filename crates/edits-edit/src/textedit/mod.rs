@@ -9,4 +9,5 @@ pub(crate) mod fonts;
 pub(crate) mod group;
 pub(crate) mod preview;
 pub(crate) mod read;
+pub(crate) mod spans;
 pub(crate) mod write;

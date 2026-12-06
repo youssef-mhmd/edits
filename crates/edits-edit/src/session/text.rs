@@ -11,6 +11,7 @@
 //! page. The font is the installed font of the same family; when there is
 //! none, the nearest one, and the paragraph says so.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -26,6 +27,7 @@ use crate::textedit::fonts::own::{OWN_SHARE, OwnFont, OwnFonts, own_share};
 use crate::textedit::fonts::{FaceRef, FontResolver};
 use crate::textedit::group::{self, GroupOverride};
 use crate::textedit::read::read_paragraphs;
+use crate::textedit::spans::{self, RunLook, Span, byte_to_utf16, look_of_style, utf16_to_byte};
 use crate::textedit::write::{Block, SetBlock, SetLines, block_ops, font_prefix};
 
 /// How a paragraph is set, in PDF user space of its page.
@@ -72,6 +74,10 @@ pub struct OrigLine {
     /// Its box (left, bottom, right, top), user space.
     #[serde(default)]
     pub bbox: [f32; 4],
+    /// Its looks in logical order, adjacent equal ones merged (empty in
+    /// edits from before spans).
+    #[serde(default)]
+    pub looks: Vec<RunLook>,
 }
 
 /// A paragraph's new text.
@@ -91,6 +97,10 @@ pub struct TextEdit {
     /// written again over it).
     #[serde(default)]
     pub scan: Option<super::scan::ScanCover>,
+    /// The text's looks, by byte offset (`spans::check`). Empty in edits
+    /// from before spans: one look, the style's (`spans_or_style`).
+    #[serde(default)]
+    pub spans: Vec<Span>,
     /// The block is open for typing (`Session::open_live`): its lines are
     /// taken off the page and nothing is drawn in their place.
     #[serde(skip)]
@@ -109,6 +119,16 @@ pub struct StylePatch {
 }
 
 impl TextEdit {
+    /// The text's spans; for an edit with none (or none that fit its text),
+    /// one span of the style's look.
+    pub fn spans_or_style(&self) -> Cow<'_, [Span]> {
+        if !self.spans.is_empty() && spans::check(&self.text, &self.spans) {
+            Cow::Borrowed(&self.spans)
+        } else {
+            Cow::Owned(vec![Span { end: self.text.len(), look: look_of_style(&self.style) }])
+        }
+    }
+
     /// The paragraph is set in a style other than the file's.
     fn restyled(&self) -> bool {
         self.orig_style.as_ref().is_some_and(|o| *o != self.style)
@@ -261,8 +281,7 @@ pub struct Paragraph {
     /// The characters the file's own font can draw. Text made only of these
     /// (and spaces) is set in it; other text in `style.family`.
     pub own_chars: Option<String>,
-    /// Parts are in another font or size; a line that changes is set in
-    /// the paragraph's main style.
+    /// Its spans hold more than one look.
     pub mixed: bool,
     /// Recognised text on a scanned page: corrected by covering the line
     /// and writing it again (`Session::set_scan_text`).
@@ -275,6 +294,36 @@ pub struct Paragraph {
     /// unsure: the interface offers to split there.
     #[serde(default)]
     pub unsure: Vec<usize>,
+    /// The text's looks, in UTF-16 offsets.
+    pub spans: Vec<SpanView>,
+}
+
+/// A span as the interface sees it: UTF-16 offsets into the text.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SpanView {
+    pub start: u32,
+    pub end: u32,
+    pub look: RunLook,
+}
+
+/// `spans` of `text` as views, and whether they hold more than one look.
+pub(crate) fn span_views(text: &str, spans: &[Span]) -> (Vec<SpanView>, bool) {
+    let mut at = 0;
+    let views: Vec<SpanView> = spans
+        .iter()
+        .map(|s| {
+            let start = byte_to_utf16(text, at);
+            at = s.end;
+            SpanView { start, end: byte_to_utf16(text, s.end), look: s.look.clone() }
+        })
+        .collect();
+    let mixed = spans.iter().any(|s| s.look != spans[0].look);
+    (views, mixed)
+}
+
+/// Views back to spans of `text`.
+pub(crate) fn spans_of_views(text: &str, views: &[SpanView]) -> Vec<Span> {
+    views.iter().map(|v| Span { end: utf16_to_byte(text, v.end), look: v.look.clone() }).collect()
 }
 
 /// One line of a paragraph: its first glyph's key (`"s.o.g"`, as
@@ -357,6 +406,7 @@ impl Session {
                     }
                     p.text = e.text.clone();
                     p.style = e.style.clone();
+                    (p.spans, p.mixed) = span_views(&e.text, &e.spans_or_style());
                     p.edited = true;
                 }
                 p
@@ -366,6 +416,7 @@ impl Session {
         out.extend(self.ocr_paragraphs(index));
         for e in edits.iter().filter(|e| e.id.starts_with("ocr")) {
             let b = e.scan.as_ref().and_then(|s| s.rects.first().copied()).unwrap_or([0.0; 4]);
+            let (spans, mixed) = span_views(&e.text, &e.spans_or_style());
             out.push(Paragraph {
                 id: e.id.clone(),
                 text: e.text.clone(),
@@ -374,11 +425,12 @@ impl Session {
                 refused: None,
                 substitute: None,
                 own_chars: None,
-                mixed: false,
+                mixed,
                 scan: true,
                 edited: true,
                 lines: vec![ParaLine { key: e.id.clone(), bbox: b }],
                 unsure: Vec::new(),
+                spans,
             });
         }
         Ok(out)
@@ -569,6 +621,7 @@ impl Session {
                 edits.push(TextEdit {
                     id: id.to_string(),
                     lines,
+                    spans: spans_of_views(&p.text, &p.spans),
                     text: p.text,
                     style: p.style,
                     orig_style: None,
@@ -1300,6 +1353,36 @@ mod tests {
     }
 
     #[test]
+    fn a_stage3_recovery_without_spans_loads() {
+        let path = temp("text-recovery-stage3.pdf", &pdf_with(b"BT /F1 10 Tf 72 700 Td (Old words) Tj ET", HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let (size, time) = super::super::stamp_of(&path).unwrap();
+        // Stage 3 wrote the style the file had when a patch changed it.
+        let orig = r#"{"x": 72.0, "indent": 0.0, "baseline": 700.0, "width": 43.36, "size": 10.0,
+                      "spacing": 12.0, "align": "left", "color": [1.0, 0.0, 0.0], "family": "Arial",
+                      "bold": false, "italic": false, "pdf_font": "Helvetica", "rtl": false, "own": [0, 3, 0]}"#;
+        let json = RECOVERY_1_0
+            .replace("PATH", &path.display().to_string().replace('\\', "/"))
+            .replace("SIZE", &size.to_string())
+            .replace("TIME", &time.to_string())
+            .replace(r#""orig_style": null"#, &format!(r#""orig_style": {orig}"#));
+        let r: super::super::Recovery = serde_json::from_str(&json).unwrap();
+        let e = r.text_lists[0][0].clone();
+        assert!(e.orig_style.is_some() && e.spans.is_empty());
+        assert!(e.lines.iter().all(|l| l.looks.is_empty()));
+        let spans = e.spans_or_style();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].end, e.text.len());
+        assert_eq!(spans[0].look, look_of_style(&e.style));
+        s.restore(r).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|q| q.edited).unwrap();
+        assert_eq!(p.text, "New words");
+        assert_eq!(p.spans.len(), 1);
+        assert_eq!((p.spans[0].start, p.spans[0].end), (0, 9));
+        assert!(!p.mixed);
+    }
+
+    #[test]
     fn a_paragraph_gets_a_new_look() {
         let src = b"BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET             BT /F1 14 Tf 72 640 Td (Heading below) Tj ET";
         let path = temp("text-style.pdf", &pdf_with(src, HELV));
@@ -1444,7 +1527,14 @@ mod tests {
         let edit = |lines: &[&str], text: &str| {
             let lines: Vec<OrigLine> = lines
                 .iter()
-                .map(|t| OrigLine { text: t.to_string(), baseline: 0.0, glyphs: vec![], forced: false, bbox: [0.0; 4] })
+                .map(|t| OrigLine {
+                    text: t.to_string(),
+                    baseline: 0.0,
+                    glyphs: vec![],
+                    forced: false,
+                    bbox: [0.0; 4],
+                    looks: vec![],
+                })
                 .collect();
             let style = ParaStyle {
                 x: 0.0,
@@ -1469,6 +1559,7 @@ mod tests {
                 style,
                 orig_style: None,
                 scan: None,
+                spans: vec![],
                 hole: false,
             })
         };

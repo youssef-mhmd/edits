@@ -34,6 +34,7 @@ mod redact;
 mod scan;
 mod text;
 pub use crate::textedit::caret::{Caret, CaretLine};
+pub use crate::textedit::spans::{LookPaint, RunLook, Span};
 pub use bookmarks::{Bookmark, BookmarkOp};
 pub use clean::{Clean, Cleaned, DocProperties, HiddenData, Properties};
 pub use compress::{CompressLevel, Compressed};
@@ -52,8 +53,8 @@ pub use protect::{Protection, SecurityInfo};
 pub use redact::Redacted;
 pub use scan::ScanLook;
 pub(crate) use scan::scan_style;
-pub(crate) use text::OrigLine;
-pub use text::{ParaLine, ParaStyle, Paragraph, StylePatch, Substitution, TextEdit};
+pub(crate) use text::{OrigLine, span_views};
+pub use text::{ParaLine, ParaStyle, Paragraph, SpanView, StylePatch, Substitution, TextEdit};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
