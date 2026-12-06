@@ -556,10 +556,9 @@ fn overlap_share(a: [f32; 4], b: [f32; 4]) -> f32 {
 /// None when `got` keeps `want`'s look (family, bold, italic, size within
 /// 2%, colour within 0.02, rise within 0.5 pt); else what changed.
 fn same_look(want: &RunLook, got: &RunLook) -> Option<String> {
-    // A glyph of a font with no name (Type3 pictographs) has no family or
-    // em size to keep: the reader's family is a guess, its size is the Type3
-    // matrix's, and the writer takes the first face that draws it, sized to
-    // the text around it.
+    // A glyph of a font with no name (a Type3 font) has no family to keep:
+    // the reader's is a guess, and the writer takes the first face that
+    // draws it. Its size is compared like any other.
     let named = !want.pdf_font.is_empty();
     if named && !want.family.eq_ignore_ascii_case(&got.family) {
         return Some(format!("family {} -> {}", want.family, got.family));
@@ -570,7 +569,7 @@ fn same_look(want: &RunLook, got: &RunLook) -> Option<String> {
     if want.italic != got.italic {
         return Some(format!("italic {} -> {}", want.italic, got.italic));
     }
-    if named && (want.size - got.size).abs() > 0.02 * want.size.abs().max(0.1) {
+    if (want.size - got.size).abs() > 0.02 * want.size.abs().max(0.1) {
         return Some(format!("size {} -> {}", want.size, got.size));
     }
     if want.color.iter().zip(got.color).any(|(a, b)| (a - b).abs() > 0.02) {
@@ -648,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn a_glyph_of_a_font_with_no_name_keeps_no_family_or_size() {
+    fn a_glyph_of_a_font_with_no_name_keeps_no_family_but_its_size() {
         let look = |pdf_font: &str, family: &str| RunLook {
             pdf_font: pdf_font.into(),
             own: None,
@@ -663,11 +662,12 @@ mod tests {
         };
         assert_eq!(same_look(&look("", "Times New Roman"), &look("EditsE+Arial", "Arial")), None);
         assert!(same_look(&look("TimesNewRomanPSMT", "Times New Roman"), &look("EditsE+Arial", "Arial")).is_some());
-        let mut big = look("", "Arial");
-        big.size = 8.0;
-        assert_eq!(same_look(&look("", "Times New Roman"), &big), None);
-        big.bold = true;
-        assert!(same_look(&look("", "Arial"), &big).is_some(), "bold is still compared");
+        let mut small = look("", "Arial");
+        small.size = 8.0;
+        assert!(same_look(&look("", "Times New Roman"), &small).is_some(), "size is compared");
+        let mut bold = look("", "Arial");
+        bold.bold = true;
+        assert!(same_look(&look("", "Arial"), &bold).is_some(), "bold is compared");
         let mut named = look("F", "Arial");
         named.size = 10.3;
         assert!(same_look(&look("F", "Arial"), &named).is_some());
