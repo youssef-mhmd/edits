@@ -255,7 +255,8 @@ pub async fn paragraph_set(
     with_session(app, doc, move |engine, s| {
         match (style, range) {
             (Some(style), Some([a, b])) => s.set_paragraph_range(page, &id, text.as_deref(), &style, Some((a, b))),
-            (style, _) => s.set_paragraph(page, &id, text.as_deref(), style.as_ref()),
+            (None, Some(_)) => return Err("a range needs a style to apply".to_string()),
+            (style, None) => s.set_paragraph(page, &id, text.as_deref(), style.as_ref()),
         }
         .map_err(|e| e.to_string())?;
         changed(engine, doc, s, vec![page], None)

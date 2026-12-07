@@ -19,6 +19,8 @@
        "6": {"start": 56, "end": 69, "look": {"bold": false, "italic": false}}}}}}}},
   {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "id": "0.464.0", "start": 28, "end": 28, "bold": true},
    "expect": {"error": "start < end"}},
+  {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "id": "0.464.0", "start": 60, "end": 500, "bold": true},
+   "expect": {"error": "past the text"}},
   {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "id": "0.464.0", "script": "high"},
    "expect": {"error": "script"}},
   {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "id": "0.464.0", "start": 0, "end": 1, "script": "super"}},

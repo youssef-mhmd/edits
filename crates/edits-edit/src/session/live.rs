@@ -565,7 +565,7 @@ impl Session {
         let seq = self.next_seq;
         // The page by its key: its index is the one it has now.
         let r = match self.index_of(live.key) {
-            Some(index) => self.change_paragraph(index, &live.id, |_| live.cur.clone()),
+            Some(index) => self.change_paragraph(index, &live.id, |_| Ok(live.cur.clone())),
             None => Err(EditError::Pages("the paragraph's page is gone".into())),
         };
         // Nothing pushed: the page is built again without the hole.
@@ -1406,5 +1406,31 @@ mod tests {
         assert!(!p.style.bold);
         let e = s.set_paragraph_range(0, &id, None, &bold(), Some((3, 3))).unwrap_err();
         assert!(e.to_string().contains("empty"), "{e}");
+        let e = s.set_paragraph_range(0, &id, None, &bold(), Some((4, 3))).unwrap_err();
+        assert!(e.to_string().contains("empty"), "{e}");
+        let len = text.encode_utf16().count() as u32;
+        let e = s.set_paragraph_range(0, &id, None, &bold(), Some((10, len + 1))).unwrap_err();
+        assert!(e.to_string().contains("past the text"), "{e}");
+        // The refusals pushed nothing.
+        let again = s.paragraphs(0).unwrap().into_iter().find(|p| p.text == text).unwrap();
+        assert_eq!(again.spans, p.spans);
+        // Inside a surrogate pair.
+        let emoji = "a \u{1F600} b";
+        let e = s.set_paragraph_range(0, &id, Some(emoji), &bold(), Some((3, 5))).unwrap_err();
+        assert!(e.to_string().contains("surrogate"), "{e}");
+        s.set_paragraph_range(0, &id, Some(emoji), &bold(), Some((2, 4))).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text == emoji).unwrap();
+        assert_eq!(looks(emoji, &p.spans), [("a ".into(), false), ("\u{1F600}".into(), true), (" b".into(), false)]);
+    }
+
+    #[test]
+    fn a_range_over_the_whole_text_styles_the_paragraph() {
+        let (mut s, id, text) = open("text-range-whole");
+        let len = text.encode_utf16().count() as u32;
+        s.set_paragraph_range(0, &id, None, &bold(), Some((0, len))).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text == text).unwrap();
+        assert!(p.style.bold, "the paragraph's look: {:?}", p.style);
+        assert!(p.spans.iter().all(|v| v.look.bold), "{:?}", p.spans);
+        assert!(!p.mixed);
     }
 }

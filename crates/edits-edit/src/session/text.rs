@@ -725,13 +725,15 @@ impl Session {
         text: Option<&str>,
         style: Option<&StylePatch>,
     ) -> Result<(), EditError> {
-        self.change_paragraph(index, id, |e| e.with(text, style))
+        self.change_paragraph(index, id, |e| Ok(e.with(text, style)))
     }
 
     /// Gives paragraph `id` on the page at `index` new text (left out: as
     /// it is), then `patch` over `range` of it (UTF-16 offsets into the new
-    /// text); without a range, over the whole paragraph as `set_paragraph`.
-    /// Alignment is the paragraph's, whatever the range. One undo step.
+    /// text); without a range, or with one over all of the text, over the
+    /// whole paragraph as `set_paragraph`. Alignment is the paragraph's,
+    /// whatever the range. A range that is empty, runs past the text or
+    /// cuts a character in two is refused. One undo step.
     pub fn set_paragraph_range(
         &mut self,
         index: u32,
@@ -746,7 +748,22 @@ impl Session {
         }
         self.change_paragraph(index, id, |e| {
             let (align, rest) = split_align(patch);
-            e.with(text, align.as_ref()).formatted(&SpanFormat { start, end, patch: rest })
+            let new = e.with(text, align.as_ref());
+            let len = new.text.encode_utf16().count() as u32;
+            if end > len {
+                return Err(EditError::Pages(format!(
+                    "the range runs past the text: `end` is {end}, the text has {len} UTF-16 units"
+                )));
+            }
+            let whole_char = |u: u32| byte_to_utf16(&new.text, utf16_to_byte(&new.text, u)) == u;
+            if !whole_char(start) || !whole_char(end) {
+                return Err(EditError::Pages("the range cuts a character in two (inside a surrogate pair)".into()));
+            }
+            if start == 0 && end == len {
+                // All of it: the paragraph's look too, as a whole-block patch.
+                return Ok(e.with(text, Some(patch)));
+            }
+            Ok(new.formatted(&SpanFormat { start, end, patch: rest }))
         })
     }
 
@@ -756,11 +773,11 @@ impl Session {
         &mut self,
         index: u32,
         id: &str,
-        change: impl FnOnce(&TextEdit) -> TextEdit,
+        change: impl FnOnce(&TextEdit) -> Result<TextEdit, EditError>,
     ) -> Result<(), EditError> {
         self.checked(&[index])?;
         let (mut edits, at, before) = self.edit_of(index, id, None, None)?;
-        edits[at] = change(&before);
+        edits[at] = change(&before)?;
         if edits[at] == before {
             return Ok(());
         }
