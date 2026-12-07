@@ -22,6 +22,7 @@ import {
   type Caret,
   type Changed,
   type LiveOpen,
+  type LiveStep,
   type LiveView,
   type ParaStylePatch,
   type ParagraphView,
@@ -72,6 +73,12 @@ const JOINING =
 
 /** The answer `para_live` gives when the block was closed by something else. */
 const NOT_OPEN = "no paragraph is open";
+
+/** A live step with `text`, and `style` (when there is one) over the whole
+ * block. */
+function step(text: string, style: ParaStylePatch | null): LiveStep {
+  return style ? { text, format: { start: 0, end: text.length, patch: style } } : { text };
+}
 /** `para_open` is refused for a while when the page is being read (OCR): tries and the wait between. */
 const OPEN_TRIES = 8;
 const OPEN_WAIT = 400;
@@ -729,7 +736,7 @@ export class TextEdits {
     live.size = size;
     this.stats.sent++;
     const style = Object.keys(ed.style).length ? { ...ed.style } : null;
-    paraLive(this.host.doc(), out.text, style, out.w, out.h, out.seq)
+    paraLive(this.host.doc(), [step(out.text, style)], out.w, out.h, out.seq)
       .then(async ({ view, tile }) => {
         const data = tile ? await tile : null;
         if (this.editing !== ed) {
@@ -985,7 +992,7 @@ export class TextEdits {
     return this.closeWith(async () => {
       try {
         // Always sent: the block is closed either way (no undo step when nothing changed).
-        const c = await paraCommit(doc, sameText ? null : text, style, (c) => this.host.changed(c));
+        const c = await paraCommit(doc, [step(sameText ? base : text, style)], (c) => this.host.changed(c));
         this.forget([ed.page]);
         this.host.changed(c);
         // The page is drawn again under it meanwhile.

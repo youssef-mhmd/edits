@@ -10,16 +10,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::pages::{PageSlot, PageSrc};
-use super::text::{LIVE_LIST, OwnMap, StylePatch, Substitution, TextEdit, glyph_keys, subs_of};
+use super::text::{
+    LIVE_LIST, OwnMap, SpanFormat, SpanView, StylePatch, Substitution, TextEdit, glyph_keys, span_views, split_align,
+    subs_of,
+};
 use super::{EditError, Session};
 use crate::content::layout::GlyphRef;
 use crate::content::{Element, PageContent, Paint, page_content};
 use crate::textedit::caret::{Caret, KeptGlyph, caret_with};
 use crate::textedit::fonts::own::OwnFonts;
 use crate::textedit::preview::{SnippetBase, kept_ops, snippet_pdf};
+use crate::textedit::spans::{RunLook, Span, look_of_style, patch_look, utf16_to_byte};
 use crate::textedit::write::{block_ops, block_refs};
 
 /// The block open for typing.
@@ -34,6 +38,11 @@ pub(super) struct Live {
     pub(super) at: usize,
     /// The open edit without the mark.
     pub(super) base: TextEdit,
+    /// The edit as the steps so far made it.
+    pub(super) cur: TextEdit,
+    /// The look set at a caret with nothing chosen (byte offset into
+    /// `cur.text`): text inserted exactly there takes it.
+    pub(super) typing: Option<(usize, RunLook)>,
     /// What typing needs from the page, read once.
     pub(super) cache: LiveCache,
 }
@@ -64,6 +73,80 @@ pub(super) struct Other {
     frame: bool,
 }
 
+/// One change of the live block: its whole new text, then a format of a
+/// range of that text (UTF-16 offsets).
+/// - A format over all of the text (`start == 0 && end == len`, an empty
+///   text included) changes the whole block as `TextEdit::with` does.
+/// - A format with `start == end` sets the typing look there and changes no
+///   span; with an empty patch it is a caret move, which clears that look.
+/// - Alignment is the paragraph's, whatever the range.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LiveStep {
+    pub text: String,
+    #[serde(default)]
+    pub format: Option<SpanFormat>,
+    /// The caret after the change (UTF-16 into `text`), when known: where
+    /// repeated letters make the change ambiguous, it ends there.
+    #[serde(default)]
+    pub caret: Option<u32>,
+}
+
+impl LiveStep {
+    /// A step that sets only the text.
+    pub fn of(text: impl Into<String>) -> LiveStep {
+        LiveStep { text: text.into(), ..Default::default() }
+    }
+}
+
+impl Live {
+    /// Applies `step` to the edit.
+    fn step(&mut self, step: &LiveStep) {
+        let text = step.text.replace("\r\n", "\n");
+        if text != self.cur.text {
+            let end = step.caret.filter(|_| text.len() == step.text.len()).map(|c| utf16_to_byte(&text, c));
+            let typing = self.typing.take();
+            self.cur = self.cur.typed(&text, end, typing.as_ref().map(|(at, l)| (*at, l)));
+        }
+        if let Some(f) = &step.format {
+            self.format(f);
+        }
+    }
+
+    /// Applies format `f` (see `LiveStep`).
+    fn format(&mut self, f: &SpanFormat) {
+        let typing = self.typing.take();
+        let (align, rest) = split_align(&f.patch);
+        if let Some(a) = &align {
+            self.cur = self.cur.with(None, Some(a));
+        }
+        let len = self.cur.text.encode_utf16().count() as u32;
+        if f.start == 0 && f.end == len {
+            if rest != StylePatch::default() {
+                self.cur = self.cur.with(None, Some(&rest));
+            }
+        } else if f.start == f.end {
+            if rest != StylePatch::default() {
+                let at = utf16_to_byte(&self.cur.text, f.start);
+                let look = match typing {
+                    Some((t, l)) if t == at => l,
+                    _ => look_before(&self.cur, at),
+                };
+                self.typing = Some((at, patch_look(&look, &rest, self.cur.style.size)));
+            }
+        } else if f.start < f.end && rest != StylePatch::default() {
+            self.cur = self.cur.formatted(&SpanFormat { start: f.start, end: f.end, patch: rest });
+        }
+    }
+}
+
+/// The look text inserted at byte `at` of `e` takes: the character's before
+/// it, at the start the first character's.
+fn look_before(e: &TextEdit, at: usize) -> RunLook {
+    let spans = e.spans_or_style();
+    let s: Option<&Span> = spans.iter().find(|s| at > 0 && s.end >= at).or(spans.first());
+    s.map_or_else(|| look_of_style(&e.style), |s| s.look.clone())
+}
+
 /// The live block as set for one change: the snippet, what it covers, the
 /// caret stops and the font note.
 #[derive(Debug, Clone, Default)]
@@ -77,6 +160,8 @@ pub struct LiveSet {
     /// New lines over other content (filled by the growth tint).
     pub over: Vec<[f32; 4]>,
     pub subs: Vec<Substitution>,
+    /// The text's looks, in UTF-16 offsets.
+    pub spans: Vec<SpanView>,
     /// Microseconds spent setting the block and writing the snippet.
     pub set_us: u64,
     pub write_us: u64,
@@ -144,7 +229,8 @@ impl Session {
         };
         let cache = self.live_cache(index, &base, bbox)?;
         let block = LiveBlock { page: index, id: id.to_string(), text: base.text.clone(), rtl: base.style.rtl, bbox };
-        Ok((Live { key, id: id.to_string(), list: Arc::new(edits), at, base, cache }, block))
+        let cur = base.clone();
+        Ok((Live { key, id: id.to_string(), list: Arc::new(edits), at, base, cur, typing: None, cache }, block))
     }
 
     /// Reads what typing in edit `e` on the page at `index` needs.
@@ -188,15 +274,20 @@ impl Session {
         boxed.filter(|a| *a > 0.0).unwrap_or(612.0 * 792.0)
     }
 
-    /// Sets the open block with `text` and `style` (left out: as it is)
-    /// as the commit would, and writes the snippet: kept lines copied glyph
-    /// by glyph, changed lines as the page writer writes them. Kept lines
-    /// with glyphs of a font that has no name (set by an ExtGState) are set
-    /// again, the one place the snippet differs from the commit.
-    pub fn live_set(&mut self, text: &str, style: Option<&StylePatch>) -> Result<LiveSet, EditError> {
+    /// Applies `steps` to the open block in order, then sets it as the
+    /// commit would (no steps: as it is) and writes the snippet: kept lines
+    /// copied glyph by glyph, changed lines as the page writer writes them.
+    /// Kept lines with glyphs of a font that has no name (set by an
+    /// ExtGState) are set again, the one place the snippet differs from the
+    /// commit.
+    pub fn live_set(&mut self, steps: &[LiveStep]) -> Result<LiveSet, EditError> {
         let t0 = Instant::now();
+        let live = self.live.as_mut().ok_or_else(|| EditError::Pages("no paragraph is open".into()))?;
+        for step in steps {
+            live.step(step);
+        }
         let live = self.live.as_ref().ok_or_else(|| EditError::Pages("no paragraph is open".into()))?;
-        let e = live.base.with(Some(text), style);
+        let e = &live.cur;
         let cache = &live.cache;
         let mut got = cache.reach;
         let mut reach = || {
@@ -217,7 +308,7 @@ impl Session {
                     .map_or([true; 2], |i| crate::textedit::read::reach(&lay, &lay.lines[i]).stopped)
             })
         };
-        let set = self.set_block(&cache.content, &e, &cache.owns, &mut reach);
+        let set = self.set_block(&cache.content, e, &cache.owns, &mut reach);
         // Kept lines are copied when every glyph's font has a name and was
         // copied; otherwise they are set again.
         let named = |g: &GlyphRef| matches!(cache.content.elements.get(g.el), Some(Element::Text(r)) if cache.base.has_font(&r.font_key));
@@ -241,8 +332,9 @@ impl Session {
                 }
             }
         }
-        let caret = caret_with(&set, &e, &kept_lines);
-        let subs = subs_of(set.main_fonts(), &set.own, &e);
+        let caret = caret_with(&set, e, &kept_lines);
+        let subs = subs_of(&set, e);
+        let (spans, _) = span_views(&e.text, &set.spans);
         let set_us = t0.elapsed().as_micros() as u64;
 
         let t1 = Instant::now();
@@ -299,7 +391,7 @@ impl Session {
         if let Some(l) = self.live.as_mut() {
             l.cache.reach = got;
         }
-        Ok(LiveSet { pdf, area, caret, over, subs, set_us, write_us })
+        Ok(LiveSet { pdf, area, caret, over, subs, spans, set_us, write_us })
     }
 }
 
@@ -459,18 +551,21 @@ fn kept_glyph(c: &PageContent, g: &GlyphRef) -> Option<KeptGlyph> {
 }
 
 impl Session {
-    /// Closes the open block with `text` and `style` (left out: as they
-    /// are): one undo step, none when nothing changed.
-    pub fn commit_live(&mut self, text: Option<&str>, style: Option<&StylePatch>) -> Result<(), EditError> {
-        let Some(live) = self.live.take() else {
+    /// Applies `steps` to the open block (see `live_set`) and closes it:
+    /// one undo step, none when nothing changed.
+    pub fn commit_live(&mut self, steps: &[LiveStep]) -> Result<(), EditError> {
+        let Some(mut live) = self.live.take() else {
             return Err(EditError::Pages("no paragraph is open".into()));
         };
+        for step in steps {
+            live.step(step);
+        }
         debug_assert!(live.list.get(live.at).is_some_and(|e| e.hole && e.id == live.base.id));
         self.redraw.insert(live.key);
         let seq = self.next_seq;
         // The page by its key: its index is the one it has now.
         let r = match self.index_of(live.key) {
-            Some(index) => self.set_paragraph(index, &live.id, text, style),
+            Some(index) => self.change_paragraph(index, &live.id, |_| live.cur.clone()),
             None => Err(EditError::Pages("the paragraph's page is gone".into())),
         };
         // Nothing pushed: the page is built again without the hole.
@@ -599,7 +694,7 @@ mod tests {
     fn commit_is_one_undo_step() {
         let (mut s, id, text) = open("live-commit");
         s.open_live(0, &id).unwrap();
-        s.commit_live(Some("The quick red fox."), None).unwrap();
+        s.commit_live(&[super::LiveStep::of("The quick red fox.")]).unwrap();
         assert_eq!(s.live_page(), None);
         assert!(s.paragraphs(0).unwrap().iter().any(|p| p.edited && p.text == "The quick red fox."));
         assert!(glyphs(&s).iter().any(|g| g.0 == "r" && g.2 == 700.0), "the new text is drawn");
@@ -612,7 +707,7 @@ mod tests {
     fn committing_unchanged_text_adds_nothing() {
         let (mut s, id, text) = open("live-unchanged");
         s.open_live(0, &id).unwrap();
-        s.commit_live(Some(&text), None).unwrap();
+        s.commit_live(&[super::LiveStep::of(&text)]).unwrap();
         assert!(!s.status().can_undo);
         assert!(s.tail().is_none(), "no hole left");
         assert_eq!(s.live_page(), None);
@@ -621,7 +716,7 @@ mod tests {
     #[test]
     fn a_commit_without_an_open_block_is_an_error() {
         let (mut s, ..) = open("live-none");
-        let e = s.commit_live(Some("x"), None).unwrap_err();
+        let e = s.commit_live(&[super::LiveStep::of("x")]).unwrap_err();
         assert_eq!(e.to_string(), "no paragraph is open");
     }
 
@@ -765,7 +860,7 @@ mod tests {
         let p = s.paragraphs(0).unwrap().remove(0);
         s.open_live(0, &p.id).unwrap();
         let text = change(&p.text);
-        let l = s.live_set(&text, None).unwrap();
+        let l = s.live_set(&[super::LiveStep::of(&text)]).unwrap();
         (s, l, text)
     }
 
@@ -786,7 +881,7 @@ mod tests {
             let (mut s, l, text) = live_on(name, src, change);
             let shown = sized(&snip(&l));
             assert!(!shown.is_empty(), "{name}");
-            s.commit_live(Some(&text), None).unwrap();
+            s.commit_live(&[super::LiveStep::of(&text)]).unwrap();
             let out = s.path().with_file_name(format!("{name}-saved.pdf"));
             s.save(&out).unwrap();
             let saved = sized(&page_content(&PdfFile::open(std::fs::read(&out).unwrap()).unwrap(), 0).unwrap());
@@ -873,7 +968,7 @@ mod tests {
         s.open_live(0, &p.id).unwrap();
         let maa: String = [0x645u32, 0x627, 0x621].iter().map(|&c| char::from_u32(c).unwrap()).collect();
         let text = p.text.replace(&nur, &maa);
-        let l = s.live_set(&text, None).unwrap();
+        let l = s.live_set(&[super::LiveStep::of(&text)]).unwrap();
         let c = snip(&l);
         // Lines 1 and 3 are the file's own glyphs.
         let kept = [p.lines[0].bbox, p.lines[2].bbox];
@@ -923,7 +1018,7 @@ mod tests {
         let mut s = Session::open(&path).unwrap();
         let p = s.paragraphs(0).unwrap().remove(0);
         s.open_live(0, &p.id).unwrap();
-        let l = s.live_set(&p.text.replace("lazy", "sleepy"), None).unwrap();
+        let l = s.live_set(&[super::LiveStep::of(p.text.replace("lazy", "sleepy"))]).unwrap();
         let f = PdfFile::open(l.pdf.as_ref().unwrap().as_ref().clone()).unwrap();
         let c = page_content(&f, 0).unwrap();
         let first = c.runs().find(|r| r.glyphs.iter().any(|g| g.text == "q")).expect("line 1 is drawn");
@@ -951,7 +1046,7 @@ mod tests {
         let mut s = Session::open(&path).unwrap();
         let p = s.paragraphs(0).unwrap().remove(0);
         s.open_live(0, &p.id).unwrap();
-        let l = s.live_set(&p.text.replace("lazy", "sleepy"), None).unwrap();
+        let l = s.live_set(&[super::LiveStep::of(p.text.replace("lazy", "sleepy"))]).unwrap();
         let f = PdfFile::open(l.pdf.as_ref().unwrap().as_ref().clone()).unwrap();
         let page = f.get(f.pages().unwrap()[0]).unwrap();
         let d = page.as_dict().unwrap();
@@ -978,7 +1073,7 @@ mod tests {
         let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.contains("lazy")).unwrap();
         assert!(p.text.contains("quick"), "one paragraph: {:?}", p.text);
         s.open_live(0, &p.id).unwrap();
-        let l = s.live_set(&p.text.replace("lazy", "sleepy"), None).unwrap();
+        let l = s.live_set(&[super::LiveStep::of(p.text.replace("lazy", "sleepy"))]).unwrap();
         let text: String = sized(&snip(&l)).iter().map(|g| g.0.as_str()).collect();
         assert!(text.contains("quick") && text.contains("brown") && text.contains("sleepy"), "{text}");
     }
@@ -1001,7 +1096,7 @@ mod tests {
         let top = saved.iter().map(|g| g.2).fold(f32::MIN, f32::max);
         assert!(saved.iter().any(|g| g.2 < top - 1.0 && g.2 > 650.0), "two lines at least: {saved:?}");
         s.open_live(0, &p.id).unwrap();
-        let l = s.live_set(&format!("{} \u{636}\u{638}", p.text), None).unwrap();
+        let l = s.live_set(&[super::LiveStep::of(format!("{} \u{636}\u{638}", p.text))]).unwrap();
         let shown = sized(&snip(&l));
         let first = |gs: &[SG]| {
             let mut v: Vec<SG> = gs.iter().filter(|g| (g.2 - top).abs() < 0.01).cloned().collect();
@@ -1028,7 +1123,7 @@ mod tests {
         assert!(s.security().encrypted);
         let para = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with("The quick")).unwrap();
         s.open_live(0, &para.id).unwrap();
-        let l = s.live_set(&para.text.replace("lazy", "sleepy"), None).unwrap();
+        let l = s.live_set(&[super::LiveStep::of(para.text.replace("lazy", "sleepy"))]).unwrap();
         let bytes = l.pdf.as_ref().unwrap();
         assert!(!bytes.windows(8).any(|w| w == b"/Encrypt"), "the snippet is not protected");
         let text: String = sized(&snip(&l)).iter().map(|g| g.0.as_str()).collect();
@@ -1039,7 +1134,7 @@ mod tests {
     fn live_set_with_no_text_draws_nothing() {
         let (mut s, id, _) = open("live-empty");
         s.open_live(0, &id).unwrap();
-        let l = s.live_set("", None).unwrap();
+        let l = s.live_set(&[super::LiveStep::of("")]).unwrap();
         assert!(l.pdf.is_none());
         assert_eq!(l.caret.lines.len(), 1, "{:?}", l.caret);
         assert!(l.subs.is_empty());
@@ -1053,7 +1148,7 @@ mod tests {
         let mut typed = text.clone();
         for i in 0..50 {
             typed.push(if i % 6 == 5 { ' ' } else { 'a' });
-            let l = s.live_set(&typed, None).unwrap();
+            let l = s.live_set(&[super::LiveStep::of(&typed)]).unwrap();
             assert!(l.pdf.is_some());
         }
         let took = t.elapsed();
@@ -1063,7 +1158,7 @@ mod tests {
     #[test]
     fn live_set_without_an_open_block_is_an_error() {
         let (mut s, ..) = open("live-set-none");
-        assert_eq!(s.live_set("x", None).unwrap_err().to_string(), "no paragraph is open");
+        assert_eq!(s.live_set(&[super::LiveStep::of("x")]).unwrap_err().to_string(), "no paragraph is open");
     }
 
     // ---------------------------------------------------------------- the growth tint
@@ -1078,7 +1173,7 @@ mod tests {
         let mut s = Session::open(&path).unwrap();
         let p = s.paragraphs(0).unwrap().remove(0);
         let b = s.open_live(0, &p.id).unwrap();
-        let l = s.live_set(&grown(&p.text, n), None).unwrap();
+        let l = s.live_set(&[super::LiveStep::of(grown(&p.text, n))]).unwrap();
         (l.over, b.bbox[1])
     }
 
@@ -1105,7 +1200,7 @@ mod tests {
     fn text_that_fits_has_no_tint() {
         let (mut s, id, text) = open("live-over-fits");
         s.open_live(0, &id).unwrap();
-        let l = s.live_set(&text.replace("lazy", "sleepy"), None).unwrap();
+        let l = s.live_set(&[super::LiveStep::of(text.replace("lazy", "sleepy"))]).unwrap();
         assert!(l.over.is_empty(), "{:?}", l.over);
     }
 
@@ -1168,5 +1263,148 @@ mod tests {
         assert!(others.is_empty(), "{others:?}");
         let over = super::over_runs(&[], &[[72.0, 0.0, 300.0, 100.0]], 600.0);
         assert!(over.is_empty());
+    }
+
+    // ---------------------------------------------------------------- steps and spans
+
+    use super::LiveStep;
+    use crate::session::{SpanFormat, SpanView, StylePatch};
+
+    fn bold() -> StylePatch {
+        StylePatch { bold: Some(true), ..Default::default() }
+    }
+
+    fn fmt(text: &str, start: u32, end: u32, patch: StylePatch) -> LiveStep {
+        LiveStep { text: text.into(), format: Some(SpanFormat { start, end, patch }), caret: None }
+    }
+
+    /// Each span's text and whether it is bold.
+    fn looks(text: &str, spans: &[SpanView]) -> Vec<(String, bool)> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        spans
+            .iter()
+            .map(|v| (String::from_utf16_lossy(&units[v.start as usize..v.end as usize]), v.look.bold))
+            .collect()
+    }
+
+    #[test]
+    fn steps_apply_in_order() {
+        let (mut s, id, _) = open("live-steps");
+        s.open_live(0, &id).unwrap();
+        let l = s.live_set(&[LiveStep::of("a b"), fmt("a b", 2, 3, bold()), LiveStep::of("a bX")]).unwrap();
+        assert_eq!(looks("a bX", &l.spans), [("a ".to_string(), false), ("bX".to_string(), true)]);
+        // No steps: the state as it is.
+        let again = s.live_set(&[]).unwrap();
+        assert_eq!(again.spans, l.spans);
+    }
+
+    #[test]
+    fn a_caret_format_sets_the_typing_look() {
+        let (mut s, id, _) = open("live-typing");
+        s.open_live(0, &id).unwrap();
+        let l = s.live_set(&[fmt("a b", 1, 1, bold()), LiveStep::of("aZ b")]).unwrap();
+        assert_eq!(looks("aZ b", &l.spans), [("a".into(), false), ("Z".into(), true), (" b".into(), false)]);
+        // A caret move (an empty patch) clears it.
+        let l = s
+            .live_set(&[fmt("a b", 1, 1, bold()), fmt("a b", 1, 1, StylePatch::default()), LiveStep::of("aZ b")])
+            .unwrap();
+        assert!(l.spans.iter().all(|v| !v.look.bold), "{:?}", looks("aZ b", &l.spans));
+    }
+
+    #[test]
+    fn a_format_over_the_whole_text_changes_the_block() {
+        let (mut s, id, _) = open("live-whole");
+        s.open_live(0, &id).unwrap();
+        let patch = StylePatch { align: Some("center".into()), ..bold() };
+        s.live_set(&[fmt("a b", 0, 3, patch)]).unwrap();
+        let cur = &s.live.as_ref().unwrap().cur;
+        assert!(cur.style.bold && cur.style.align == "center", "{:?}", cur.style);
+        assert!(cur.spans.iter().all(|x| x.look.bold));
+        // Alignment on a range is the paragraph's; the rest takes the range.
+        s.live_set(&[fmt(
+            "a b",
+            2,
+            3,
+            StylePatch { align: Some("right".into()), italic: Some(true), ..Default::default() },
+        )])
+        .unwrap();
+        let cur = &s.live.as_ref().unwrap().cur;
+        assert_eq!(cur.style.align, "right");
+        assert!(!cur.style.italic);
+        assert_eq!(cur.spans.iter().map(|x| x.look.italic).collect::<Vec<_>>(), [false, true]);
+    }
+
+    #[test]
+    fn the_caret_tells_which_repeated_letter_went() {
+        let (mut s, id, _) = open("live-caret-hint");
+        s.open_live(0, &id).unwrap();
+        s.live_set(&[fmt("aXXb", 1, 2, bold())]).unwrap();
+        // Backspace after the bold X: the caret is at 1.
+        let step = LiveStep { text: "aXb".into(), format: None, caret: Some(1) };
+        let l = s.live_set(&[step]).unwrap();
+        assert!(l.spans.iter().all(|v| !v.look.bold), "{:?}", looks("aXb", &l.spans));
+    }
+
+    #[test]
+    fn commit_writes_the_spans() {
+        let (mut s, id, _) = open("live-commit-spans");
+        s.open_live(0, &id).unwrap();
+        let text = "The quick red fox.";
+        s.commit_live(&[LiveStep::of(text), fmt(text, 10, 13, bold())]).unwrap();
+        assert!(s.status().can_undo);
+        let out = s.path().with_file_name("live-commit-spans-saved.pdf");
+        s.save(&out).unwrap();
+        let s = Session::open(&out).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with("The quick red")).unwrap();
+        let got = looks(&p.text, &p.spans);
+        assert!(got.iter().any(|(t, b)| *b && t.trim() == "red"), "{got:?}");
+        assert!(got.iter().filter(|(_, b)| *b).all(|(t, _)| t.trim() == "red"), "{got:?}");
+    }
+
+    #[test]
+    fn live_spans_answer_in_utf16() {
+        let (mut s, id, _) = open("live-utf16");
+        s.open_live(0, &id).unwrap();
+        let text = "\u{1F600} x";
+        let l = s.live_set(&[LiveStep::of(text), fmt(text, 3, 4, bold())]).unwrap();
+        let x = l.spans.iter().find(|v| v.look.bold).expect("a bold span");
+        assert_eq!((x.start, x.end), (3, 4));
+        assert_eq!((l.spans[0].start, l.spans[0].end), (0, 3));
+    }
+
+    #[test]
+    fn the_font_note_names_each_looks_fallbacks() {
+        // Helvetica (the file's, WinAnsi) has neither letter. The bold word
+        // is in an installed bold face, which has its letter.
+        let (mut s, id, _) = open("live-subs");
+        s.open_live(0, &id).unwrap();
+        let text = "The \u{15F}ab and \u{11F}og.";
+        let l = s.live_set(&[LiveStep::of(text), fmt(text, 4, 7, bold())]).unwrap();
+        let named: String = l.subs.iter().map(|x| x.chars.as_str()).collect();
+        assert!(named.contains('\u{11F}'), "{:?}", l.subs);
+        if crate::session::system_fonts().iter().any(|f| f.family.eq_ignore_ascii_case("Arial") && f.bold) {
+            assert!(!named.contains('\u{15F}'), "the bold face has it: {:?}", l.subs);
+        }
+        let families: Vec<&str> = l.subs.iter().map(|x| x.family.as_str()).collect();
+        let mut once = families.clone();
+        once.dedup();
+        assert_eq!(families, once, "each face once");
+    }
+
+    #[test]
+    fn a_range_of_a_paragraph_is_styled_alone() {
+        let (mut s, id, _) = open("text-range");
+        let text = "The quick red fox.";
+        let patch = StylePatch { align: Some("center".into()), ..bold() };
+        s.set_paragraph_range(0, &id, Some(text), &patch, Some((10, 13))).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text == text).unwrap();
+        assert_eq!(
+            looks(text, &p.spans),
+            [("The quick ".into(), false), ("red".into(), true), (" fox.".into(), false)]
+        );
+        assert_eq!(p.style.align, "center");
+        assert!(!p.style.bold);
+        let e = s.set_paragraph_range(0, &id, None, &bold(), Some((3, 3))).unwrap_err();
+        assert!(e.to_string().contains("empty"), "{e}");
     }
 }

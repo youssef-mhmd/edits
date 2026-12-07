@@ -191,7 +191,7 @@ static CATALOG: &[Tool] = &[
         "paragraphs",
         Rust,
         false,
-        "A page's paragraphs: id, text, box, lines and style. Ids are for paragraph_set.",
+        "A page's paragraphs: id, text, box, lines, style and spans (the looks of parts of the text, UTF-16 ranges). Ids are for paragraph_set.",
         [TAB, PAGE]
     ),
     tool!(
@@ -443,6 +443,14 @@ static CATALOG: &[Tool] = &[
             ("size", "number", false, "Font size in points."),
             ("color", "array<number>", false, "[r, g, b], each 0 to 1."),
             ("align", "enum:left|center|right|justify|start", false, "Alignment."),
+            ("script", "enum:super|sub|none", false, "Superscript, subscript or neither."),
+            (
+                "start",
+                "integer",
+                false,
+                "With end: style only this range (UTF-16 offsets into the new text; alignment is the paragraph's)."
+            ),
+            ("end", "integer", false, "End of the range (exclusive)."),
         ]
     ),
     tool!(

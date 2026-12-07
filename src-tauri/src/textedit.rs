@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use edits_core::DocId;
 use edits_core::snippet::{Affine, affine_from, apply, crop_fit};
-use edits_edit::{Caret, StylePatch, Substitution};
+use edits_edit::{Caret, LiveStep, SpanView, StylePatch, Substitution};
 use serde::Serialize;
 use tauri::Manager;
 
@@ -147,7 +147,7 @@ pub struct ParagraphView {
     /// The characters the file's own font can draw (text made only of these
     /// is set in it); None when it cannot be used.
     pub own_chars: Option<String>,
-    /// Parts are in another font or size (a changed line takes the main style).
+    /// Its spans hold more than one look.
     pub mixed: bool,
     /// The paragraph reads right to left.
     pub rtl: bool,
@@ -158,6 +158,8 @@ pub struct ParagraphView {
     pub lines: Vec<LineView>,
     /// Positions in `lines` (from 1) where the join to the line before is unsure.
     pub unsure: Vec<usize>,
+    /// The text's looks (UTF-16 offsets into `text`).
+    pub spans: Vec<SpanView>,
 }
 
 /// The paragraphs on `page`.
@@ -200,6 +202,7 @@ pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Re
                 edited: p.edited,
                 lines,
                 unsure: p.unsure,
+                spans: p.spans,
             });
         }
         Ok(out)
@@ -235,7 +238,10 @@ pub async fn scan_set(
     .await
 }
 
-/// Gives paragraph `id` on `page` new text, a new look, or both (one undo step).
+/// Gives paragraph `id` on `page` new text, a new look, or both (one undo
+/// step). With `range` (UTF-16 start and end in the new text), the look
+/// changes only there; alignment is always the paragraph's.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn paragraph_set(
     app: tauri::AppHandle,
@@ -244,9 +250,14 @@ pub async fn paragraph_set(
     id: String,
     text: Option<String>,
     style: Option<StylePatch>,
+    range: Option<[u32; 2]>,
 ) -> Result<Changed, String> {
     with_session(app, doc, move |engine, s| {
-        s.set_paragraph(page, &id, text.as_deref(), style.as_ref()).map_err(|e| e.to_string())?;
+        match (style, range) {
+            (Some(style), Some([a, b])) => s.set_paragraph_range(page, &id, text.as_deref(), &style, Some((a, b))),
+            (style, _) => s.set_paragraph(page, &id, text.as_deref(), style.as_ref()),
+        }
+        .map_err(|e| e.to_string())?;
         changed(engine, doc, s, vec![page], None)
     })
     .await
@@ -276,6 +287,8 @@ pub struct LiveView {
     /// Page fractions l, t, r, b.
     pub over: Vec<[f32; 4]>,
     pub subs: Vec<Substitution>,
+    /// The text's looks (UTF-16 offsets).
+    pub spans: Vec<SpanView>,
     /// The shared buffer's id; 0 when no pixels come.
     pub msg: u64,
     pub set_ms: f64,
@@ -349,7 +362,8 @@ pub async fn para_open(app: tauri::AppHandle, doc: DocId, page: u32, id: String)
     .await
 }
 
-/// Lays the open block out with `text` and `style`. Its pixels, cropped
+/// Applies `steps` to the open block (text, then a format of a range of it)
+/// and lays it out; no steps: as it is. Its pixels, cropped
 /// from a page of `page_w` x `page_h` device px (drawn smaller at high
 /// zoom, `LiveView::page`), are posted as shared
 /// buffer `msg` (Windows; none when `msg` is 0 or nothing is drawn).
@@ -359,8 +373,7 @@ pub async fn para_live(
     app: tauri::AppHandle,
     webview: tauri::Webview,
     doc: DocId,
-    text: String,
-    style: Option<StylePatch>,
+    steps: Vec<LiveStep>,
     page_w: u32,
     page_h: u32,
     msg: u64,
@@ -372,7 +385,7 @@ pub async fn para_live(
         if s.live_page().is_none() {
             return Err(NOT_OPEN.to_string());
         }
-        let set = s.live_set(&text, style.as_ref()).map_err(|e| e.to_string())?;
+        let set = s.live_set(&steps).map_err(|e| e.to_string())?;
         let (_, map) = a.state::<LiveAffine>().get(doc).ok_or(NOT_OPEN)?;
         Ok((set, map))
     })
@@ -385,6 +398,7 @@ pub async fn para_live(
         caret: set.caret,
         over,
         subs: set.subs,
+        spans: set.spans,
         msg: 0,
         set_ms,
         render_ms: 0.0,
@@ -442,18 +456,13 @@ pub async fn para_live(
     Ok(view)
 }
 
-/// Closes the open block with `text` and `style` (left out: as they are):
-/// one undo step, none when nothing changed.
+/// Applies `steps` to the open block (see `para_live`) and closes it: one
+/// undo step, none when nothing changed.
 #[tauri::command]
-pub async fn para_commit(
-    app: tauri::AppHandle,
-    doc: DocId,
-    text: Option<String>,
-    style: Option<StylePatch>,
-) -> Result<Changed, ParaError> {
+pub async fn para_commit(app: tauri::AppHandle, doc: DocId, steps: Vec<LiveStep>) -> Result<Changed, ParaError> {
     para_session(app, doc, move |engine, s| {
         let page = s.live_page().ok_or(NOT_OPEN)?;
-        let r = s.commit_live(text.as_deref(), style.as_ref());
+        let r = s.commit_live(&steps);
         // Shown either way: a refused commit still closes the block.
         let c = changed(engine, doc, s, vec![page], None)?;
         Ok(match r {

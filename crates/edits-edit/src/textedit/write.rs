@@ -65,21 +65,13 @@ pub(crate) struct SetBlock {
     pub(crate) own: Option<Arc<OwnFont>>,
     /// The text's spans, and their looks each once: a `FontSpan::look`
     /// or a `Piece`'s look is an index into `looks`.
-    #[allow(dead_code)] // read by the live editor (M11 stage 4)
     pub(crate) spans: Vec<Span>,
     pub(crate) looks: Vec<RunLook>,
-    /// Each look's fallback chain, then the block's main chain when no
-    /// look is the style's (`main`).
+    /// Each look's fallback chain.
     pub(crate) fonts: Vec<FontResolver>,
-    pub(crate) main: usize,
 }
 
 impl SetBlock {
-    /// The fallback chain of the block's main look (the style's).
-    pub(crate) fn main_fonts(&self) -> &FontResolver {
-        &self.fonts[self.main]
-    }
-
     fn set(&self) -> Looks<'_> {
         Looks { looks: &self.looks, fonts: &self.fonts[..self.looks.len()] }
     }

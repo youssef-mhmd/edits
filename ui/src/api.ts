@@ -670,7 +670,7 @@ export interface ParagraphView {
   substitute: string | null;
   /** The characters the file's own font can draw (text made only of these is set in it). */
   own_chars: string | null;
-  /** Parts are in another font or size; a changed line takes the main style. */
+  /** Its spans hold more than one look. */
   mixed: boolean;
   /** The paragraph reads right to left. */
   rtl: boolean;
@@ -681,6 +681,40 @@ export interface ParagraphView {
   lines: LineView[];
   /** Positions in `lines` (from 1) where the join to the line before is unsure. */
   unsure: number[];
+  /** The text's looks (UTF-16 offsets into `text`). */
+  spans: SpanView[];
+}
+
+/** A fill colour as the file set it: its colour space and operands. */
+export interface LookPaint {
+  space: string;
+  args: number[];
+}
+/** How a piece of text looks (as Rust's `RunLook`). */
+export interface RunLook {
+  /** The font the file used. */
+  pdf_font: string;
+  /** A glyph drawn in that font (content stream, operator, glyph). */
+  own: [number, number, number] | null;
+  /** The installed family the text is set in, and its style. */
+  family: string;
+  bold: boolean;
+  italic: boolean;
+  size: number;
+  /** RGB, 0 to 1. */
+  color: [number, number, number];
+  /** The colour as the file set it; null: `color` as RGB. */
+  paint: LookPaint | null;
+  /** Points above the line's baseline. */
+  rise: number;
+  /** Horizontal scaling (1 is none). */
+  h_scale: number;
+}
+/** A piece of a paragraph's text with one look: UTF-16 offsets. */
+export interface SpanView {
+  start: number;
+  end: number;
+  look: RunLook;
 }
 
 /** One line of a paragraph: its key (as for a split) and its box in page fractions. */
@@ -702,15 +736,30 @@ export interface ParaStylePatch {
   size?: number;
   color?: number[];
   align?: ParagraphView["align"];
+  /** Superscript, subscript or neither: size and rise from the paragraph's size. */
+  script?: "super" | "sub" | "none";
 }
-/** New text, a new look, or both (one undo step). */
+/** New text, a new look, or both (one undo step). With `range` (UTF-16
+ * start and end in the new text) the look changes only there; alignment
+ * is always the paragraph's. */
 export const paragraphSet = (
   doc: number,
   page: number,
   id: string,
   text: string | null,
   style: ParaStylePatch | null = null,
-) => invoke<Changed>("paragraph_set", { doc, page, id, text, style });
+  range: [number, number] | null = null,
+) => invoke<Changed>("paragraph_set", { doc, page, id, text, style, range });
+/** One change of the open paragraph: its whole new text, then a format of
+ * a range of it (UTF-16). A format over all of the text changes the whole
+ * block; one with `start == end` sets the look of text typed there (an
+ * empty patch: a caret move, which clears it). `caret` is where the caret
+ * is after the change, when known. */
+export interface LiveStep {
+  text: string;
+  format?: { start: number; end: number; patch: ParaStylePatch };
+  caret?: number;
+}
 /** Letters of new text set in another face than the paragraph's own. */
 export interface Substitution {
   family: string;
@@ -748,6 +797,8 @@ export interface LiveView {
   caret: Caret;
   over: number[][];
   subs: Substitution[];
+  /** The text's looks (UTF-16 offsets). */
+  spans: SpanView[];
   msg: number;
   set_ms: number;
   render_ms: number;
@@ -789,12 +840,12 @@ async function para<T>(
 /** Opens a paragraph for typing: its page is drawn without it (no undo step). */
 export const paraOpen = (doc: number, page: number, id: string, redraw?: (c: Changed) => void) =>
   para<LiveOpen>("para_open", { doc, page, id }, redraw);
-/** Lays the open block out with `text`; its pixels come as a shared buffer
- * (`tile`, null when nothing is drawn). `seq` comes back in the view. */
+/** Applies `steps` to the open block in order and lays it out (no steps:
+ * as it is); its pixels come as a shared buffer (`tile`, null when nothing
+ * is drawn). `seq` comes back in the view. */
 export async function paraLive(
   doc: number,
-  text: string,
-  style: ParaStylePatch | null,
+  steps: LiveStep[],
   pageW: number,
   pageH: number,
   seq: number,
@@ -804,7 +855,7 @@ export async function paraLive(
   const done = msg ? new Promise<TileData>((resolve) => pendingShm.set(msg, { t0, resolve })) : null;
   let view: LiveView;
   try {
-    view = await invoke<LiveView>("para_live", { doc, text, style, pageW, pageH, msg, seq });
+    view = await invoke<LiveView>("para_live", { doc, steps, pageW, pageH, msg, seq });
   } catch (e) {
     if (msg) pendingShm.delete(msg);
     throw e;
@@ -815,14 +866,10 @@ export async function paraLive(
   }
   return { view, tile: done };
 }
-/** Closes the open paragraph with `text` and `style` (null: as they are);
- * one undo step. A refused commit still closes it: `redraw` gets its page. */
-export const paraCommit = (
-  doc: number,
-  text: string | null,
-  style: ParaStylePatch | null,
-  redraw?: (c: Changed) => void,
-) => para<Changed>("para_commit", { doc, text, style }, redraw);
+/** Applies `steps` to the open paragraph and closes it; one undo step. A
+ * refused commit still closes it: `redraw` gets its page. */
+export const paraCommit = (doc: number, steps: LiveStep[], redraw?: (c: Changed) => void) =>
+  para<Changed>("para_commit", { doc, steps }, redraw);
 /** Closes the open paragraph without a change. */
 export const paraCancel = (doc: number) => invoke<Changed>("para_cancel", { doc });
 /** Starts a new paragraph at a line (one undo step). */

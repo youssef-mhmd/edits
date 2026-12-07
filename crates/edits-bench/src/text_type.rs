@@ -145,7 +145,7 @@ fn type_block(
             text.insert(at, ch);
             at += ch.len_utf8();
             let t0 = Instant::now();
-            let l = s.live_set(&text, None).map_err(|e| e.to_string())?;
+            let l = s.live_set(&[edits_edit::LiveStep::of(&text)]).map_err(|e| e.to_string())?;
             let (mut render, mut drawn) = (0, false);
             if let Some(pdf) = l.pdf.clone()
                 && let Some(spec) = crop_fit(&aff, l.area, pw, ph, 2)

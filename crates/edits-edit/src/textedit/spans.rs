@@ -152,6 +152,20 @@ pub(crate) fn merge(spans: Vec<Span>) -> Vec<Span> {
 /// of the first); `typing` is a look for an insertion exactly at its byte
 /// offset. An emptied text keeps one empty span with the first look.
 pub(crate) fn follow(old: &str, spans: &[Span], new: &str, typing: Option<(usize, &RunLook)>) -> Vec<Span> {
+    follow_at(old, spans, new, typing, None)
+}
+
+/// [`follow`] told where the change ends in `new` (a byte offset: the caret
+/// after typing, Backspace or Delete). Where repeated characters make the
+/// change ambiguous ("ll" less one "l"), the change is taken to end there;
+/// a point no smallest change ends at is ignored.
+pub(crate) fn follow_at(
+    old: &str,
+    spans: &[Span],
+    new: &str,
+    typing: Option<(usize, &RunLook)>,
+    end: Option<usize>,
+) -> Vec<Span> {
     let Some(first) = spans.first() else { return Vec::new() };
     if new.is_empty() {
         return vec![Span { end: 0, look: first.look.clone() }];
@@ -175,6 +189,16 @@ pub(crate) fn follow(old: &str, spans: &[Span], new: &str, typing: Option<(usize
     let mut s = 0;
     while s < old_c.len() - p && s < new_c.len() - p && old_c[old_c.len() - 1 - s] == new_c[new_c.len() - 1 - s] {
         s += 1;
+    }
+    // The change ending at `end`, when that is as small a change.
+    if let Some(tail) = end.filter(|&e| new.is_char_boundary(e)).map(|e| &new[e..])
+        && old.ends_with(tail)
+    {
+        let s_at = tail.chars().count();
+        let p_at = p.min(old_c.len().saturating_sub(s_at)).min(new_c.len() - s_at);
+        if p_at + s_at == p + s {
+            (p, s) = (p_at, s_at);
+        }
     }
     let inserted = new_c.len() - p - s;
     let fill = if p > 0 { old_looks[p - 1] } else { 0 };
@@ -557,6 +581,33 @@ pub(crate) mod tests {
         assert_eq!(ends(&at2), [(2, false), (3, true), (6, false)]);
         let at3 = follow("hello", &r, "helXlo", Some((2, &b)));
         assert_eq!(ends(&at3), [(6, false)]);
+    }
+
+    #[test]
+    fn follow_with_the_edit_point_takes_the_right_repeated_letter() {
+        // "aXXb", the first X bold: Backspace after it leaves the caret at 1.
+        let spans = vec![sp(1, false), sp(2, true), sp(4, false)];
+        assert_eq!(ends(&follow_at("aXXb", &spans, "aXb", None, Some(1))), [(3, false)]);
+        // Without the point the second X goes, and the bold one stays.
+        assert_eq!(ends(&follow("aXXb", &spans, "aXb", None)), [(1, false), (2, true), (3, false)]);
+        // "aXb", X bold: an X typed before it leaves the caret at 2, and
+        // takes the look before it.
+        let spans = vec![sp(1, false), sp(2, true), sp(3, false)];
+        assert_eq!(ends(&follow_at("aXb", &spans, "aXXb", None, Some(2))), [(2, false), (3, true), (4, false)]);
+        assert_eq!(ends(&follow("aXb", &spans, "aXXb", None)), [(1, false), (3, true), (4, false)]);
+        // The typing look meets the insertion at the real point.
+        let b = look(true);
+        let r = vec![sp(3, false)];
+        assert_eq!(ends(&follow_at("aaa", &r, "aaaa", Some((1, &b)), Some(2))), [(1, false), (2, true), (4, false)]);
+        // A point the change cannot end at is ignored.
+        assert_eq!(
+            ends(&follow_at("aXXb", &spans_x(), "aXb", None, Some(3))),
+            ends(&follow("aXXb", &spans_x(), "aXb", None))
+        );
+    }
+
+    fn spans_x() -> Vec<Span> {
+        vec![sp(1, false), sp(2, true), sp(4, false)]
     }
 
     #[test]

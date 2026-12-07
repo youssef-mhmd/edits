@@ -42,7 +42,7 @@ pub use decor::Decor;
 pub use fields::{FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families, system_fonts};
 pub use links::{LinkChange, LinkEdit, PageLink, Target};
-pub use live::{LiveBlock, LiveSet};
+pub use live::{LiveBlock, LiveSet, LiveStep};
 pub use objects::{ObjChange, ObjEdit, PageObject};
 pub use ocr::{OcrLayer, OcrWord};
 pub(crate) use pages::page_dict;

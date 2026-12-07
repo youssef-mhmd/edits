@@ -138,12 +138,30 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       if (typeof a.size === "number") style.size = a.size;
       if (a.color !== undefined) style.color = color(a, "color", [0, 0, 0]);
       if (typeof a.align === "string") style.align = a.align as ParaStylePatch["align"];
+      if (a.script !== undefined) {
+        if (a.script !== "super" && a.script !== "sub" && a.script !== "none")
+          throw new AgentError("`script` must be super, sub or none");
+        style.script = a.script;
+      }
       const text = typeof a.text === "string" ? a.text : null;
       const hasStyle = Object.keys(style).length > 0;
       if (text === null && !hasStyle)
-        throw new AgentError("give `text` or a style (family, bold, italic, size, color, align)");
+        throw new AgentError("give `text` or a style (family, bold, italic, size, color, align, script)");
+      let range: [number, number] | null = null;
+      if (a.start !== undefined || a.end !== undefined) {
+        const [s, e] = [a.start, a.end];
+        if (
+          !Number.isInteger(s) ||
+          !Number.isInteger(e) ||
+          (s as number) < 0 ||
+          (e as number) <= (s as number)
+        )
+          throw new AgentError("`start` and `end` must be whole numbers with start < end");
+        if (!hasStyle) throw new AgentError("`start` and `end` need a style to apply");
+        range = [s as number, e as number];
+      }
       const c = await h.edit(tab.id, (doc) =>
-        paragraphSet(doc, page, String(a.id), text, hasStyle ? style : null),
+        paragraphSet(doc, page, String(a.id), text, hasStyle ? style : null, range),
       );
       return status(tab.id, c);
     },

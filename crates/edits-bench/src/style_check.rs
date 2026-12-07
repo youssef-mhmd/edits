@@ -264,8 +264,8 @@ fn test_paragraph(
         let mut s = open()?;
         s.set_paragraph_unchanged(page, &p.id).map_err(|e| e.to_string())?;
         s.open_live(page, &p.id).map_err(|e| e.to_string())?;
-        s.live_set(&p.text, None).map_err(|e| e.to_string())?;
-        s.commit_live(Some(&p.text), None).map_err(|e| e.to_string())?;
+        s.live_set(&[edits_edit::LiveStep::of(&p.text)]).map_err(|e| e.to_string())?;
+        s.commit_live(&[edits_edit::LiveStep::of(&p.text)]).map_err(|e| e.to_string())?;
         saved_px(engine, s, info, page, p, before, tmp, password_for(path), "retype")
     })();
     match retype {

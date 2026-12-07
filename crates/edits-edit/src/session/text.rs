@@ -193,6 +193,26 @@ impl TextEdit {
         e
     }
 
+    /// This edit given `text`, typed with the caret ending at byte `end` of
+    /// it when known (`spans::follow_at`); `typing` is a look for text
+    /// inserted exactly at its byte offset.
+    pub(crate) fn typed(&self, text: &str, end: Option<usize>, typing: Option<(usize, &RunLook)>) -> TextEdit {
+        let mut e = self.clone();
+        e.text = text.replace("\r\n", "\n");
+        if e.text == self.text {
+            return e;
+        }
+        // An edit from before spans takes spans only for a typing look.
+        let spans: Cow<'_, [Span]> = match typing {
+            Some(_) => self.spans_or_style(),
+            None if spans::check(&self.text, &self.spans) => Cow::Borrowed(&self.spans),
+            None => Cow::Owned(Vec::new()),
+        };
+        let end = end.filter(|_| e.text.len() == text.len());
+        e.spans = spans::follow_at(&self.text, &spans, &e.text, typing, end);
+        e
+    }
+
     /// This edit with `f.patch` applied to the range `f.start..f.end` (UTF-16
     /// offsets into the text). The block's style stays as it is.
     pub fn formatted(&self, f: &SpanFormat) -> TextEdit {
@@ -213,6 +233,13 @@ pub struct SpanFormat {
     pub start: u32,
     pub end: u32,
     pub patch: StylePatch,
+}
+
+/// `patch` as the paragraph's alignment (None when it sets none) and the
+/// rest, which a range of its text takes.
+pub(crate) fn split_align(patch: &StylePatch) -> (Option<StylePatch>, StylePatch) {
+    let align = patch.align.clone().map(|a| StylePatch { align: Some(a), ..Default::default() });
+    (align, StylePatch { align: None, ..patch.clone() })
 }
 
 /// The text list of a page slot whose block is open for typing: the
@@ -324,14 +351,46 @@ fn squash(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The letters of edit `e` set in a face other than its first one (see
-/// `Session::fallback_fonts`), from its fallback chain and own font.
-pub(super) fn subs_of(fonts: &FontResolver, own: &Option<Arc<OwnFont>>, e: &TextEdit) -> Vec<Substitution> {
-    let mut subs = fonts.substitutions(&e.text);
-    if own.is_none() {
-        subs.retain(|s| !s.family.eq_ignore_ascii_case(&e.style.family));
+/// The letters of edit `e` set in a face other than their look's first one
+/// (see `Session::fallback_fonts`): each look's text through its own chain,
+/// faces named once, in order of first use. A look not set in the file's
+/// font is set in its family by its own choice, which is not named.
+pub(super) fn subs_of(set: &SetBlock, e: &TextEdit) -> Vec<Substitution> {
+    let mut texts: Vec<String> = vec![String::new(); set.looks.len()];
+    let mut at = 0;
+    for s in &set.spans {
+        // An edit from before spans has one look (its scale may be the own font's).
+        let k = set.looks.iter().position(|l| *l == s.look).unwrap_or(0);
+        if let (Some(t), Some(piece)) = (texts.get_mut(k), e.text.get(at..s.end)) {
+            if !t.is_empty() {
+                t.push(' ');
+            }
+            t.push_str(piece);
+        }
+        at = s.end;
     }
-    subs
+    let mut out: Vec<Substitution> = Vec::new();
+    for ((look, fonts), text) in set.looks.iter().zip(&set.fonts).zip(&texts) {
+        if text.trim().is_empty() {
+            continue;
+        }
+        for sub in fonts.substitutions(text) {
+            if fonts.own().is_none() && sub.family.eq_ignore_ascii_case(&look.family) {
+                continue;
+            }
+            match out.iter_mut().find(|o| o.family.eq_ignore_ascii_case(&sub.family)) {
+                Some(o) => {
+                    for c in sub.chars.chars() {
+                        if !o.chars.contains(c) {
+                            o.chars.push(c);
+                        }
+                    }
+                }
+                None => out.push(sub),
+            }
+        }
+    }
+    out
 }
 
 /// Glyph keys (content stream, operator, glyph) back to the model's glyphs.
@@ -666,8 +725,42 @@ impl Session {
         text: Option<&str>,
         style: Option<&StylePatch>,
     ) -> Result<(), EditError> {
+        self.change_paragraph(index, id, |e| e.with(text, style))
+    }
+
+    /// Gives paragraph `id` on the page at `index` new text (left out: as
+    /// it is), then `patch` over `range` of it (UTF-16 offsets into the new
+    /// text); without a range, over the whole paragraph as `set_paragraph`.
+    /// Alignment is the paragraph's, whatever the range. One undo step.
+    pub fn set_paragraph_range(
+        &mut self,
+        index: u32,
+        id: &str,
+        text: Option<&str>,
+        patch: &StylePatch,
+        range: Option<(u32, u32)>,
+    ) -> Result<(), EditError> {
+        let Some((start, end)) = range else { return self.set_paragraph(index, id, text, Some(patch)) };
+        if start >= end {
+            return Err(EditError::Pages("the range is empty: `start` must be before `end`".into()));
+        }
+        self.change_paragraph(index, id, |e| {
+            let (align, rest) = split_align(patch);
+            e.with(text, align.as_ref()).formatted(&SpanFormat { start, end, patch: rest })
+        })
+    }
+
+    /// Gives paragraph `id` on the page at `index` the edit `change` makes
+    /// of its current one: one undo step, none when nothing changed.
+    pub(super) fn change_paragraph(
+        &mut self,
+        index: u32,
+        id: &str,
+        change: impl FnOnce(&TextEdit) -> TextEdit,
+    ) -> Result<(), EditError> {
         self.checked(&[index])?;
-        let (edits, at, before) = self.edit_of(index, id, text, style)?;
+        let (mut edits, at, before) = self.edit_of(index, id, None, None)?;
+        edits[at] = change(&before);
         if edits[at] == before {
             return Ok(());
         }
@@ -720,8 +813,9 @@ impl Session {
         let (edits, at, _) = self.edit_of(index, id, Some(text), style)?;
         let e = &edits[at];
         let c = page_content(&self.base, n)?;
-        let (fonts, own) = self.resolver_for(&mut OwnFonts::new(&c), e);
-        Ok(subs_of(&fonts, &own, e))
+        let owns = self.owns_of(&mut OwnFonts::new(&c), e);
+        let set = self.set_block(&c, e, &owns, &mut || [true; 2]);
+        Ok(subs_of(&set, e))
     }
 
     /// The page's edit list with paragraph `id` given `text` and `style`
@@ -767,13 +861,6 @@ impl Session {
         let before = edits[at].clone();
         edits[at] = before.with(text, style);
         Ok((edits, at, before))
-    }
-
-    /// The fallback chain for edit `e`'s main look, and the file's own font
-    /// when the edit is set in it (`main_own`).
-    fn resolver_for(&self, own_fonts: &mut OwnFonts, e: &TextEdit) -> (FontResolver, Option<Arc<OwnFont>>) {
-        let own = main_own(&self.owns_of(own_fonts, e), e);
-        (FontResolver::for_look(own.clone(), &look_of_style(&e.style), e.style.rtl, &e.text), own)
     }
 
     /// The file's fonts edit `e`'s looks were drawn in, by their glyph keys,
@@ -832,21 +919,14 @@ impl Session {
             looks.push(style_look.clone());
         }
         // Each look's chain: on the own path its own font first, when it
-        // may take it; then the block's main chain, unless a look is the style's.
-        let mut fonts: Vec<FontResolver> = looks
+        // may take it.
+        let fonts: Vec<FontResolver> = looks
             .iter()
             .map(|l| {
                 let own_l = own.as_ref().and(l.own.filter(|_| may_own_look(e, l))).and_then(|k| owns.get(&k).cloned());
                 FontResolver::for_look(own_l, l, e.style.rtl, &e.text)
             })
             .collect();
-        let main = match looks.iter().position(|l| *l == style_look) {
-            Some(m) => m,
-            None => {
-                fonts.push(FontResolver::for_look(own.clone(), &style_look, e.style.rtl, &e.text));
-                fonts.len() - 1
-            }
-        };
         // An edit from before spans has one look, the style's, with no
         // scale of its own: it takes the own font's, as stage 3 set it.
         if e.spans.is_empty()
@@ -1086,7 +1166,7 @@ impl Session {
                 }
             })
             .collect();
-        SetBlock { lines, texts, baselines, kept, x, width, own, spans, looks, fonts, main }
+        SetBlock { lines, texts, baselines, kept, x, width, own, spans, looks, fonts }
     }
 
     /// Paragraph `id` of page `index` given `text` and `patch`, then
