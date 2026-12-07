@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::forms::{self, FormTable};
+use crate::content::layout::Line;
 use crate::content::{PageContent, StreamId};
 use crate::pdf::Ref;
 
@@ -23,6 +25,10 @@ pub(crate) struct OwnFont {
     /// fallback faces are scaled to match them.
     pub(crate) x_height: Option<f32>,
     pub(crate) alef_height: Option<f32>,
+    /// The Arabic letter forms the page draws in this font (None when it
+    /// draws none).
+    #[allow(dead_code)] // read by the own path's shaping (next task)
+    pub forms: Option<Arc<FormTable>>,
 }
 
 /// The own font is used when it covers at least this share of the new
@@ -56,15 +62,34 @@ impl super::FontSource for OwnSource {
     }
 }
 
-/// The page's fonts by the glyphs that were drawn in them, read once each.
+/// The page's fonts by the glyphs that were drawn in them, read once each,
+/// and the page's lines (laid out once, when a font draws Arabic).
 pub(crate) struct OwnFonts<'a> {
     pub(crate) c: &'a PageContent,
     pub(crate) read: HashMap<Ref, Option<Arc<OwnFont>>>,
+    lines: Option<Vec<Line>>,
 }
 
 impl<'a> OwnFonts<'a> {
     pub(crate) fn new(c: &'a PageContent) -> Self {
-        OwnFonts { c, read: HashMap::new() }
+        OwnFonts { c, read: HashMap::new(), lines: None }
+    }
+
+    /// The letter forms the page draws in font `r`; the page is laid out
+    /// only for a font that draws Arabic.
+    fn forms(&mut self, r: Ref) -> Option<Arc<FormTable>> {
+        let arabic = self
+            .c
+            .runs()
+            .filter(|run| run.font.dict == Some(r))
+            .flat_map(|run| run.glyphs.iter())
+            .any(|g| g.text.chars().any(|ch| forms::joining(ch) != forms::Joining::None));
+        if !arabic {
+            return None;
+        }
+        let c = self.c;
+        let lines = self.lines.get_or_insert_with(|| crate::content::layout::layout(c).lines);
+        FormTable::learn(c, lines, r).map(Arc::new)
     }
 
     /// The font of glyph `k`, when its program can be used.
@@ -73,32 +98,35 @@ impl<'a> OwnFonts<'a> {
         f: &crate::pdf::PdfFile<S>,
         k: [u32; 3],
     ) -> Option<Arc<OwnFont>> {
-        let run = self.c.runs().find(|r| {
+        let c = self.c;
+        let run = c.runs().find(|r| {
             matches!(r.src.stream, StreamId::Page(s) if s as u32 == k[0]) && r.src.ops.start as u32 == k[1]
         })?;
         if run.font_key.is_empty() {
             return None;
         }
         let r = run.font.dict?;
-        let c = self.c;
-        self.read
-            .entry(r)
-            .or_insert_with(|| {
-                let chars = crate::content::program::drawable(f, &run.font)?;
-                let (kerns, ligatures) = learn_spacing(c, r);
-                Some(Arc::new(OwnFont {
-                    key: run.font_key.clone(),
-                    font: run.font.clone(),
-                    chars,
-                    h_scale: run.state.h_scale as f32,
-                    kerns,
-                    ligatures,
-                    x_height: crate::content::program::x_height(f, &run.font)
-                        .or_else(|| crate::content::base14::x_height(&run.font.name)),
-                    alef_height: crate::content::program::alef_height(f, &run.font),
-                }))
+        if let Some(o) = self.read.get(&r) {
+            return o.clone();
+        }
+        let own = crate::content::program::drawable(f, &run.font).map(|chars| {
+            let (kerns, ligatures) = learn_spacing(c, r);
+            let forms = self.forms(r);
+            Arc::new(OwnFont {
+                key: run.font_key.clone(),
+                font: run.font.clone(),
+                chars,
+                h_scale: run.state.h_scale as f32,
+                kerns,
+                ligatures,
+                x_height: crate::content::program::x_height(f, &run.font)
+                    .or_else(|| crate::content::base14::x_height(&run.font.name)),
+                alef_height: crate::content::program::alef_height(f, &run.font),
+                forms,
             })
-            .clone()
+        });
+        self.read.insert(r, own.clone());
+        own
     }
 }
 

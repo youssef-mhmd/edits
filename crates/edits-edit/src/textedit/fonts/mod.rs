@@ -2,6 +2,7 @@
 //! (`installed`, `metric`, `script`), and the chain that picks one for each
 //! piece of new text (`FontResolver`, spec 5.3).
 
+pub(crate) mod forms;
 pub(crate) mod installed;
 pub(crate) mod metric;
 pub(crate) mod own;
