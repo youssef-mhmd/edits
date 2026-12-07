@@ -20,6 +20,7 @@ import {
 import {
   AgentError,
   color,
+  notEditing,
   pageIndex,
   pathArg,
   rectFr,
@@ -31,12 +32,6 @@ import {
 } from "./agent-util";
 import { rectToPoints } from "./agentgeom";
 import type { Viewer } from "./viewer";
-
-/** The reader has a paragraph or text box open: their typing comes first. */
-function notEditing(v: Viewer) {
-  if (v.textEdits.busy || v.items.busy)
-    throw new AgentError("edits is busy: the reader is editing text; try again when they have finished");
-}
 
 const STYLE: TextStyle = {
   font: "",

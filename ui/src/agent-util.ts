@@ -17,6 +17,15 @@ export interface Ctx {
 }
 export type Handler = (args: Args, ctx: Ctx) => Promise<unknown>;
 
+/** Runs when a queued agent edit's turn comes; throws when it must not run. */
+export type Gate = () => Promise<void>;
+
+/** The reader has a paragraph or text box open on `v`: their typing comes first. */
+export function notEditing(v: Viewer) {
+  if (v.textEdits.busy || v.items.busy)
+    throw new AgentError("edits is busy: the reader is editing text; try again when they have finished");
+}
+
 /** A tab as handlers see it. */
 export interface AgentTab {
   id: number;
@@ -40,10 +49,15 @@ export interface AgentHost {
   newDocument(path: string, size: number[], pages: number, margins: number[]): Promise<number>;
   /** Closes a tab without asking; with `discard`, its changes are dropped. */
   closeTab(id: number, discard: boolean): Promise<void>;
-  saveTab(id: number, path: string | null): Promise<void>;
+  /** Saves after the edits before it. `gate` (see `edit`) runs first. */
+  saveTab(id: number, path: string | null, gate?: Gate): Promise<void>;
   activate(id: number): Promise<void>;
-  /** Runs an edit after the ones before it and shows its result. */
-  edit(id: number, fn: (doc: number) => Promise<Changed>): Promise<Changed>;
+  /**
+   * Runs an edit after the ones before it and shows its result. When its turn
+   * comes, `gate` runs first (it throws when the call is no longer wanted),
+   * and the edit is refused while the reader is editing text on that tab.
+   */
+  edit(id: number, fn: (doc: number) => Promise<Changed>, gate?: Gate): Promise<Changed>;
   /** After undo or redo: fields and bookmarks read again. */
   afterHistory(id: number): void;
   /** The author name for new comments. */
@@ -54,7 +68,7 @@ export interface AgentHost {
    * Saves the document written anew by `fn` (protect, redact, clean,
    * compress), after the edits before it, and shows it again from the saved file.
    */
-  rewrite<R extends Saved>(id: number, fn: (doc: number) => Promise<R>): Promise<R>;
+  rewrite<R extends Saved>(id: number, fn: (doc: number) => Promise<R>, gate?: Gate): Promise<R>;
   /** Whether the OCR models are installed. */
   ocrInstalled(): boolean;
   /** Starts recognising `pages` (indexes) with the reader's OCR settings; returns the run. */

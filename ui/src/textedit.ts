@@ -69,6 +69,9 @@ export interface TextEditHost {
   editing(p: ParagraphView | null): void;
   /** A press on a page with no text at all (a scan not yet recognised). */
   noText(page: number): void;
+  /** Another change closed the open paragraph before its text was written:
+   * the reader is told and given `text` to paste again. */
+  lost(text: string): void;
 }
 
 /** Controls that work on the open paragraph: focus there does not close it. */
@@ -1323,6 +1326,13 @@ export class TextEdits {
       } catch (e) {
         // Refused: the page shows the paragraph as it was, so the new text goes at once.
         live.snip.remove();
+        // Another change closed the block first: the typed text is kept for the reader.
+        if (String(e).includes(NOT_OPEN)) {
+          if (!sameText) this.host.lost(text);
+          this.forget([ed.page]);
+          this.host.changed({ ...(await paraCancel(doc)), pages: [ed.page] });
+          return;
+        }
         throw e;
       } finally {
         this.host.editing(null);
@@ -1350,10 +1360,14 @@ export class TextEdits {
     });
   }
 
-  /** The block was closed by another change: the editor goes, nothing is written. */
+  /** The block was closed by another change: the editor goes, nothing is
+   * written, and the text typed is handed to the reader (`lost`). */
   private closedOutside(ed: Editing): Promise<void> {
     if (this.editing !== ed) return this.closing;
     this.editing = null;
+    const text = ed.area.value.replace(/\s+$/, "");
+    const base = (ed.live ? ed.live.base : ed.para.text).replace(/\s+$/, "");
+    if (text !== base) this.host.lost(text);
     this.drop(ed);
     return this.closeWith(async () => {
       try {

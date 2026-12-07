@@ -372,6 +372,8 @@ export class Viewer {
   onParagraph: (p: ParagraphView | null) => void = () => {};
   /** "Edit text" was pressed on a page with no text (a scan not recognised yet). */
   onNoText: (page: number) => void = () => {};
+  /** Another change closed the paragraph being typed: its text, not written. */
+  onLostText: (text: string) => void = () => {};
   /** The chosen picture or drawing of "Edit objects", or null. */
   onObject: (o: { page: number; obj: ObjectView } | null) => void = () => {};
   /** The chosen link of "Links", or null. */
@@ -429,6 +431,7 @@ export class Viewer {
     error: (e) => this.onError(e),
     editing: (p) => this.onParagraph(p),
     noText: (page) => this.onNoText(page),
+    lost: (text) => this.onLostText(text),
   });
   /** Pictures and drawings already on the page, moved, resized, replaced or deleted. */
   readonly objEdits = new BoxEdits<ObjectView>(

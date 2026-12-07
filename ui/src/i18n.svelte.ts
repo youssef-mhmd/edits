@@ -401,6 +401,9 @@ const en = {
   "etext.noText":
     "This page has no text to edit. It may be a scan: recognise its text first (Home > Recognise text).",
   "etext.recognising": "Recognising the text of page {page}. When it is done, click a line to correct it.",
+  "etext.lost":
+    "Another change closed the paragraph you were typing before your text was written. Your text is on the clipboard: open the paragraph again and paste it.",
+  "etext.copyText": "Copy text",
   "etext.scan": "Recognised text: the line is covered and written again in a matching font",
   "etext.bar": "Paragraph look",
   "etext.live": "Edit text",
@@ -1132,6 +1135,9 @@ const ar: Record<Key, string> = {
   "etext.noText":
     "لا نص في هذه الصفحة لتعديله. قد تكون صورة ممسوحة: تعرّف على نصها أولاً (الرئيسية > التعرف على النص).",
   "etext.recognising": "جارٍ التعرف على نص الصفحة {page}. عند الانتهاء، انقر سطراً لتصحيحه.",
+  "etext.lost":
+    "أغلق تغيير آخر الفقرة التي كنت تكتبها قبل أن يُكتب نصك. نصك في الحافظة: افتح الفقرة مرة أخرى والصقه.",
+  "etext.copyText": "نسخ النص",
   "etext.scan": "نص مُتعرَّف عليه: يُغطّى السطر ويُكتب من جديد بخط مماثل",
   "etext.bar": "مظهر الفقرة",
   "etext.live": "تعديل النص",

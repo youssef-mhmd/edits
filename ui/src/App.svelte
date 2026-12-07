@@ -7,6 +7,7 @@
   import { fitRibbon } from "./ribbonfit";
   import { onMount, tick, untrack } from "svelte";
   import { AgentError, agentStart, agentStop, syncTabs, type AgentHost } from "./agent";
+  import { notEditing } from "./agent-util";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -365,7 +366,7 @@
   /** A message with a file to show in its folder. */
   // A toast: a confirmation that needs no decision. It goes by itself
   // (unless `sticky`, for work still going on) and waits while pointed at.
-  let notice: { text: string; path: string | null; sticky?: boolean } | null = $state(null);
+  let notice: { text: string; path: string | null; sticky?: boolean; copy?: string } | null = $state(null);
   let noticeHeld = $state(false);
   $effect(() => {
     const n = notice;
@@ -817,6 +818,11 @@
     v.onLink = (o) => {
       if (id === activeId) editLink = o;
     };
+    v.onLostText = (text) => {
+      // Never lost silently: on the clipboard, and in the notice until dismissed.
+      void navigator.clipboard?.writeText(text).catch(() => {});
+      notice = { text: t("etext.lost"), path: null, sticky: true, copy: text };
+    };
     v.pickPicture = async () => {
       const r = await pickFile({ filters: [{ name: "JPEG, PNG", extensions: ["jpg", "jpeg", "png"] }] });
       return typeof r === "string" ? r : null;
@@ -968,6 +974,19 @@
     return p;
   }
 
+  /**
+   * The start of a queued agent edit of tab `id`, when its turn comes: the
+   * call must still be wanted (`gate`), and the reader's open paragraph or
+   * text box comes first (an edit, save or rewrite would close it).
+   */
+  async function agentTurn(id: number, gate: (() => Promise<void>) | undefined): Promise<Viewer> {
+    await gate?.();
+    const v = tabs.find((t) => t.id === id)?.viewer;
+    if (!v) throw new AgentError(`tab ${id} was closed`);
+    notEditing(v);
+    return v;
+  }
+
   /** What agents act through (M12, `agent.ts`): the ribbon's own paths, throwing instead of showing errors. */
   const agentHost: AgentHost = {
     tabs: () => tabs,
@@ -1007,11 +1026,10 @@
       }
       await closeTab(id);
     },
-    async saveTab(id, path) {
+    async saveTab(id, path, gate) {
       const r = await queued(async () => {
-        const tab = tabs.find((t) => t.id === id);
-        if (!tab?.viewer) throw new AgentError(`tab ${id} was closed`);
-        return saveDoc(tab.viewer.info.doc, path === null ? null : normalize(path));
+        const v = await agentTurn(id, gate);
+        return saveDoc(v.info.doc, path === null ? null : normalize(path));
       });
       patchTab(id, {
         path: r.path,
@@ -1022,11 +1040,10 @@
       });
     },
     activate: (id) => activate(id),
-    edit: (id, fn) =>
+    edit: (id, fn, gate) =>
       queued(async () => {
-        const tab = tabs.find((t) => t.id === id);
-        if (!tab?.viewer) throw new AgentError(`tab ${id} was closed`);
-        const c = await fn(tab.viewer.info.doc);
+        const v = await agentTurn(id, gate);
+        const c = await fn(v.info.doc);
         changed(id, c);
         return c;
       }),
@@ -1036,11 +1053,9 @@
     },
     author: () => author || defaultAuthor,
     colors: () => ({ markup: markupColor, draw: drawColor }),
-    rewrite: (id, fn) =>
+    rewrite: (id, fn, gate) =>
       queued(async () => {
-        const tab = tabs.find((t) => t.id === id);
-        const v = tab?.viewer;
-        if (!v) throw new AgentError(`tab ${id} was closed`);
+        const v = await agentTurn(id, gate);
         const r = await fn(v.info.doc);
         patchTab(id, {
           path: r.path,
@@ -3114,6 +3129,14 @@
             {@const where = notice.path}
             <button onclick={() => void revealItemInDir(where).catch((e) => (error = String(e)))}>
               {t("org.showFile")}
+            </button>
+          {/if}
+          {#if notice.copy !== undefined}
+            {@const text = notice.copy}
+            <button
+              onclick={() => void navigator.clipboard.writeText(text).catch((e) => (error = String(e)))}
+            >
+              {t("etext.copyText")}
             </button>
           {/if}
           <button onclick={() => (notice = null)} aria-label={t("app.dismiss")}>
