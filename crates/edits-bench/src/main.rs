@@ -21,7 +21,7 @@
 //! edits-bench own-check [DIR]                    edited text set again in the file's own font lands on the original glyphs; then one missing letter typed: how much stays in it
 //! edits-bench rewrite-check [DIR]                removing glyphs from content streams leaves the rest in place
 //! edits-bench text-type [DIR...]                 edit-to-snippet time while typing into paragraphs (p95 gates 50 ms typical, 100 ms largest)
-//! edits-bench style-check [DIR...]              mixed-look paragraphs: forced retype keeps pixels, a rewrite keeps the other looks
+//! edits-bench style-check [DIR...]              mixed-look paragraphs: a live retype keeps pixels, a forced re-set and a rewrite keep the looks
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf

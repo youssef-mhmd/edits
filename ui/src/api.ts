@@ -709,6 +709,17 @@ export interface RunLook {
   rise: number;
   /** Horizontal scaling (1 is none). */
   h_scale: number;
+  /** The face and colour the file drew it in (left out for looks not read from the file). */
+  file?: FileLook | null;
+}
+/** What a look read from the file had (as Rust's `FileLook`). */
+export interface FileLook {
+  own: [number, number, number] | null;
+  family: string;
+  bold: boolean;
+  italic: boolean;
+  color: [number, number, number];
+  paint: LookPaint | null;
 }
 /** A piece of a paragraph's text with one look: UTF-16 offsets. */
 export interface SpanView {

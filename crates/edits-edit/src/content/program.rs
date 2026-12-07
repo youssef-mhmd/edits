@@ -126,12 +126,12 @@ fn with_truetype<S: Source, T>(f: &PdfFile<S>, font: &Font, read: impl FnOnce(&F
     read(&face)
 }
 
-/// The height of lower-case letters as a share of the em: the descriptor's
-/// /XHeight when above 0, else a TrueType program's OS/2 sxHeight, else the
-/// top of its 'x'.
 /// The least x-height (share of the em) a descriptor's /XHeight is taken at.
 const MIN_X_HEIGHT: f32 = 0.3;
 
+/// The height of lower-case letters as a share of the em: the descriptor's
+/// /XHeight when above 0, else a TrueType program's OS/2 sxHeight, else the
+/// top of its 'x'.
 pub fn x_height<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<f32> {
     if font.kind == FontKind::Type3 {
         return None;
@@ -296,16 +296,12 @@ pub struct Recovered {
     pub parts: Vec<(Vec<u32>, String)>,
 }
 
-/// Where the ink of a font's combining marks is, left to right, as a share
-/// of the size from the glyph's origin, by code. Marks have no advance and
-/// are drawn over a letter to one side of their origin, so the origin alone
-/// does not say which letter they belong to.
-pub fn mark_ink<S: Source>(
-    f: &PdfFile<S>,
-    dict: &crate::pdf::Dict,
-    font: &Font,
-    codes: &[u32],
-) -> HashMap<u32, (f32, f32)> {
+/// Where the ink of a font's glyphs for `codes` is, left to right, as a
+/// share of the size from the glyph's origin, by code; glyphs with no ink
+/// are left out. Marks have no advance and are drawn over a letter to one
+/// side of their origin, so the origin alone does not say which letter
+/// they belong to; and a glyph mapped to a space may still draw ink.
+pub fn ink<S: Source>(f: &PdfFile<S>, dict: &crate::pdf::Dict, font: &Font, codes: &[u32]) -> HashMap<u32, (f32, f32)> {
     let mut out = HashMap::new();
     let desc = if font.kind == FontKind::Type0 {
         match dict.get(b"DescendantFonts").and_then(|o| f.resolve(o).ok()) {
@@ -330,7 +326,7 @@ pub fn mark_ink<S: Source>(
             FontKind::Type0 => gid(font.cid_of(code)).map(GlyphId),
             _ => simple_gid(&face, font, code),
         };
-        if let Some(b) = g.and_then(|g| face.glyph_bounding_box(g)) {
+        if let Some(b) = g.and_then(|g| face.glyph_bounding_box(g)).filter(|b| b.x_max > b.x_min && b.y_max > b.y_min) {
             out.insert(code, (b.x_min as f32 / upem, b.x_max as f32 / upem));
         }
     }

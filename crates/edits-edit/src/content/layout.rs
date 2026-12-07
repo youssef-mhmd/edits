@@ -120,6 +120,8 @@ struct G {
     bbox: [f32; 4],
     /// Part of another glyph's text (a letter's dots): no text of its own.
     part: bool,
+    /// Its text is white space but its glyph draws ink (a broken map).
+    inked: bool,
     code: u32,
     /// What the font program says about glyphs without text.
     recovered: Option<std::sync::Arc<super::program::Recovered>>,
@@ -370,6 +372,7 @@ pub fn layout_with(content: &PageContent, fields: &[FieldBox]) -> Layout {
                 size: run.size,
                 text: glyph.text.clone(),
                 part: glyph.part,
+                inked: run.font.inked_blanks.contains(&glyph.code),
                 bbox: glyph.bbox,
                 code: glyph.code,
                 recovered: run.font.recovered.clone(),
@@ -621,7 +624,9 @@ fn split(mut c: Vec<G>, walls: &[[f32; 3]]) -> Vec<(Vec<G>, Vec<GlyphRef>)> {
         .map(|mut line| {
             let mut trail = Vec::new();
             while line.len() > 1 && line.last().is_some_and(|g| blank(&g.text)) {
-                trail.extend(line.pop().map(|g| g.r));
+                // Only glyphs with no ink: one the map calls a space but
+                // that draws something stays on the page.
+                trail.extend(line.pop().filter(|g| !g.inked).map(|g| g.r));
             }
             trail.reverse();
             (line, trail)
@@ -2039,6 +2044,52 @@ mod tests {
         let l =
             lay(b"BT /F1 10 Tf 72 700 Td (Here a paragraph ends.) Tj 40 -12 Td (another starts much further in) Tj ET");
         assert_eq!(l.paragraphs.len(), 2, "{:?}", firsts(&l));
+    }
+
+    #[test]
+    fn a_space_drawn_after_a_line_is_its_trail() {
+        let with = lay(b"BT /F1 10 Tf 72 700 Td (word.) Tj ( ) Tj ET");
+        let without = lay(b"BT /F1 10 Tf 72 700 Td (word.) Tj ET");
+        let (a, b) = (&with.lines[0], &without.lines[0]);
+        assert_eq!(a.glyphs, b.glyphs);
+        assert_eq!((a.text.as_str(), a.logical.as_str()), (b.text.as_str(), b.logical.as_str()));
+        assert_eq!(a.bbox, b.bbox);
+        assert_eq!(a.trail, [GlyphRef { el: 1, g: 0 }]);
+        assert!(b.trail.is_empty());
+    }
+
+    /// Helvetica with a map that reads a, b, c and d as seen, lam, alef and
+    /// meem, and the stream of that map (fonts F1 and F2 of `pdf_with_fonts`).
+    fn arabic_helvetica() -> [String; 2] {
+        let map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+            1 begincodespacerange <00> <FF> endcodespacerange \
+            5 beginbfchar <20> <0020> <61> <0633> <62> <0644> <63> <0627> <64> <0645> endbfchar \
+            endcmap CMapName currentdict /CMap defineresource pop end end";
+        [
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>".into(),
+            format!("<< /Length {} >>\nstream\n{map}\nendstream", map.len()),
+        ]
+    }
+
+    #[test]
+    fn a_right_to_left_line_keeps_its_spaces() {
+        let [font, map] = arabic_helvetica();
+        // Drawn left to right as the eye sees it: the line reads from its
+        // right. A space drawn after the rightmost letter (the line's
+        // start) is its trail; one drawn first, at the left, is its end
+        // and in the line.
+        for (src, trail) in [
+            (b"BT /F1 10 Tf 72 700 Td (dcba) Tj ( ) Tj ET".as_slice(), 1),
+            (b"BT /F1 10 Tf 72 700 Td ( ) Tj (dcba) Tj ET".as_slice(), 0),
+        ] {
+            let f = PdfFile::open(pdf_with_fonts(src, &[&font, &map])).unwrap();
+            let l = layout(&page_content(&f, 0).unwrap());
+            assert_eq!(l.lines.len(), 1);
+            let line = &l.lines[0];
+            assert_eq!(line.logical.trim(), "\u{633}\u{644}\u{627}\u{645}");
+            assert_eq!(line.trail.len(), trail, "{:?}", line.trail);
+            assert_eq!(line.glyphs.len(), 4 + 1 - trail);
+        }
     }
 
     #[test]

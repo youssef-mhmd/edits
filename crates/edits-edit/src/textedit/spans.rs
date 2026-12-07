@@ -44,6 +44,37 @@ pub struct RunLook {
     /// Horizontal scaling (Tz / 100).
     #[serde(default = "one")]
     pub h_scale: f32,
+    /// The face and colour the file drew the look in (None for looks not
+    /// read from the file). Kept through every patch: a look patched back
+    /// to them takes the file's font and paint again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileLook>,
+}
+
+/// What a look read from the file had (see `RunLook::file`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileLook {
+    pub own: Option<[u32; 3]>,
+    pub family: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub color: [f32; 3],
+    pub paint: Option<LookPaint>,
+}
+
+impl RunLook {
+    /// This look's face and colour as the file's (`RunLook::file`).
+    pub(crate) fn read_as_file(mut self) -> RunLook {
+        self.file = Some(FileLook {
+            own: self.own,
+            family: self.family.clone(),
+            bold: self.bold,
+            italic: self.italic,
+            color: self.color,
+            paint: self.paint.clone(),
+        });
+        self
+    }
 }
 
 fn one() -> f32 {
@@ -96,7 +127,7 @@ pub fn byte_to_utf16(text: &str, b: usize) -> u32 {
     text.char_indices().take_while(|(i, c)| i + c.len_utf8() <= b).map(|(_, c)| c.len_utf16() as u32).sum()
 }
 
-/// The single look a paragraph had before spans: its style's.
+/// The single look a paragraph had before spans: its style's, as the file's.
 pub(crate) fn look_of_style(s: &ParaStyle) -> RunLook {
     RunLook {
         pdf_font: s.pdf_font.clone(),
@@ -109,7 +140,9 @@ pub(crate) fn look_of_style(s: &ParaStyle) -> RunLook {
         paint: None,
         rise: 0.0,
         h_scale: 1.0,
+        file: None,
     }
+    .read_as_file()
 }
 
 /// Spans from a look per character of `text` (adjacent equal looks merged).
@@ -219,7 +252,8 @@ pub(crate) fn follow_at(
 /// `look` with `patch` applied. A family, bold or italic that changes the
 /// face drops the own font (it cannot draw another face), a colour drops
 /// the file's paint, a size sets the size, and a script sets size and rise
-/// from the block's main size.
+/// from the block's main size. A face or colour patched back to the file's
+/// takes the file's font or paint again.
 pub(crate) fn patch_look(look: &RunLook, patch: &StylePatch, main: f32) -> RunLook {
     let mut l = look.clone();
     if let Some(f) = &patch.family
@@ -246,6 +280,16 @@ pub(crate) fn patch_look(look: &RunLook, patch: &StylePatch, main: f32) -> RunLo
         if c != l.color {
             l.color = c;
             l.paint = None;
+        }
+    }
+    if let Some(f) = &look.file {
+        if (patch.family.is_some() || patch.bold.is_some() || patch.italic.is_some())
+            && (&l.family, l.bold, l.italic) == (&f.family, f.bold, f.italic)
+        {
+            l.own = f.own;
+        }
+        if patch.color.is_some() && l.color == f.color {
+            l.paint = f.paint.clone();
         }
     }
     if let Some(size) = patch.size
@@ -529,6 +573,7 @@ pub(crate) mod tests {
             paint: None,
             rise: 0.0,
             h_scale: 1.0,
+            file: None,
         }
     }
 
@@ -696,6 +741,7 @@ pub(crate) mod tests {
             paint: None,
             rise: 0.0,
             h_scale: 1.0,
+            file: None,
         };
         let s = |end| Span { end, look: look.clone() };
         assert!(check("", &[]));

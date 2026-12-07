@@ -148,7 +148,8 @@ impl TextEdit {
 
     /// This edit given `text` and `style` (left out: as they are). The
     /// spans follow the text, and a style patch applies to every span as
-    /// well as the block (a size scales every span's size and rise).
+    /// well as the block (a size is set on every span on the baseline;
+    /// raised and lowered spans scale with the block's size).
     pub fn with(&self, text: Option<&str>, style: Option<&StylePatch>) -> TextEdit {
         let mut e = self.clone();
         // Spans that fit the current text; none for an edit from before spans.
@@ -170,10 +171,15 @@ impl TextEdit {
             let k = restyled.size / self.style.size.max(0.1);
             for s in &mut spans {
                 let mut l = spans::patch_look(&s.look, &StylePatch { size: None, ..patch.clone() }, restyled.size);
-                if patch.size.is_some() && (k - 1.0).abs() > 1e-6 {
-                    // The block's size changed: every span's size and rise scale with it.
-                    l.size = (s.look.size * k * 1000.0).round() / 1000.0;
-                    l.rise = (s.look.rise * k * 1000.0).round() / 1000.0;
+                if patch.size.is_some_and(f32::is_finite) {
+                    // A size for all the text: text on the baseline takes
+                    // it; super- and subscripts keep their share of it.
+                    if s.look.rise == 0.0 {
+                        l.size = (restyled.size * 1000.0).round() / 1000.0;
+                    } else {
+                        l.size = (s.look.size * k * 1000.0).round() / 1000.0;
+                        l.rise = (s.look.rise * k * 1000.0).round() / 1000.0;
+                    }
                     if patch.script.is_some() {
                         l = spans::patch_look(
                             &l,
@@ -187,6 +193,10 @@ impl TextEdit {
             if restyled != e.style {
                 e.orig_style.get_or_insert_with(|| self.style.clone());
                 e.style = restyled;
+            }
+            // Patched back to the file's style: no change to it.
+            if e.orig_style.as_ref() == Some(&e.style) {
+                e.orig_style = None;
             }
         }
         e.spans = if spans.is_empty() { spans } else { spans::merge(spans) };
@@ -928,7 +938,7 @@ impl Session {
                     looks.len() - 1
                 }
             };
-            char_looks.extend(e.text[at..s.end].chars().map(|_| l as u16));
+            char_looks.extend(e.text[at..s.end].chars().map(|_| u16::try_from(l).unwrap_or(u16::MAX)));
             at = s.end;
         }
         let style_look = look_of_style(&e.style);
@@ -960,7 +970,7 @@ impl Session {
             .zip(&e.lines)
             .map(|(places, o)| {
                 let or = o.looks.first().and_then(|l| looks.iter().position(|x| x == l)).unwrap_or(0);
-                Styled::placed(&o.text, places, &char_looks, or as u16)
+                Styled::placed(&o.text, places, &char_looks, u16::try_from(or).unwrap_or(u16::MAX))
             })
             .collect();
         let style = e.style.text_style();
@@ -1009,7 +1019,14 @@ impl Session {
                     }
                     let range = start + run.range.start..start + run.range.end;
                     let h_scale = l.h_scale;
-                    out.push(edits_text::FontSpan { range, font: id, scale, rise: l.rise, look: k as u16, h_scale });
+                    out.push(edits_text::FontSpan {
+                        range,
+                        font: id,
+                        scale,
+                        rise: l.rise,
+                        look: u16::try_from(k).unwrap_or(u16::MAX),
+                        h_scale,
+                    });
                 }
             }
             out
@@ -2301,6 +2318,20 @@ pub(crate) mod tests {
         assert_eq!((out.spans[1].look.size, out.spans[1].look.rise), (11.7, 6.3));
         assert_eq!(out.spans[0].look.size, 18.0);
         assert_eq!(out.style.size, 18.0);
+        // Mixed sizes on the baseline: a size for all the text sets them
+        // all; the superscript keeps its share of the new size.
+        let big = RunLook { size: 18.0, bold: true, ..e.spans[0].look.clone() };
+        let mixed = TextEdit {
+            text: "hello big".into(),
+            spans: vec![e.spans[0].clone(), e.spans[1].clone(), Span { end: 9, look: big }],
+            ..e.clone()
+        };
+        let ten = mixed.with(None, Some(&StylePatch { size: Some(10.0), ..Default::default() }));
+        let sizes: Vec<(f32, f32)> = ten.spans.iter().map(|s| (s.look.size, s.look.rise)).collect();
+        assert_eq!(sizes, [(10.0, 0.0), (6.5, 3.5), (10.0, 0.0)]);
+        // The block's own size on mixed text is not a no-op.
+        let same = mixed.with(None, Some(&StylePatch { size: Some(12.0), ..Default::default() }));
+        assert_eq!(same.spans[2].look.size, 12.0);
         // Old data stays old data; typing follows the spans.
         let typed = e.with(Some("helXlo"), None);
         assert!(spans::check(&typed.text, &typed.spans));
@@ -2389,7 +2420,9 @@ pub(crate) mod tests {
         let q = read_back(&out).remove(0);
         assert_eq!(q.text, p.text);
         let strip = |v: Vec<(String, RunLook)>| -> Vec<(String, RunLook)> {
-            v.into_iter().map(|(t, l)| (t, RunLook { own: None, rise: (l.rise * 2.0).round() / 2.0, ..l })).collect()
+            v.into_iter()
+                .map(|(t, l)| (t, RunLook { own: None, file: None, rise: (l.rise * 2.0).round() / 2.0, ..l }))
+                .collect()
         };
         assert_eq!(strip(span_texts(&q)), strip(span_texts(&p)));
     }
@@ -2731,6 +2764,39 @@ pub(crate) mod tests {
         assert!(ops.starts_with("BT\n/F2 10 Tf\n0 0 0 rg\n1 0 0 1"), "{ops}");
     }
 
+    #[test]
+    fn a_glyph_mapped_to_a_space_that_draws_ink_is_no_trail() {
+        // Plex with the x read as a space: the x still draws.
+        let lay_x = edits_text::layout("word x", 10.0, 0.0);
+        let paints = [edits_text::paint([0.0; 3])];
+        let blocks = [(&lay_x, 72.0, 712.0, 200.0, &paints[..])];
+        let (ops, mut fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        let map = String::from_utf8(fonts[0].1.to_unicode.clone()).unwrap();
+        assert!(map.contains("<0078>"), "{map}");
+        fonts[0].1.to_unicode = map.replace("<0078>", "<0020>").into_bytes();
+        let f = PdfFile::open(pdf_of(&ops[0], &fonts)).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        let l = crate::content::layout::layout(&c);
+        assert_eq!(l.lines.len(), 1);
+        let line = &l.lines[0];
+        assert_eq!(line.text, "word");
+        // The real space goes with the line; the inked x stays on the page.
+        let texts: Vec<&str> = line
+            .trail
+            .iter()
+            .map(|r| match &c.elements[r.el] {
+                crate::content::Element::Text(run) => run.glyphs[r.g].text.as_str(),
+                _ => "?",
+            })
+            .collect();
+        assert_eq!(texts, [" "]);
+        let crate::content::Element::Text(run) = &c.elements[line.trail[0].el] else { unreachable!() };
+        let space = &run.glyphs[line.trail[0].g];
+        let ink: Vec<f32> =
+            c.runs().flat_map(|r| r.glyphs.iter()).filter(|g| g.text == " " && g.x > space.x).map(|g| g.x).collect();
+        assert_eq!(ink.len(), 1, "the x is read as a space after the real one");
+    }
+
     /// A one-page PDF drawing `content` with `fonts` (edits_text subsets).
     pub(crate) fn pdf_of(content: &str, fonts: &[(String, edits_text::PdfFont)]) -> Vec<u8> {
         use crate::pdf::object::write;
@@ -2958,6 +3024,26 @@ pub(crate) mod tests {
         assert_eq!(bold[0].0, kitab, "{spans:?}");
         assert!(bold[0].1.pdf_font.contains("Bold"), "{spans:?}");
         assert!(spans.iter().filter(|(_, l)| !l.bold).all(|(_, l)| !l.pdf_font.contains("Bold")), "{spans:?}");
+    }
+
+    #[test]
+    fn a_short_arabic_word_moved_by_shaping_reads_no_rise() {
+        // Helvetica read as Arabic letters (a seen, b lam, c alef, d meem,
+        // e beh, f noon); a two-letter word drawn 4.25 pt low at full size,
+        // as a font's cursive attachment can draw it.
+        let map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+            1 begincodespacerange <00> <FF> endcodespacerange \
+            7 beginbfchar <20> <0020> <61> <0633> <62> <0644> <63> <0627> <64> <0645> <65> <0628> <66> <0646> \
+            endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>";
+        let stream = format!("<< /Length {} >>\nstream\n{map}\nendstream", map.len());
+        let src = b"BT /F1 24 Tf 1 0 0 1 72 700 Tm (dcba dcba ) Tj 1 0 0 1 220 695.75 Tm (fe) Tj \
+            1 0 0 1 250 700 Tm ( dcba) Tj ET";
+        let path = temp("text-arabic-short.pdf", &crate::content::tests::pdf_with_fonts(src, &[font, &stream]));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert!(p.text.contains("\u{628}\u{646}"), "{:?}", p.text);
+        assert!(span_texts(&p).iter().all(|(_, l)| l.rise == 0.0), "{:?}", span_texts(&p));
     }
 
     #[test]

@@ -143,9 +143,10 @@ export function followSpans(
   // Repeated letters: the change ends at the caret.
   if (caret !== null && caret >= 0 && caret <= now.length) {
     const s = now.length - caret;
+    // Only when that change is as small (the engine's `follow_at`).
     if (s <= old.length && old.endsWith(now.slice(caret))) {
-      pre = Math.min(pre, caret, old.length - s);
-      suf = s;
+      const p = Math.min(pre, old.length - s, now.length - s);
+      if (p + s === pre + suf) [pre, suf] = [p, s];
     }
   }
   const ins = now.length - pre - suf;
@@ -155,7 +156,8 @@ export function followSpans(
 }
 
 /** `look` with `patch` applied, as the engine does (`patch_look`): a script
- * sets size and rise from the block's main size. */
+ * sets size and rise from the block's main size, and a face or colour
+ * patched back to the file's takes the file's font or paint again. */
 function patchLook(look: RunLook, patch: ParaStylePatch, main: number): RunLook {
   const l = { ...look };
   const family = patch.family?.trim();
@@ -177,6 +179,13 @@ function patchLook(look: RunLook, patch: ParaStylePatch, main: number): RunLook 
       l.color = c;
       l.paint = null;
     }
+  }
+  // Patched back to the file's face or colour: the file's font or paint.
+  const f = look.file;
+  if (f) {
+    const face = patch.family !== undefined || patch.bold !== undefined || patch.italic !== undefined;
+    if (face && l.family === f.family && l.bold === f.bold && l.italic === f.italic) l.own = f.own;
+    if (patch.color && l.color.every((v, k) => Math.abs(v - f.color[k]) <= 1e-3)) l.paint = f.paint;
   }
   if (patch.size !== undefined && Number.isFinite(patch.size))
     l.size = Math.min(400, Math.max(1, patch.size));
@@ -1134,13 +1143,13 @@ export class TextEdits {
           const whole = start === 0 && end === n;
           let each = rest;
           if (whole && plain.size !== undefined) {
-            // As the engine: every span's size and rise scale with the block's.
-            const k = plain.size / main;
-            live.spans = formatSpans(live.spans, n, 0, n, (l) => ({
-              ...l,
-              size: l.size * k,
-              rise: l.rise * k,
-            }));
+            // As the engine: text on the baseline takes the size; super-
+            // and subscripts keep their share of it.
+            const size = Math.min(400, Math.max(1, plain.size));
+            const k = size / main;
+            live.spans = formatSpans(live.spans, n, 0, n, (l) =>
+              l.rise === 0 ? { ...l, size } : { ...l, size: l.size * k, rise: l.rise * k },
+            );
             each = { ...rest, size: undefined };
           }
           live.spans = formatSpans(live.spans, n, start, end, (l) => patchLook(l, each, main));

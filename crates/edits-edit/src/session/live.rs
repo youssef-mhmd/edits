@@ -1424,6 +1424,37 @@ mod tests {
     }
 
     #[test]
+    fn a_format_toggled_back_is_no_change() {
+        use crate::content::tests::pdf_with_fonts;
+        const HELV_BOLD: &str =
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>";
+        let src = b"0 g BT /F1 10 Tf 72 700 Td (Plain words and some more words here.) Tj ET";
+        let path = temp("live-toggle.pdf", &pdf_with_fonts(src, &[HELV, HELV_BOLD]));
+        let unbold = StylePatch { bold: Some(false), ..Default::default() };
+        let grey = StylePatch { color: Some([0.5; 3]), ..Default::default() };
+        let black = StylePatch { color: Some([0.0; 3]), ..Default::default() };
+        let mut s = Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let len = p.text.encode_utf16().count() as u32;
+        let before = glyphs(&s);
+        for (a, b) in [(6, 11), (0, len)] {
+            for (on, off) in [(bold(), unbold.clone()), (grey.clone(), black.clone())] {
+                s.open_live(0, &p.id).unwrap();
+                let base = s.live.as_ref().unwrap().base.clone();
+                s.live_set(&[fmt(&p.text, a, b, on), fmt(&p.text, a, b, off)]).unwrap();
+                let cur = s.live.as_ref().unwrap().cur.clone();
+                assert_eq!(cur.spans, base.spans, "{a}..{b}");
+                // The file's font still sets the block, every line kept.
+                let (_, set) = s.block_for(0, &p.id, &p.text, None, |e| *e = cur.clone());
+                assert!(set.own.is_some() && set.kept.iter().all(|&k| k), "{a}..{b}");
+                s.commit_live(&[]).unwrap();
+                assert!(!s.status().can_undo, "{a}..{b}: no undo step for no change");
+                assert_eq!(glyphs(&s), before);
+            }
+        }
+    }
+
+    #[test]
     fn a_range_over_the_whole_text_styles_the_paragraph() {
         let (mut s, id, text) = open("text-range-whole");
         let len = text.encode_utf16().count() as u32;

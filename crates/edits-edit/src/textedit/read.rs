@@ -96,14 +96,14 @@ impl<'a> LookReader<'a> {
     /// the median of their offsets from the baseline (see `rise`), the
     /// middle nearer the baseline when there are two.
     fn word_rise(&self, line: &Line, j: usize) -> f32 {
-        let text_of = |k: usize| -> Option<(&str, f32, f32)> {
+        let text_of = |k: usize| -> Option<(&str, f32, f32, f32)> {
             let r = line.glyphs.get(k)?;
             let Some(Element::Text(run)) = self.c.elements.get(r.el) else { return None };
             let g = run.glyphs.get(r.g)?;
-            Some((g.text.as_str(), g.x, g.y))
+            Some((g.text.as_str(), g.x, g.y, run.size))
         };
         // A glyph with no text (a part of a letter) stays in the word.
-        let in_word = |k: usize| text_of(k).is_some_and(|(t, _, _)| t.is_empty() || t.chars().any(joins));
+        let in_word = |k: usize| text_of(k).is_some_and(|(t, ..)| t.is_empty() || t.chars().any(joins));
         let mut a = j;
         while a > 0 && in_word(a - 1) {
             a -= 1;
@@ -112,11 +112,16 @@ impl<'a> LookReader<'a> {
         while in_word(b + 1) {
             b += 1;
         }
-        let offsets: Vec<f32> = (a..=b)
-            .filter_map(text_of)
-            .filter(|(t, _, _)| t.chars().any(joins))
-            .filter_map(|(_, x, y)| offset(line, x, y))
-            .collect();
+        let joined: Vec<(&str, f32, f32, f32)> =
+            (a..=b).filter_map(text_of).filter(|(t, ..)| t.chars().any(joins)).collect();
+        // A short word at the line's size may have every letter moved by
+        // shaping: it is raised only when it is also smaller than the line,
+        // as super- and subscripts are.
+        let letters = joined.iter().filter(|(t, ..)| t.chars().any(|c| joins(c) && !is_mark(c))).count();
+        if letters < MIN_RAISED_LETTERS && joined.iter().all(|(.., size)| *size >= 0.9 * line.size) {
+            return 0.0;
+        }
+        let offsets: Vec<f32> = joined.iter().filter_map(|&(_, x, y, _)| offset(line, x, y)).collect();
         middle(offsets).map_or(0.0, |m| at_least(line, m))
     }
 
@@ -135,7 +140,9 @@ impl<'a> LookReader<'a> {
             paint: look_paint(&run.paint),
             rise,
             h_scale: milli(run.state.h_scale as f32, 1.0),
+            file: None,
         }
+        .read_as_file()
     }
 
     /// The look of each character of `line`'s logical text: each unit has
@@ -175,6 +182,25 @@ fn middle(mut offsets: Vec<f32>) -> Option<f32> {
         _ => Some(offsets[n / 2]),
     }
 }
+
+/// The looks over a line's characters (`per_char` indexes `looks`), each
+/// run once, and each character's index into them. Past `u16::MAX` runs the
+/// rest take the last one.
+fn looks_of_line(per_char: &[usize], looks: &[RunLook]) -> (Vec<RunLook>, Vec<u16>) {
+    let mut line_looks: Vec<RunLook> = Vec::new();
+    let mut char_looks: Vec<u16> = Vec::with_capacity(per_char.len());
+    for &k in per_char {
+        if line_looks.last() != Some(&looks[k]) && line_looks.len() <= usize::from(u16::MAX) {
+            line_looks.push(looks[k].clone());
+        }
+        char_looks.push(u16::try_from(line_looks.len() - 1).unwrap_or(u16::MAX));
+    }
+    (line_looks, char_looks)
+}
+
+/// Fewer letters than this at the line's size: shaping may have moved
+/// them all, so they read no rise (`word_rise`).
+const MIN_RAISED_LETTERS: usize = 3;
 
 /// `c` is an Arabic letter or mark (not a digit or punctuation): shaping
 /// moves its glyph up or down.
@@ -590,15 +616,7 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
             .zip(&forced)
             .zip(&ranges)
             .map(|((l, &f), &(a, b, _))| {
-                // The paragraph's looks over the line's characters.
-                let mut line_looks: Vec<RunLook> = Vec::new();
-                let mut char_looks: Vec<u16> = Vec::with_capacity(b - a);
-                for &k in per_char.get(a..b).unwrap_or_default() {
-                    if line_looks.last() != Some(&looks.looks[k]) {
-                        line_looks.push(looks.looks[k].clone());
-                    }
-                    char_looks.push(line_looks.len() as u16 - 1);
-                }
+                let (line_looks, char_looks) = looks_of_line(per_char.get(a..b).unwrap_or_default(), &looks.looks);
                 OrigLine {
                     text: l.logical.clone(),
                     baseline: l.baseline,
@@ -636,6 +654,33 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_line_with_more_looks_than_an_index_holds_reads() {
+        let base = crate::textedit::spans::look_of_style(&crate::session::ParaStyle {
+            x: 0.0,
+            indent: 0.0,
+            baseline: 0.0,
+            width: 100.0,
+            size: 10.0,
+            spacing: 12.0,
+            align: "left".into(),
+            color: [0.0; 3],
+            family: "Arial".into(),
+            bold: false,
+            italic: false,
+            pdf_font: "F1".into(),
+            rtl: false,
+            own: None,
+        });
+        let n = 70_000;
+        let looks: Vec<RunLook> = (0..n).map(|k| RunLook { size: 1.0 + k as f32, ..base.clone() }).collect();
+        let per_char: Vec<usize> = (0..n).collect();
+        let (line, chars) = super::looks_of_line(&per_char, &looks);
+        assert_eq!(chars.len(), n);
+        assert!(chars.iter().all(|&c| usize::from(c) < line.len()));
+        assert_eq!(line.len(), usize::from(u16::MAX) + 1);
+    }
+
     #[test]
     fn a_word_s_offset_is_its_middle_letter_s() {
         assert_eq!(super::middle(vec![]), None);

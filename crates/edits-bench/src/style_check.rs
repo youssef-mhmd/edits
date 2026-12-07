@@ -616,6 +616,7 @@ mod tests {
             paint: None,
             rise: 0.0,
             h_scale: 1.0,
+            file: None,
         };
         let text = "plain words here bold tail";
         let pieces = vec![
@@ -659,6 +660,7 @@ mod tests {
             paint: None,
             rise: 0.0,
             h_scale: 1.0,
+            file: None,
         };
         assert_eq!(same_look(&look("", "Times New Roman"), &look("EditsE+Arial", "Arial")), None);
         assert!(same_look(&look("TimesNewRomanPSMT", "Times New Roman"), &look("EditsE+Arial", "Arial")).is_some());
