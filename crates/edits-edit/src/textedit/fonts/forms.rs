@@ -83,6 +83,11 @@ pub fn joining(ch: char) -> Joining {
     Joining::None
 }
 
+/// A letter that joins (dual- or right-joining).
+pub fn is_joining_letter(ch: char) -> bool {
+    matches!(joining(ch), Joining::Dual | Joining::Right)
+}
+
 /// The shape a joining letter takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Form {

@@ -3491,6 +3491,68 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_uninstalled_fonts_family_does_not_change_when_other_words_change_font() {
+        // The file's font is named as one that is not installed, so its
+        // family is a guess among the installed Naskh fonts.
+        let named = |_: &mut String, fonts: &mut [(String, edits_text::PdfFont)]| {
+            for (_, f) in fonts.iter_mut() {
+                f.base_font = "ABCDEF+NotoNaskhArabic-Regular".into();
+            }
+        };
+        let text = format!("{} {} {}", page_words(), bayt(), page_words());
+        let path = plex_page("text-own-family.pdf", &text, 0.0, "", named);
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        let before = p.style.family.clone();
+        // Two words the forms cannot set fall back to an installed face,
+        // narrower or wider than the file's: the line's width changes.
+        let unseen = vec![unseen_word(); 8].join(" ");
+        let new = format!("{unseen} {} {}", page_words(), page_words());
+        s.set_paragraph_text(0, &p.id, &new).unwrap();
+        let out = path.with_file_name("text-own-family-saved.pdf");
+        s.save(&out).unwrap();
+        let q = para(&crate::Session::open(&out).unwrap(), true);
+        assert_eq!(q.text, new);
+        let own: Vec<&str> = q
+            .spans
+            .iter()
+            .filter(|sp| sp.look.pdf_font.contains("NotoNaskh"))
+            .map(|sp| sp.look.family.as_str())
+            .collect();
+        assert!(!own.is_empty());
+        assert!(own.iter().all(|f| *f == before), "{before} -> {own:?}");
+    }
+
+    #[test]
+    fn an_uninstalled_font_reads_as_one_family_however_wide_its_lines_set() {
+        // One font named as one not installed, in a short line and in
+        // justified lines whose gaps are stretched far.
+        let style = |align| edits_text::Style {
+            font: edits_text::DEFAULT_FONT,
+            size: 12.0,
+            line_height: 1.5,
+            align,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let short = edits_text::layout_runs(&page_words(), &[], &style(edits_text::Align::Right), 0.0);
+        let long = vec![page_words(); 6].join(" ");
+        let wide = edits_text::layout_runs(&long, &[], &style(edits_text::Align::Justify), 400.0);
+        let paints = [edits_text::paint([0.0; 3])];
+        let blocks = [(&short, 400.0, 720.0, short.width, &paints[..]), (&wide, 100.0, 600.0, 400.0, &paints[..])];
+        let (ops, mut fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        for (_, f) in fonts.iter_mut() {
+            f.base_font = "ABCDEF+NotoNaskhArabic-Regular".into();
+        }
+        let path = temp("text-own-family-wide.pdf", &pdf_of(&ops[0], &fonts));
+        let s = crate::Session::open(&path).unwrap();
+        let ps: Vec<Paragraph> = s.paragraphs(0).unwrap().into_iter().filter(|p| p.style.rtl).collect();
+        assert!(ps.len() >= 2, "{}", ps.len());
+        let families: Vec<&str> = ps.iter().map(|p| p.style.family.as_str()).collect();
+        assert!(families.iter().all(|f| *f == families[0]), "{families:?}");
+    }
+
+    #[test]
     fn typing_inside_a_word_changes_its_neighbours_forms() {
         use crate::textedit::fonts::forms::Form;
         let path = plex_page("text-own-typing.pdf", &format!("{} {}", page_words(), bayt()), 0.0, "", |_, _| {});

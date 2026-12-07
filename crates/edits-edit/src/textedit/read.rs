@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::fonts::installed::{arabic_family, family_for, family_without_arabic};
+use super::fonts::installed::{arabic_family, arabic_family_words, family_for, family_without_arabic};
 use super::spans::{LookPaint, RunLook, Span, from_chars, look_of_style};
 use crate::content::layout::{Align, GlyphRef, Layout, Line, is_mark};
 use crate::content::{Element, PageContent, Paint, StreamId, TextRun};
@@ -10,6 +10,75 @@ use crate::session::{OrigLine, ParaLine, ParaStyle, Paragraph, span_views};
 
 /// A font as paragraphs tell them apart: its name, bold and italic.
 type FontKey = (String, bool, bool);
+
+/// Each font's words of joining scripts drawn wholly in it on a page (each
+/// once), and how many ems wide they are together.
+type FontWords = HashMap<FontKey, (Vec<String>, f32)>;
+
+/// The page's words in each font (`FontWords`): a word counts when all its
+/// glyphs are in one font at one size; its width is its glyphs' extent.
+fn font_words(c: &PageContent, lay: &Layout) -> FontWords {
+    let mut seen: HashMap<FontKey, (std::collections::BTreeMap<String, f32>,)> = HashMap::new();
+    for line in &lay.lines {
+        if line.invisible || (line.dir[0] - 1.0).abs() > 1e-3 {
+            continue;
+        }
+        let text = &line.logical;
+        let mut at = 0;
+        for word in text.split(char::is_whitespace) {
+            let start = text[at..].find(word).map_or(at, |k| at + k);
+            let end = start + word.len();
+            at = end;
+            if word.is_empty() || !word.chars().any(super::fonts::forms::is_joining_letter) {
+                continue;
+            }
+            let units: Vec<_> = line.units.iter().filter(|u| u.range.start < end && u.range.end > start).collect();
+            if units.is_empty()
+                || units.iter().any(|u| u.range.start < start || u.range.end > end || u.glyphs.is_empty())
+            {
+                continue;
+            }
+            let mut font: Option<(FontKey, f32)> = None;
+            let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+            let mut whole = true;
+            for &j in units.iter().flat_map(|u| u.glyphs.iter()) {
+                let Some(r) = line.glyphs.get(j) else {
+                    whole = false;
+                    break;
+                };
+                let Some(Element::Text(run)) = c.elements.get(r.el) else {
+                    whole = false;
+                    break;
+                };
+                let Some(g) = run.glyphs.get(r.g) else {
+                    whole = false;
+                    break;
+                };
+                let k = (run.font.name.clone(), run.font.bold, run.font.italic);
+                match &font {
+                    None => font = Some((k, run.size)),
+                    Some((f, size)) if *f == k && (*size - run.size).abs() < 1e-3 => {}
+                    _ => {
+                        whole = false;
+                        break;
+                    }
+                }
+                lo = lo.min(g.x);
+                hi = hi.max(g.x + g.adv);
+            }
+            let Some((k, size)) = font.filter(|_| whole && hi > lo && lo.is_finite()) else { continue };
+            if size > 0.0 && size.is_finite() {
+                seen.entry(k).or_default().0.entry(word.to_string()).or_insert((hi - lo) / size);
+            }
+        }
+    }
+    seen.into_iter()
+        .map(|(k, (words,))| {
+            let em = words.values().sum();
+            (k, (words.into_keys().collect(), em))
+        })
+        .collect()
+}
 
 /// Reads the looks of a paragraph's glyphs, each kept once.
 struct LookReader<'a> {
@@ -20,6 +89,10 @@ struct LookReader<'a> {
     sample: &'a str,
     size: f32,
     width: f32,
+    /// The page's words in each font, and the families read from them
+    /// (one per font for the whole page).
+    page_words: &'a FontWords,
+    page_families: &'a std::cell::RefCell<HashMap<FontKey, (String, bool)>>,
     families: HashMap<FontKey, (String, bool)>,
     /// Each font's first glyph in the paragraph: the looks' `own`.
     owns: HashMap<FontKey, Option<[u32; 3]>>,
@@ -29,13 +102,21 @@ struct LookReader<'a> {
 }
 
 impl<'a> LookReader<'a> {
-    fn new(c: &'a PageContent, rtl: bool, sample: &'a str, size: f32, width: f32) -> Self {
+    fn new(
+        c: &'a PageContent,
+        rtl: bool,
+        (sample, size, width): (&'a str, f32, f32),
+        page_words: &'a FontWords,
+        page_families: &'a std::cell::RefCell<HashMap<FontKey, (String, bool)>>,
+    ) -> Self {
         LookReader {
             c,
             rtl,
             sample,
             size,
             width,
+            page_words,
+            page_families,
             families: HashMap::new(),
             owns: HashMap::new(),
             looks: Vec::new(),
@@ -52,7 +133,19 @@ impl<'a> LookReader<'a> {
         let f = if self.rtl {
             match family_without_arabic(name) {
                 Some(family) => (family, true),
-                None => arabic_family(name, bold, italic, self.sample, self.size, self.width),
+                // By the font's own words on the page: a family does not
+                // change because other words on a line changed font.
+                None => match self.page_words.get(&k).filter(|(w, em)| !w.is_empty() && *em > 0.0) {
+                    Some((words, em)) => {
+                        let found = self.page_families.borrow().get(&k).cloned();
+                        found.unwrap_or_else(|| {
+                            let f = arabic_family_words(name, bold, italic, words, *em);
+                            self.page_families.borrow_mut().insert(k.clone(), f.clone());
+                            f
+                        })
+                    }
+                    None => arabic_family(name, bold, italic, self.sample, self.size, self.width),
+                },
             }
         } else {
             family_for(name)
@@ -454,6 +547,8 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
             paragraphs.push(p.clone());
         }
     }
+    let page_words = font_words(c, lay);
+    let page_families = std::cell::RefCell::new(HashMap::new());
     for p in &paragraphs {
         let lines: Vec<&crate::content::layout::Line> = p.lines.iter().map(|&i| &lay.lines[i]).collect();
         let first = lines[0];
@@ -478,7 +573,13 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
         // Right to left, families are matched by style, then by how wide the
         // paragraph's longest line sets.
         let longest = lines.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))).unwrap_or(&first);
-        let mut looks = LookReader::new(c, first.rtl, &longest.logical, first.size, longest.end - longest.start);
+        let mut looks = LookReader::new(
+            c,
+            first.rtl,
+            (&longest.logical, first.size, longest.end - longest.start),
+            &page_words,
+            &page_families,
+        );
         let mut fonts: Vec<(FontKey, usize, Option<[u32; 3]>)> = Vec::new();
         for g in &refs {
             if let Some(Element::Text(run)) = c.elements.get(g.el) {

@@ -182,6 +182,65 @@ pub(crate) fn arabic_family(
     size: f32,
     width: f32,
 ) -> (String, bool) {
+    let sample = sample.trim();
+    arabic_family_by(pdf_name, bold, italic, &|font| {
+        if sample.is_empty() || width <= 0.0 {
+            return 0.0;
+        }
+        let style = edits_text::Style {
+            font,
+            size: size.clamp(1.0, 400.0),
+            line_height: 1.2,
+            align: edits_text::Align::Start,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let lay = edits_text::layout_with(sample, &style, 1.0e6);
+        let w: f32 = lay.lines.iter().map(|l| l.width).sum();
+        if w <= 0.0 { f32::INFINITY } else { (width / w).ln().abs() }
+    })
+}
+
+/// As `arabic_family`, measured by the font's own words: `words` (each
+/// drawn wholly in the font on the page) are `em` ems wide together, their
+/// own advances without the gaps between them. A family read so does not
+/// change when other words on a line change font.
+pub(crate) fn arabic_family_words(
+    pdf_name: &str,
+    bold: bool,
+    italic: bool,
+    words: &[String],
+    em: f32,
+) -> (String, bool) {
+    const SIZE: f32 = 100.0;
+    let joined = words.join(" ");
+    arabic_family_by(pdf_name, bold, italic, &|font| {
+        if words.is_empty() || em <= 0.0 {
+            return 0.0;
+        }
+        let style = edits_text::Style {
+            font,
+            size: SIZE,
+            line_height: 1.2,
+            align: edits_text::Align::Start,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let lay = edits_text::layout_with(&joined, &style, 1.0e9);
+        let space = edits_text::shape_text(" ", false, SIZE, font).1;
+        let w = (lay.lines.iter().map(|l| l.width).sum::<f32>() - space * (words.len() - 1) as f32) / SIZE;
+        if w <= 0.0 { f32::INFINITY } else { (em / w).ln().abs() }
+    })
+}
+
+/// The family for `pdf_name`: the same one installed, else of its style's
+/// installed Arabic families the one `fit` (0 is exact) finds nearest.
+fn arabic_family_by(
+    pdf_name: &str,
+    bold: bool,
+    italic: bool,
+    fit: &dyn Fn(edits_text::FontId) -> f32,
+) -> (String, bool) {
     let faces = crate::session::system_fonts();
     let squash = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
     // Without a subset tag ("ABCDEF+"), as edits names the faces it embeds.
@@ -204,25 +263,10 @@ pub(crate) fn arabic_family(
         .map_or(&[][..], |(_, fonts)| *fonts);
     // Of those installed, the one whose width for the sample is nearest.
     let mut best: Option<(f32, String)> = None;
-    let sample = sample.trim();
     for family in class {
         let Some(face) = edits_text::system::pick(faces, family, bold, italic).filter(|f| f.arabic) else { continue };
         let Ok(font) = edits_text::load(&face.path, face.index) else { continue };
-        let fit = if sample.is_empty() || width <= 0.0 {
-            0.0
-        } else {
-            let style = edits_text::Style {
-                font,
-                size: size.clamp(1.0, 400.0),
-                line_height: 1.2,
-                align: edits_text::Align::Start,
-                rtl: Some(true),
-                indent: 0.0,
-            };
-            let lay = edits_text::layout_with(sample, &style, 1.0e6);
-            let w: f32 = lay.lines.iter().map(|l| l.width).sum();
-            if w <= 0.0 { f32::INFINITY } else { (width / w).ln().abs() }
-        };
+        let fit = fit(font);
         if best.as_ref().is_none_or(|(b, _)| fit < *b) {
             best = Some((fit, face.family.clone()));
         }
