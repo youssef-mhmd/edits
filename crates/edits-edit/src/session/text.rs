@@ -3662,6 +3662,71 @@ pub(crate) mod tests {
         assert!(q.iter().any(|q| q.text == new && !q.style.rtl), "{:?}", q.iter().map(|q| &q.text).collect::<Vec<_>>());
     }
 
+    /// A Plex page as `plex_page` makes it, with "abc." below, whose map
+    /// names the period's glyph (it draws ink) a space; `no_space` also
+    /// takes the real space out of the map and off the page (the gaps part
+    /// the words). The page and the period's code.
+    fn inked_space_page(name: &str, no_space: bool) -> (std::path::PathBuf, u32) {
+        let mut dot = 0;
+        let path = plex_page(name, &page_words(), 0.0, "abc.", |ops, fonts| {
+            let map = String::from_utf8(fonts[0].1.to_unicode.clone()).unwrap();
+            let line = map.lines().find(|l| l.ends_with("<002E>")).expect("a period").to_string();
+            let code = line.split(' ').next().unwrap().to_string();
+            dot = u32::from_str_radix(code.trim_matches(['<', '>']), 16).unwrap();
+            let mut map = map.replace(&line, &format!("{code} <0020>"));
+            if no_space {
+                let space = map.lines().find(|l| l.ends_with("<0020>") && !l.starts_with(&code)).expect("a space");
+                let drawn = format!("{} Tj", space.split(' ').next().unwrap());
+                *ops = ops.lines().filter(|l| !l.ends_with(&drawn)).map(|l| format!("{l}\n")).collect();
+                map = map.replace(&format!("{space}\n"), "");
+            }
+            fonts[0].1.to_unicode = map.into_bytes();
+        });
+        (path, dot)
+    }
+
+    /// Every code drawn above y 600 (the right-to-left paragraph), blank or not.
+    fn codes_drawn(path: &std::path::Path) -> Vec<u32> {
+        let f = PdfFile::open(FileSource::open(path).unwrap()).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        c.runs().flat_map(|r| r.glyphs.iter().filter(|g| g.y > 600.0).map(|g| g.code).collect::<Vec<_>>()).collect()
+    }
+
+    #[test]
+    fn a_code_mapped_to_space_that_draws_ink_is_never_the_space() {
+        let (path, dot) = inked_space_page("text-own-inked-space.pdf", false);
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        let (_, owns) = own_edit(&s, &p, &p.text);
+        let o = owns.values().next().expect("the file's font").clone();
+        assert_ne!(o.chars.get(&' '), Some(&dot), "the period's glyph is no space");
+        let space = o.space.expect("the font's blank space");
+        assert_ne!(space, dot);
+        s.set_paragraph_forced(0, &p.id).unwrap();
+        let out = path.with_file_name("text-own-inked-space-saved.pdf");
+        s.save(&out).unwrap();
+        let codes = codes_drawn(&out);
+        assert!(!codes.contains(&dot), "no ink in the gaps: {codes:?}");
+        assert!(codes.contains(&space), "the gaps take the blank space: {codes:?}");
+        assert_eq!(para(&crate::Session::open(&out).unwrap(), true).text, p.text);
+    }
+
+    #[test]
+    fn with_no_blank_space_code_word_gaps_draw_nothing() {
+        let (path, dot) = inked_space_page("text-own-no-space.pdf", true);
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        let (_, owns) = own_edit(&s, &p, &p.text);
+        let o = owns.values().next().expect("the file's font").clone();
+        assert_eq!(o.space, None, "no code draws a blank space");
+        s.set_paragraph_forced(0, &p.id).unwrap();
+        let out = path.with_file_name("text-own-no-space-saved.pdf");
+        s.save(&out).unwrap();
+        let codes = codes_drawn(&out);
+        assert!(!codes.is_empty() && !codes.contains(&dot), "no ink in the gaps: {codes:?}");
+        assert_eq!(para(&crate::Session::open(&out).unwrap(), true).text, p.text);
+    }
+
     #[test]
     fn actual_text_wraps_only_words_that_would_read_wrong() {
         // Salam's lam-alef mapped to lam alone, as some files map it; the

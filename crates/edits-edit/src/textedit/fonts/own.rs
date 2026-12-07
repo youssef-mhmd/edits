@@ -31,9 +31,11 @@ pub(crate) struct OwnFont {
     /// Words shaped so far (`shape`), so each is shaped once while the font
     /// is in use (a block is set again on every key).
     pub(crate) shaped: ShapeCache,
-    /// A code the font's map names a space, drawn or blank (a subset's
-    /// space glyph has no outline, so `chars` often lacks it). Lines put in
-    /// visual order write their spaces with it, so readers find the words.
+    /// A code the font's map names a space that moves the pen and draws
+    /// nothing (`program::Drawable::space`; a subset's space glyph has no
+    /// outline, so `chars` often lacks it). Lines put in visual order write
+    /// their spaces with it, so readers find the words; with none, their
+    /// gaps are left blank. A code named a space that draws ink is never it.
     pub(crate) space: Option<u32>,
 }
 
@@ -165,16 +167,10 @@ impl<'a> OwnFonts<'a> {
         if let Some(o) = self.read.get(&r) {
             return o.clone();
         }
-        let own = crate::content::program::drawable(f, &run.font).map(|chars| {
+        let own = crate::content::program::drawable(f, &run.font).map(|d| {
+            let chars = d.chars;
             let (kerns, ligatures) = learn_spacing(c, r);
             let forms = self.forms(r);
-            let font = &run.font;
-            // One that moves the pen: a space of no width ties with the
-            // letter beside it when a reader sorts the line.
-            let wide = |k: &u32| font.width(*k) > 0.0;
-            let space = chars.get(&' ').copied().filter(wide).or_else(|| {
-                font.candidate_codes().into_iter().find(|k| wide(k) && font.text(*k).as_deref() == Some(" "))
-            });
             Arc::new(OwnFont {
                 key: run.font_key.clone(),
                 font: run.font.clone(),
@@ -187,7 +183,7 @@ impl<'a> OwnFonts<'a> {
                 alef_height: crate::content::program::alef_height(f, &run.font),
                 forms,
                 shaped: Default::default(),
-                space,
+                space: d.space,
             })
         });
         self.read.insert(r, own.clone());

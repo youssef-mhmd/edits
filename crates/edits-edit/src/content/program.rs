@@ -13,10 +13,23 @@ use super::font::{Font, FontKind, dict_of, stream_data};
 use crate::pdf::object::Obj;
 use crate::pdf::{PdfFile, Source};
 
-/// The characters `font` can draw, each with the code that draws it. None
-/// when the font cannot be used for new text at all (Type3, vertical, a
-/// composite font without its program, a program that cannot be read).
-pub fn drawable<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<HashMap<char, u32>> {
+/// What a font in a PDF can draw for new text (see [`drawable`]).
+pub struct Drawable {
+    /// The characters the font draws, each with the code that draws it. A
+    /// space is here only when its code is known to draw nothing.
+    pub chars: HashMap<char, u32>,
+    /// A code the font's map names a space that moves the pen and draws
+    /// nothing (an empty glyph, a Type 1 glyph named `space`, or any space
+    /// of a font the reader supplies). None when the font has none: a code
+    /// mapped to a space that draws ink is never one.
+    pub space: Option<u32>,
+}
+
+/// The characters `font` can draw, each with the code that draws it, and
+/// its blank space. None when the font cannot be used for new text at all
+/// (Type3, vertical, a composite font without its program, a program that
+/// cannot be read).
+pub fn drawable<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<Drawable> {
     if font.kind == FontKind::Type3 || font.vertical || font.approx_widths && font.kind == FontKind::Simple {
         return None;
     }
@@ -34,44 +47,53 @@ pub fn drawable<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<HashMap<char, 
     let program = |k: &[u8]| fd.as_ref().and_then(|fd| fd.get(k)).and_then(|o| stream_data(f, o));
     let codes = font.candidate_codes();
     let keep = |has: &dyn Fn(u32) -> bool| -> HashSet<u32> { codes.iter().copied().filter(|&c| has(c)).collect() };
-    let ok: HashSet<u32> = if let Some(p) = program(b"FontFile") {
+    // The codes whose glyph is there, and those known to draw nothing: a
+    // glyph of the program other than .notdef with no outline.
+    let (ok, blank): (HashSet<u32>, HashSet<u32>) = if let Some(p) = program(b"FontFile") {
         let names = type1_glyphs(&p);
         if names.is_empty() {
             return None;
         }
-        keep(&|code| font.glyph_name(code).is_some_and(|n| names.contains(&n)))
+        let ok = keep(&|code| font.glyph_name(code).is_some_and(|n| names.contains(&n)));
+        let blank = keep(&|code| ok.contains(&code) && font.glyph_name(code).as_deref() == Some("space"));
+        (ok, blank)
     } else if let Some(p) = program(b"FontFile2") {
         let gids = if font.kind == FontKind::Type0 { Some(cid_to_gid(f, owner)) } else { None };
         let face = Face::parse(&p, 0).ok()?;
         let glyphs = present_glyphs(&face);
-        keep(&|code| match &gids {
-            Some(map) => map(font.cid_of(code)).is_some_and(|g| glyphs.contains(&g)),
-            None => simple_gid(&face, font, code).is_some_and(|g| glyphs.contains(&g.0)),
-        })
+        let count = face.number_of_glyphs();
+        let gid = |code: u32| match &gids {
+            Some(map) => map(font.cid_of(code)),
+            None => simple_gid(&face, font, code).map(|g| g.0),
+        };
+        let ok = keep(&|code| gid(code).is_some_and(|g| glyphs.contains(&g)));
+        let blank = keep(&|code| gid(code).is_some_and(|g| g != 0 && g < count && !glyphs.contains(&g)));
+        (ok, blank)
     } else if let Some(p) = program(b"FontFile3") {
         let open_type = Face::parse(&p, 0).ok();
         let table = match &open_type {
             Some(face) => face.tables().cff,
             None => cff::Table::parse(&p),
         };
-        let glyphs: HashSet<u16> = match (&open_type, &table) {
-            (Some(face), _) => present_glyphs(face),
-            (None, Some(t)) => (0..t.number_of_glyphs()).filter(|&g| drawn(t, GlyphId(g))).collect(),
+        let (glyphs, count): (HashSet<u16>, u16) = match (&open_type, &table) {
+            (Some(face), _) => (present_glyphs(face), face.number_of_glyphs()),
+            (None, Some(t)) => {
+                ((0..t.number_of_glyphs()).filter(|&g| drawn(t, GlyphId(g))).collect(), t.number_of_glyphs())
+            }
             _ => return None,
         };
-        if font.kind == FontKind::Type0 {
+        let gid: Box<dyn Fn(u32) -> Option<u16>> = if font.kind == FontKind::Type0 {
             // CID-keyed: find each CID's glyph.
             let t = table?;
             let by_cid: HashMap<u32, u16> =
                 (0..t.number_of_glyphs()).filter_map(|g| Some((t.glyph_cid(GlyphId(g))? as u32, g))).collect();
             let identity = by_cid.is_empty();
-            keep(&|code| {
+            Box::new(move |code| {
                 let cid = font.cid_of(code);
-                let g = if identity { u16::try_from(cid).ok() } else { by_cid.get(&cid).copied() };
-                g.is_some_and(|g| glyphs.contains(&g))
+                if identity { u16::try_from(cid).ok() } else { by_cid.get(&cid).copied() }
             })
         } else {
-            keep(&|code| {
+            Box::new(|code| {
                 let g = match (&open_type, &table) {
                     (Some(face), _) => simple_gid(face, font, code),
                     (None, Some(t)) => font
@@ -80,28 +102,39 @@ pub fn drawable<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<HashMap<char, 
                         .or_else(|| t.glyph_index(u8::try_from(code).ok()?)),
                     _ => None,
                 };
-                g.is_some_and(|g| glyphs.contains(&g.0))
+                g.map(|g| g.0)
             })
-        }
+        };
+        let ok = keep(&|code| gid(code).is_some_and(|g| glyphs.contains(&g)));
+        let blank = keep(&|code| gid(code).is_some_and(|g| g != 0 && g < count && !glyphs.contains(&g)));
+        (ok, blank)
     } else if font.kind == FontKind::Simple && !font.embedded {
-        // The reader supplies the font: its whole encoding is there.
-        codes.iter().copied().collect()
+        // The reader supplies the font: its whole encoding is there, and
+        // its spaces draw nothing.
+        let all: HashSet<u32> = codes.iter().copied().collect();
+        (all.clone(), all)
     } else {
         return None;
     };
-    let mut out = HashMap::new();
+    let mut chars = HashMap::new();
+    let mut space = None;
     for &code in &codes {
         let Some(text) = font.text(code) else { continue };
-        let mut chars = text.chars();
-        let (Some(ch), None) = (chars.next(), chars.next()) else { continue };
-        if ch == '\u{FFFD}' || out.contains_key(&ch) || font.width(code) <= 0.0 && ch != ' ' {
+        let mut cs = text.chars();
+        let (Some(ch), None) = (cs.next(), cs.next()) else { continue };
+        if ch == ' ' && space.is_none() && font.width(code) > 0.0 && blank.contains(&code) {
+            space = Some(code);
+        }
+        if ch == '\u{FFFD}' || chars.contains_key(&ch) || font.width(code) <= 0.0 && ch != ' ' {
             continue;
         }
-        if ok.contains(&code) {
-            out.insert(ch, code);
+        // A space only when it draws nothing: a glyph with ink that the map
+        // names a space (some producers map marks so) would draw in every gap.
+        if ok.contains(&code) && (ch != ' ' || blank.contains(&code)) {
+            chars.insert(ch, code);
         }
     }
-    Some(out)
+    Some(Drawable { chars, space })
 }
 
 /// The font's descriptor: the descendant's for a Type0 font.
