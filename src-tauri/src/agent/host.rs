@@ -29,12 +29,39 @@ fn pipe_name_from(over: Option<String>, user: Option<String>) -> String {
     }
 }
 
+/// Where a front-end call is, as the front end tells it: each of its edits
+/// says when it waits in the edit queue (`agent_wait`) and when it starts
+/// (`agent_begin`), numbered from 1 within the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Stage {
+    /// The last edit that waits in the queue.
+    queued: u32,
+    /// The last edit that started.
+    begun: u32,
+}
+
+impl Stage {
+    fn waiting(self) -> bool {
+        self.queued > self.begun
+    }
+}
+
+/// A call sent to the front end, waiting for its reply.
+struct Pending {
+    tx: oneshot::Sender<Result<Value, String>>,
+    stage: tokio::sync::watch::Sender<Stage>,
+}
+
 /// Calls sent to the front end and waiting for `agent_reply`.
 pub struct Front {
     next: AtomicU64,
     progress: std::sync::Mutex<HashMap<u64, Progress>>,
-    pending: std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
+    pending: std::sync::Mutex<HashMap<u64, Pending>>,
+    /// How long a call may run, counted from when it was sent or from the
+    /// start of its last edit; never for `long` calls.
     pub timeout: Duration,
+    /// How long an edit may wait in the queue behind the reader's own edits.
+    pub queue_limit: Duration,
 }
 
 impl Default for Front {
@@ -44,13 +71,29 @@ impl Default for Front {
             progress: Default::default(),
             pending: Default::default(),
             timeout: Duration::from_secs(30),
+            queue_limit: Duration::from_secs(600),
         }
+    }
+}
+
+/// Forgets a call when its wait ends in any way, dropped included (the agent went).
+struct Forget<'a> {
+    front: &'a Front,
+    id: u64,
+}
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        self.front.lock().remove(&self.id);
+        self.front.progress.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
     }
 }
 
 impl Front {
     /// Sends `{id, tool, args}` through `emit` and waits for the reply.
-    /// A `long` call has no timeout and passes on progress.
+    /// A `long` call has no timeout and passes on progress. Once this
+    /// returns, or is dropped, the call is forgotten: its edits not yet
+    /// started are skipped (`begin` says no).
     pub async fn call(
         &self,
         emit: &(dyn Fn(Value) + Send + Sync),
@@ -61,47 +104,82 @@ impl Front {
     ) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.lock().insert(id, tx);
+        let (stage, stage_rx) = tokio::sync::watch::channel(Stage::default());
+        self.lock().insert(id, Pending { tx, stage });
         if let Some(p) = progress {
             self.progress.lock().unwrap_or_else(|e| e.into_inner()).insert(id, p);
         }
-        let r = self.wait(id, rx, emit, tool, args, long).await;
-        self.progress.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-        r
-    }
-
-    async fn wait(
-        &self,
-        id: u64,
-        rx: oneshot::Receiver<Result<Value, String>>,
-        emit: &(dyn Fn(Value) + Send + Sync),
-        tool: &str,
-        args: Value,
-        long: bool,
-    ) -> Result<Value, String> {
+        let _forget = Forget { front: self, id };
         emit(serde_json::json!({"id": id, "tool": tool, "args": args}));
-        let got = if long {
-            rx.await.ok()
-        } else {
-            match tokio::time::timeout(self.timeout, rx).await {
-                Ok(r) => r.ok(),
-                Err(_) => {
-                    self.lock().remove(&id);
-                    return Err(format!("timed out after {} s", self.timeout.as_secs_f32()));
-                }
-            }
-        };
+        let got = if long { rx.await.ok() } else { self.wait(rx, stage_rx).await? };
         got.unwrap_or_else(|| Err("edits dropped the call".into()))
     }
 
+    /// Waits for the reply. The clock runs from the send, and again from the
+    /// start of each edit; while an edit waits in the queue, the queue's limit applies.
+    async fn wait(
+        &self,
+        mut rx: oneshot::Receiver<Result<Value, String>>,
+        mut stage: tokio::sync::watch::Receiver<Stage>,
+    ) -> Result<Option<Result<Value, String>>, String> {
+        let mut deadline = tokio::time::Instant::now() + self.timeout;
+        let mut watching = true;
+        loop {
+            tokio::select! {
+                biased;
+                r = &mut rx => return Ok(r.ok()),
+                ch = stage.changed(), if watching => match ch {
+                    Ok(()) => {
+                        let s = *stage.borrow_and_update();
+                        let limit = if s.waiting() { self.queue_limit } else { self.timeout };
+                        deadline = tokio::time::Instant::now() + limit;
+                    }
+                    Err(_) => watching = false,
+                },
+                _ = tokio::time::sleep_until(deadline) => {
+                    let queued = stage.borrow().waiting();
+                    let limit = if queued { self.queue_limit } else { self.timeout };
+                    let why = if queued { " waiting behind the reader's edits" } else { "" };
+                    return Err(format!("timed out after {} s{why}", limit.as_secs_f32()));
+                }
+            }
+        }
+    }
+
+    /// Edit `n` of call `id` waits in the front end's edit queue.
+    pub fn waiting(&self, id: u64, n: u32) {
+        if let Some(p) = self.lock().get(&id) {
+            p.stage.send_if_modified(|s| {
+                // Its start may have come first.
+                let later = n > s.queued && n > s.begun;
+                if later {
+                    s.queued = n;
+                }
+                later
+            });
+        }
+    }
+
+    /// Edit `n` of call `id` starts: whether the call is still wanted. An
+    /// edit of a call that timed out, or whose agent went, is skipped.
+    pub fn begin(&self, id: u64, n: u32) -> bool {
+        let pending = self.lock();
+        let Some(p) = pending.get(&id) else { return false };
+        p.stage.send_modify(|s| {
+            s.begun = s.begun.max(n);
+            s.queued = s.queued.max(n);
+        });
+        true
+    }
+
     pub fn reply(&self, id: u64, ok: bool, value: Value) {
-        if let Some(tx) = self.lock().remove(&id) {
+        if let Some(p) = self.lock().remove(&id) {
             let r = if ok {
                 Ok(value)
             } else {
                 Err(value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()))
             };
-            let _ = tx.send(r);
+            let _ = p.tx.send(r);
         }
     }
 
@@ -111,14 +189,15 @@ impl Front {
         }
     }
 
-    /// Fails every waiting call (the window is going away).
+    /// Fails every waiting call (the reader disconnected agents or turned
+    /// them off); their edits not yet started are skipped.
     pub fn fail_all(&self, why: &str) {
-        for (_, tx) in self.lock().drain() {
-            let _ = tx.send(Err(why.to_owned()));
+        for (_, p) in self.lock().drain() {
+            let _ = p.tx.send(Err(why.to_owned()));
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, oneshot::Sender<Result<Value, String>>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Pending>> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -235,6 +314,8 @@ async fn connection(
             }
         });
     }
+    // Front-end calls still waiting are given up: their edits not yet started are skipped.
+    conn.gone.send_replace(true);
     if kicked {
         // Calls still running answer to nobody.
         writer.abort();
@@ -397,7 +478,11 @@ impl Runner for AppRunner {
                     let app = self.app.clone();
                     let emit = move |v: Value| drop(app.emit("agent-call", v));
                     let progress = tool.long.then(|| ctx.progress.clone());
-                    let r = st.front.call(&emit, tool.name, args, tool.long, progress).await;
+                    let mut gone = ctx.gone.clone();
+                    let r = tokio::select! {
+                        r = st.front.call(&emit, tool.name, args, tool.long, progress) => r,
+                        _ = gone.wait_for(|g| *g) => Err("the agent's connection ended".into()),
+                    };
                     match r {
                         Ok(Value::Array(mut tabs)) if tool.name == "list_tabs" => {
                             tabs.extend(st.silent_list().into_iter().map(|(id, _, path)| silent_info(id, &path)));
@@ -520,6 +605,18 @@ pub fn agent_log(state: tauri::State<'_, AgentState>) -> Vec<CallLog> {
 #[tauri::command]
 pub fn agent_reply(state: tauri::State<'_, AgentState>, id: u64, ok: bool, value: Value) {
     state.front.reply(id, ok, value);
+}
+
+/// A queued agent edit waits behind others (no timeout meanwhile).
+#[tauri::command]
+pub fn agent_wait(state: tauri::State<'_, AgentState>, id: u64, n: u32) {
+    state.front.waiting(id, n);
+}
+
+/// A queued agent edit starts: false when the call was given up, and the edit is skipped.
+#[tauri::command]
+pub fn agent_begin(state: tauri::State<'_, AgentState>, id: u64, n: u32) -> bool {
+    state.front.begin(id, n)
 }
 
 #[tauri::command]
@@ -715,6 +812,102 @@ mod tests {
         let e = front.call(&|_| {}, "status", json!({}), false, None).await.unwrap_err();
         assert!(e.contains("timed out after"), "{e}");
         assert!(front.pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_queued_edit_has_no_timeout_until_it_starts() {
+        let front = Arc::new(Front { timeout: Duration::from_millis(80), ..Default::default() });
+        let f2 = front.clone();
+        let emit = move |v: Value| {
+            let f3 = f2.clone();
+            let id = v["id"].as_u64().unwrap();
+            tokio::spawn(async move {
+                f3.waiting(id, 1);
+                // Behind the reader's edits for longer than the timeout.
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                assert!(f3.begin(id, 1));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                f3.reply(id, true, json!({"ok": 1}));
+            });
+        };
+        assert_eq!(front.call(&emit, "annotate", json!({}), false, None).await.unwrap(), json!({"ok": 1}));
+    }
+
+    #[tokio::test]
+    async fn a_started_edit_times_out_from_its_start() {
+        let front = Arc::new(Front { timeout: Duration::from_millis(80), ..Default::default() });
+        let f2 = front.clone();
+        let emit = move |v: Value| {
+            let f3 = f2.clone();
+            let id = v["id"].as_u64().unwrap();
+            tokio::spawn(async move {
+                f3.waiting(id, 1);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                assert!(f3.begin(id, 1));
+                // Runs too long: the agent is told, and a later edit of the call is skipped.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert!(!f3.begin(id, 2));
+            });
+        };
+        let t0 = std::time::Instant::now();
+        let e = front.call(&emit, "annotate", json!({}), false, None).await.unwrap_err();
+        assert!(e.contains("timed out"), "{e}");
+        assert!(t0.elapsed() >= Duration::from_millis(220), "{:?}", t0.elapsed());
+        assert!(front.pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_start_before_its_wait_keeps_the_clock() {
+        let front = Front::default();
+        let (tx, rx) = oneshot::channel();
+        let (stage, _keep) = tokio::sync::watch::channel(Stage::default());
+        front.lock().insert(7, Pending { tx, stage });
+        assert!(front.begin(7, 1));
+        // The wait came late: the edit is still running, not waiting.
+        front.waiting(7, 1);
+        assert!(!front.lock()[&7].stage.borrow().waiting());
+        front.waiting(7, 2);
+        assert!(front.lock()[&7].stage.borrow().waiting());
+        drop(rx);
+    }
+
+    #[tokio::test]
+    async fn edits_of_given_up_calls_are_skipped() {
+        // The reader disconnected agents.
+        let front = Arc::new(Front::default());
+        let ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let i2 = ids.clone();
+        let emit = move |v: Value| i2.lock().unwrap().push(v["id"].as_u64().unwrap());
+        let f2 = front.clone();
+        let call = tokio::spawn(async move { f2.call(&emit, "save", json!({}), true, None).await });
+        while ids.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let id = ids.lock().unwrap()[0];
+        front.waiting(id, 1);
+        front.fail_all("the reader disconnected the agent");
+        assert_eq!(call.await.unwrap().unwrap_err(), "the reader disconnected the agent");
+        assert!(!front.begin(id, 1));
+
+        // The agent's connection ended: the call's wait is dropped.
+        let ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let i2 = ids.clone();
+        let emit = move |v: Value| i2.lock().unwrap().push(v["id"].as_u64().unwrap());
+        let (gone_tx, mut gone) = tokio::sync::watch::channel(false);
+        let f2 = front.clone();
+        let call = tokio::spawn(async move {
+            tokio::select! {
+                r = f2.call(&emit, "annotate", json!({}), false, None) => r,
+                _ = gone.wait_for(|g| *g) => Err("gone".into()),
+            }
+        });
+        while ids.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let id = ids.lock().unwrap()[0];
+        gone_tx.send_replace(true);
+        assert_eq!(call.await.unwrap().unwrap_err(), "gone");
+        assert!(!front.begin(id, 1));
     }
 
     #[test]

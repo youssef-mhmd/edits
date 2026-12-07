@@ -358,6 +358,8 @@ pub fn run() {
             agent::host::agent_log,
             agent::host::agent_reply,
             agent::host::agent_progress,
+            agent::host::agent_wait,
+            agent::host::agent_begin,
             agent::host::agent_tabs,
             agent::host::agent_file_exists,
             agent::direct::agent_find,

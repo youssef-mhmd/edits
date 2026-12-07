@@ -94,7 +94,7 @@ static CATALOG: &[Tool] = &[
     tool!(
         "new_document",
         Front,
-        false,
+        true,
         "Creates a new PDF of blank pages at path and opens it in a new tab.",
         [
             ("path", "string", true, "Where to save the new file."),
@@ -115,7 +115,7 @@ static CATALOG: &[Tool] = &[
     tool!(
         "save",
         Front,
-        false,
+        true,
         "Saves a tab to its own file, or to path (Save As).",
         [
             TAB,
@@ -314,7 +314,7 @@ static CATALOG: &[Tool] = &[
     tool!(
         "pages_insert_pdf",
         Front,
-        false,
+        true,
         "Inserts pages from another PDF.",
         [
             TAB,
@@ -326,7 +326,7 @@ static CATALOG: &[Tool] = &[
     tool!(
         "pages_insert_images",
         Front,
-        false,
+        true,
         "Inserts pictures (PNG, JPEG) as pages.",
         [TAB, AT, ("paths", "array<string>", true, "Picture files."),]
     ),
@@ -345,7 +345,7 @@ static CATALOG: &[Tool] = &[
     tool!(
         "header_footer",
         Front,
-        false,
+        true,
         "Adds page numbers, headers, footers or a watermark; {n} and {total} are filled in.",
         [
             TAB,
@@ -364,14 +364,14 @@ static CATALOG: &[Tool] = &[
     tool!(
         "pages_extract",
         Front,
-        false,
+        true,
         "Writes some pages to a new PDF.",
         [TAB, PAGES, ("path", "string", true, "The new file."), OVERWRITE,]
     ),
     tool!(
         "split",
         Front,
-        false,
+        true,
         "Splits a document into files in a folder, every n pages or by ranges.",
         [
             TAB,
@@ -384,14 +384,14 @@ static CATALOG: &[Tool] = &[
     tool!(
         "merge",
         Front,
-        false,
+        true,
         "Joins PDFs into one new file.",
         [("paths", "array<string>", true, "The PDFs, in order."), ("path", "string", true, "The new file."), OVERWRITE,]
     ),
     tool!(
         "images_to_pdf",
         Front,
-        false,
+        true,
         "Makes a PDF of pictures, one per page.",
         [
             ("paths", "array<string>", true, "PNG or JPEG files, in order."),
@@ -412,7 +412,7 @@ static CATALOG: &[Tool] = &[
             ("value", "any", true, "Text; true or false; a radio state; a choice or list of choices."),
         ]
     ),
-    tool!("flatten", Front, false, "Makes form fields and comments part of the pages (no longer editable).", [TAB]),
+    tool!("flatten", Front, true, "Makes form fields and comments part of the pages (no longer editable).", [TAB]),
     tool!(
         "sign",
         Front,
@@ -714,7 +714,7 @@ static CATALOG: &[Tool] = &[
     tool!(
         "writer_save",
         Front,
-        false,
+        true,
         "Saves a writer tab as .edoc.",
         [TAB, ("path", "string", false, "The file (needed the first time)."), OVERWRITE,]
     ),

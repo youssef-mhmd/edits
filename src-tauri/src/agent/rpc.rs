@@ -47,6 +47,8 @@ pub struct CallCtx {
     pub progress: Progress,
     /// The agent's working directory, for relative paths.
     pub cwd: Option<PathBuf>,
+    /// True once the agent's connection has ended.
+    pub gone: tokio::sync::watch::Receiver<bool>,
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -60,11 +62,13 @@ pub trait Runner: Send + Sync {
 pub struct Conn {
     pub out: UnboundedSender<String>,
     pub cwd: std::sync::Mutex<Option<PathBuf>>,
+    /// Set when the connection ends: calls still waiting are given up.
+    pub gone: tokio::sync::watch::Sender<bool>,
 }
 
 impl Conn {
     pub fn new(out: UnboundedSender<String>) -> Self {
-        Self { out, cwd: std::sync::Mutex::new(None) }
+        Self { out, cwd: std::sync::Mutex::new(None), gone: tokio::sync::watch::channel(false).0 }
     }
 }
 
@@ -129,7 +133,7 @@ async fn call(params: &Value, runner: &dyn Runner, conn: &Conn) -> Value {
     let token = params["_meta"]["progressToken"].clone();
     let token = (!token.is_null()).then_some(token);
     let cwd = conn.cwd.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let ctx = CallCtx { progress: Progress::new(token, conn.out.clone()), cwd };
+    let ctx = CallCtx { progress: Progress::new(token, conn.out.clone()), cwd, gone: conn.gone.subscribe() };
     match runner.call(tool, args, ctx).await {
         Ok(c) => json!({"content": [item(c)], "isError": false}),
         Err(e) => tool_error(&e),

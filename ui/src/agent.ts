@@ -13,7 +13,7 @@ import { documentTabTools } from "./agent-document";
 import { formTools } from "./agent-forms";
 import { pageTools } from "./agent-pages";
 import { writerTools } from "./agent-writer";
-import { AgentError, type AgentHost, type Args, type Ctx, type Handler } from "./agent-util";
+import { AgentError, type AgentHost, type Args, type Ctx, type Gate, type Handler } from "./agent-util";
 
 export { AgentError, type AgentHost } from "./agent-util";
 
@@ -29,17 +29,8 @@ export async function agentStart(h: AgentHost): Promise<void> {
   host = h;
   if (!listening) {
     listening = true;
-    const handlers = {
-      ...documentTools(h),
-      ...commentTools(h),
-      ...pageTools(h),
-      ...formTools(h),
-      ...contentTools(h),
-      ...documentTabTools(h),
-      ...writerTools(h),
-    };
     await listen<{ id: number; tool: string; args: Args }>("agent-call", (e) => {
-      void run(handlers, e.payload.id, e.payload.tool, e.payload.args ?? {});
+      if (host) void run(host, e.payload.id, e.payload.tool, e.payload.args ?? {});
     });
   }
   await invoke("agent_start");
@@ -48,19 +39,57 @@ export async function agentStart(h: AgentHost): Promise<void> {
   syncTabs();
 }
 
+/** Every tool's handler, acting through `h`. */
+function handlersFor(h: AgentHost): Record<string, Handler> {
+  return {
+    ...documentTools(h),
+    ...commentTools(h),
+    ...pageTools(h),
+    ...formTools(h),
+    ...contentTools(h),
+    ...documentTabTools(h),
+    ...writerTools(h),
+  };
+}
+
+/**
+ * The host as call `id` sees it: its edits tell the app when they wait in the
+ * queue (no timeout meanwhile) and when they start (the timeout starts), and
+ * they are skipped once the app no longer waits for the call (the agent went,
+ * was disconnected, or the call timed out).
+ */
+function callHost(h: AgentHost, id: number): AgentHost {
+  let edits = 0;
+  // Edit `n` of this call: told as waiting now, checked when its turn comes.
+  const turn = (): Gate => {
+    const n = ++edits;
+    void invoke("agent_wait", { id, n }).catch(() => {});
+    return async () => {
+      if (!(await invoke<boolean>("agent_begin", { id, n })))
+        throw new AgentError("the call was given up (it timed out, or the agent went): nothing was changed");
+    };
+  };
+  return {
+    ...h,
+    saveTab: (tab, path) => h.saveTab(tab, path, turn()),
+    edit: (tab, fn) => h.edit(tab, fn, turn()),
+    rewrite: (tab, fn) => h.rewrite(tab, fn, turn()),
+  };
+}
+
 /** Stops taking calls: every agent is disconnected (the setting was turned off). */
 export async function agentStop(): Promise<void> {
   started = false;
   await invoke("agent_stop");
 }
 
-async function run(handlers: Record<string, Handler>, id: number, tool: string, args: Args) {
+async function run(base: AgentHost, id: number, tool: string, args: Args) {
   const ctx: Ctx = {
     progress: (done, total, message) =>
       void invoke("agent_progress", { id, done, total, message }).catch(() => {}),
   };
   try {
-    const h = handlers[tool];
+    const h = handlersFor(callHost(base, id))[tool];
     if (!h) throw new AgentError(`no handler for ${tool}`);
     const value = (await h(args, ctx)) ?? {};
     await invoke("agent_reply", { id, ok: true, value });
