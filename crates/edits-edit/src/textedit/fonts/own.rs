@@ -28,6 +28,34 @@ pub(crate) struct OwnFont {
     /// The Arabic letter forms the page draws in this font (None when it
     /// draws none).
     pub forms: Option<Arc<FormTable>>,
+    /// Words shaped so far (`shape`), so each is shaped once while the font
+    /// is in use (a block is set again on every key).
+    pub(crate) shaped: ShapeCache,
+    /// A code the font's map names a space, drawn or blank (a subset's
+    /// space glyph has no outline, so `chars` often lacks it). Lines put in
+    /// visual order write their spaces with it, so readers find the words.
+    pub(crate) space: Option<u32>,
+}
+
+/// Shaped words by their text: None when the forms cannot set the word.
+pub(crate) type ShapeCache = std::sync::Mutex<HashMap<String, Option<Arc<OwnShaped>>>>;
+
+/// A word as `OwnFont::shape` sets it, and whether its codes read back as
+/// its text (through the font's map, `letters` and reading order); one that
+/// does not is written inside /ActualText.
+#[derive(Debug)]
+pub(crate) struct OwnShaped {
+    pub(crate) shaped: forms::Shaped,
+    pub(crate) reads_back: bool,
+}
+
+/// Words the cache keeps at most; past it, it starts again.
+const SHAPED_MAX: usize = 4096;
+
+/// Invisible direction marks (LRM, RLM, ALM): they draw nothing and take no
+/// part in joining, so a word is shaped without them.
+fn bidi_mark(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}')
 }
 
 /// The own font is used when it covers at least this share of the new
@@ -36,16 +64,15 @@ pub(crate) struct OwnFont {
 pub(crate) const OWN_SHARE: f32 = 0.5;
 
 /// Of `text`'s characters other than whitespace: how many there are, and
-/// how many the own font sets (as `OwnSource` with `words` would: each
-/// word of a joining script whole or not at all, when the font's forms
-/// answer for it).
-pub(crate) fn own_count(own: &OwnFont, text: &str, words: bool) -> (usize, usize) {
+/// how many the own font sets (as `OwnSource` does: each word of a joining
+/// script whole or not at all, when the font's forms answer for it).
+pub(crate) fn own_count(own: &OwnFont, text: &str) -> (usize, usize) {
     let (mut all, mut set) = (0usize, 0usize);
     for u in edits_text::units(text) {
         let unit = &text[u];
         let n = unit.chars().filter(|c| !c.is_whitespace()).count();
         all += n;
-        match if words { own.covers_word(unit, super::script_of_unit(unit)) } else { None } {
+        match own.covers_word(unit, super::script_of_unit(unit)) {
             Some(true) => set += n,
             Some(false) => {}
             None => set += unit.chars().filter(|&c| !c.is_whitespace() && own.covers(c)).count(),
@@ -56,17 +83,16 @@ pub(crate) fn own_count(own: &OwnFont, text: &str, words: bool) -> (usize, usize
 
 /// The share of `text`'s characters other than whitespace that the own
 /// font can set (`own_count`); 1.0 for text with none.
-pub(crate) fn own_share(own: &OwnFont, text: &str, words: bool) -> f32 {
-    let (all, set) = own_count(own, text, words);
+pub(crate) fn own_share(own: &OwnFont, text: &str) -> f32 {
+    let (all, set) = own_count(own, text);
     if all == 0 { 1.0 } else { set as f32 / all as f32 }
 }
 
-/// The file's own font as the first source of the fallback chain. With
-/// `words`, it answers for whole Arabic words from the forms the page
-/// shows (`OwnFont::covers_word`).
+/// The file's own font as the first source of the fallback chain. It
+/// answers for whole Arabic words from the forms the page shows
+/// (`OwnFont::covers_word`).
 pub(crate) struct OwnSource {
     pub(crate) own: Arc<OwnFont>,
-    pub(crate) words: bool,
 }
 
 impl super::FontSource for OwnSource {
@@ -75,9 +101,6 @@ impl super::FontSource for OwnSource {
     }
 
     fn covers_word(&self, ctx: &super::Context) -> Option<super::Coverage> {
-        if !self.words {
-            return None;
-        }
         let covered = self.own.covers_word(ctx.unit, ctx.script)?;
         Some(if covered { super::Coverage::Covered } else { super::Coverage::Missing })
     }
@@ -145,6 +168,13 @@ impl<'a> OwnFonts<'a> {
         let own = crate::content::program::drawable(f, &run.font).map(|chars| {
             let (kerns, ligatures) = learn_spacing(c, r);
             let forms = self.forms(r);
+            let font = &run.font;
+            // One that moves the pen: a space of no width ties with the
+            // letter beside it when a reader sorts the line.
+            let wide = |k: &u32| font.width(*k) > 0.0;
+            let space = chars.get(&' ').copied().filter(wide).or_else(|| {
+                font.candidate_codes().into_iter().find(|k| wide(k) && font.text(*k).as_deref() == Some(" "))
+            });
             Arc::new(OwnFont {
                 key: run.font_key.clone(),
                 font: run.font.clone(),
@@ -156,6 +186,8 @@ impl<'a> OwnFonts<'a> {
                     .or_else(|| crate::content::base14::x_height(&run.font.name)),
                 alef_height: crate::content::program::alef_height(f, &run.font),
                 forms,
+                shaped: Default::default(),
+                space,
             })
         });
         self.read.insert(r, own.clone());
@@ -232,21 +264,98 @@ impl OwnFont {
 
     /// `word` as the forms the page shows draw it in this font
     /// (`FormTable::shape`): None when the font learned no forms or one
-    /// piece is missing.
-    pub(crate) fn shape(&self, word: &str) -> Option<forms::Shaped> {
+    /// piece is missing. Direction marks in the word draw nothing (the
+    /// edges keep the word's own byte offsets). Each word is shaped once.
+    pub(crate) fn shape(&self, word: &str) -> Option<Arc<OwnShaped>> {
+        let forms = self.forms.as_ref()?;
+        if let Ok(cache) = self.shaped.lock()
+            && let Some(hit) = cache.get(word)
+        {
+            return hit.clone();
+        }
         let widths = |code: u32| self.font.width(code) as f32;
         let ink = |code: u32| self.font.mark_ink.get(&code).copied();
-        self.forms.as_ref()?.shape(word, &self.chars, &widths, &ink)
+        let out = if word.chars().any(bidi_mark) {
+            // The word without its marks, and each kept byte's place in it.
+            let mut bare = String::with_capacity(word.len());
+            let mut at: Vec<usize> = Vec::with_capacity(word.len() + 1);
+            for (b, c) in word.char_indices().filter(|&(_, c)| !bidi_mark(c)) {
+                at.extend(b..b + c.len_utf8());
+                bare.push(c);
+            }
+            at.push(word.len());
+            forms.shape(&bare, &self.chars, &widths, &ink).map(|mut s| {
+                for e in &mut s.edges {
+                    e.0 = at.get(e.0).copied().unwrap_or(word.len());
+                }
+                s
+            })
+        } else {
+            forms.shape(word, &self.chars, &widths, &ink)
+        };
+        let out = out.map(|shaped| {
+            let reads_back = self.reads_back(&shaped, word);
+            Arc::new(OwnShaped { shaped, reads_back })
+        });
+        if let Ok(mut cache) = self.shaped.lock() {
+            if cache.len() >= SHAPED_MAX {
+                cache.clear();
+            }
+            cache.insert(word.to_string(), out.clone());
+        }
+        out
+    }
+
+    /// The codes of `s` read back as `word`: each body glyph's text through
+    /// the font's map (presentation forms as letters) with the text of the
+    /// glyphs that ride on it, put in reading order as the reader does,
+    /// in a right-to-left run (the word's own, as it was shaped).
+    fn reads_back(&self, s: &forms::Shaped, word: &str) -> bool {
+        use crate::content::layout::{letters, mirror};
+        use unicode_bidi::{BidiInfo, Level};
+        let mut units: Vec<String> = Vec::with_capacity(s.glyphs.len());
+        for g in &s.glyphs {
+            let t = letters(&self.font.text(g.code).unwrap_or_default());
+            match units.last_mut() {
+                Some(u) if !g.body => u.push_str(&t),
+                _ => units.push(t),
+            }
+        }
+        let joined = units.concat();
+        let info = BidiInfo::new(&joined, Some(Level::rtl()));
+        let mut at = 0;
+        let levels: Vec<Level> = units
+            .iter()
+            .map(|u| {
+                let l = info.levels.get(at).copied().unwrap_or(Level::rtl());
+                at += u.len();
+                l
+            })
+            .collect();
+        let read: String = BidiInfo::reorder_visual(&levels)
+            .into_iter()
+            .map(|i| if levels[i].is_rtl() { units[i].chars().map(mirror).collect() } else { units[i].clone() })
+            .collect();
+        read == word
     }
 
     pub(crate) fn advance(&self, code: u32, size: f32) -> f32 {
         self.font.width(code) as f32 * size * self.h_scale
     }
 
-    pub(crate) fn space(&self, size: f32) -> f32 {
-        match self.chars.get(&' ') {
-            Some(&c) if self.font.width(c) > 0.0 => self.advance(c, size),
-            _ => 0.25 * size * self.h_scale,
+    /// A space at `size`: its code's width, else a quarter of the size.
+    /// `blank`: a space glyph with no outline counts (`OwnFont::space`), as
+    /// lines in visual order write it.
+    pub(crate) fn space(&self, size: f32, blank: bool) -> f32 {
+        match self.space_code(blank) {
+            Some(c) => self.advance(c, size),
+            None => 0.25 * size * self.h_scale,
         }
+    }
+
+    /// The code a space is measured by (see `space`).
+    pub(crate) fn space_code(&self, blank: bool) -> Option<u32> {
+        let drawn = self.chars.get(&' ').copied().filter(|&c| self.font.width(c) > 0.0);
+        drawn.or(if blank { self.space } else { None })
     }
 }

@@ -344,7 +344,9 @@ fn own_stops(line: &OwnLine, k: usize, set: &SetBlock, e: &TextEdit) -> (String,
         if j > 0 {
             // The space before the word.
             let (px, prev) = &line.words[j - 1];
-            stops.push(Stop { start: at, end: at + 1, x0: px + prev.width, x1: *wx });
+            // Between the two words, whichever side each is on.
+            let (x0, x1) = if px <= wx { (px + prev.width, *wx) } else { (wx + word.width, *px) };
+            stops.push(Stop { start: at, end: at + 1, x0, x1 });
             at += 1;
         }
         for pair in word.edges.windows(2) {
@@ -355,10 +357,12 @@ fn own_stops(line: &OwnLine, k: usize, set: &SetBlock, e: &TextEdit) -> (String,
         }
         at += word.text.len();
     }
-    let x = match (line.words.first(), line.words.last()) {
-        (Some((x, _)), _) if !e.style.rtl => *x,
-        (_, Some((x, w))) => x + w.width,
-        _ => {
+    // Where the line starts: its first word's left edge, or right edge
+    // when it reads right to left (words are in logical order).
+    let x = match line.words.first() {
+        Some((x, _)) if !line.rtl => *x,
+        Some((x, w)) => x + w.width,
+        None => {
             let indent = if k == 0 { e.style.indent } else { 0.0 };
             match e.style.align.as_str() {
                 "right" => set.x + set.width,

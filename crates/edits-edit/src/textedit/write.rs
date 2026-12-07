@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::breaks::{Looks, OwnLine, Piece};
+use super::breaks::{Looks, OwnGlyph, OwnLine, Piece};
 use super::fonts::FontResolver;
 use super::fonts::own::OwnFont;
 use super::spans::{LookPaint, RunLook, Span};
@@ -69,11 +69,13 @@ pub(crate) struct SetBlock {
     pub(crate) looks: Vec<RunLook>,
     /// Each look's fallback chain.
     pub(crate) fonts: Vec<FontResolver>,
+    /// The paragraph reads right to left.
+    pub(crate) rtl: bool,
 }
 
 impl SetBlock {
     fn set(&self) -> Looks<'_> {
-        Looks { looks: &self.looks, fonts: &self.fonts[..self.looks.len()] }
+        Looks { looks: &self.looks, fonts: &self.fonts[..self.looks.len()], rtl: self.rtl }
     }
 }
 
@@ -228,30 +230,54 @@ pub(crate) fn own_ops(
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
     let mut blocks = Vec::new();
     for (line, baseline) in lines {
+        // A line put in visual order places its spaces itself.
+        let bidi = !line.spaces.is_empty();
         for (k, (x, word)) in line.words.iter().enumerate() {
             // A space after the word (the next word is placed by itself), so
             // other readers find the words when they read the text.
             let spaced = k + 1 < line.words.len();
             // The space is in the look the text gives it; it ends the
-            // word's last piece when that is in its look and own font.
+            // word's last piece when that is in its look and own font and
+            // the line runs left to right.
             let space_look = word.space.unwrap_or_else(|| word.pieces.last().map_or(0, |(_, p)| p.look()));
-            let joined = matches!(word.pieces.last(), Some((_, Piece::Own { look, .. })) if *look == space_look);
+            let joined = !bidi
+                && matches!(word.pieces.last(), Some((_, Piece::Own { look, actual: None, .. })) if *look == space_look);
             for (j, (dx, piece)) in word.pieces.iter().enumerate() {
                 let l = piece.look();
                 let rise = look(l).rise;
                 match piece {
-                    Piece::Own { codes, .. } => {
+                    Piece::Own { glyphs, actual, .. } => {
                         let Some(o) = set.own(l) else { continue };
                         let space = o.chars.get(&' ').map(|&c| o.font.code_bytes(c));
-                        // Runs of codes between kerns; a kern is a TJ number,
-                        // in thousandths of the size, the other way round.
+                        let size = look(l).size;
+                        // Glyph `b` is where `a`'s advance and kern leave the pen.
+                        let follows = |a: &OwnGlyph, b: &OwnGlyph| {
+                            (b.y - a.y).abs() < 1e-3
+                                && (b.x - (a.x + set.advance(l, o, a.code) + a.kern * size)).abs() < 1e-3
+                        };
+                        // Runs of glyphs that follow on, each from its first
+                        // glyph's place; within one, runs of codes between
+                        // kerns: a kern is a TJ number, in thousandths of the
+                        // size, the other way round.
+                        let mut runs: Vec<(f32, f32, String)> = Vec::new();
                         let mut parts = String::new();
                         let mut bytes: Vec<u8> = Vec::new();
-                        for &(code, kern) in codes {
-                            bytes.extend(o.font.code_bytes(code));
-                            if kern.abs() > 1e-5 {
-                                let _ = write!(parts, "<{}> {} ", hex(&bytes), -kern * 1000.0 / look(l).h_scale);
+                        let mut from = glyphs.first().map_or((0.0, 0.0), |g| (g.x, g.y));
+                        for (i, g) in glyphs.iter().enumerate() {
+                            bytes.extend(o.font.code_bytes(g.code));
+                            let next = glyphs.get(i + 1);
+                            let on = next.is_some_and(|n| follows(g, n));
+                            if on && g.kern.abs() > 1e-5 {
+                                let _ = write!(parts, "<{}> {} ", hex(&bytes), -g.kern * 1000.0 / look(l).h_scale);
                                 bytes.clear();
+                            }
+                            if let (Some(n), false) = (next, on) {
+                                if !bytes.is_empty() {
+                                    let _ = write!(parts, "<{}>", hex(&bytes));
+                                    bytes.clear();
+                                }
+                                runs.push((from.0, from.1, std::mem::take(&mut parts)));
+                                from = (n.x, n.y);
                             }
                         }
                         if spaced
@@ -264,17 +290,29 @@ pub(crate) fn own_ops(
                         if !bytes.is_empty() {
                             let _ = write!(parts, "<{}>", hex(&bytes));
                         }
-                        if !parts.is_empty() {
+                        runs.push((from.0, from.1, parts));
+                        runs.retain(|r| !r.2.is_empty());
+                        if !runs.is_empty() {
                             let want = TextState {
                                 font: o.key.clone(),
-                                size: look(l).size,
+                                size,
                                 paint: own_paint(look(l), has_space),
                                 h_scale: look(l).h_scale,
                             };
                             state.to(want, &mut ops);
-                            let x = x + dx;
-                            let y = baseline + rise;
-                            let _ = writeln!(ops, "1 0 0 1 {x:.3} {y:.3} Tm [{}] TJ", parts.trim_end());
+                            // Codes that would not read back as the text say it.
+                            if let Some(t) = actual {
+                                let units: String = t.encode_utf16().map(|u| format!("{u:04X}")).collect();
+                                let _ = writeln!(ops, "/Span <</ActualText <FEFF{units}>>> BDC");
+                            }
+                            for (gx, gy, parts) in &runs {
+                                let x = x + dx + gx;
+                                let y = baseline + rise + gy;
+                                let _ = writeln!(ops, "1 0 0 1 {x:.3} {y:.3} Tm [{}] TJ", parts.trim_end());
+                            }
+                            if actual.is_some() {
+                                ops.push_str("EMC\n");
+                            }
                         }
                     }
                     Piece::Face { font, size, glyphs, width, rtl, .. } => {
@@ -304,7 +342,9 @@ pub(crate) fn own_ops(
             if spaced && !joined {
                 let l = space_look;
                 let o = set.own(l).map_or(own, |o| o.as_ref());
-                if let Some(sp) = o.chars.get(&' ').map(|&c| o.font.code_bytes(c)) {
+                // A line in visual order takes a space that moves the pen (`OwnFont::space`).
+                let code = if bidi { o.space.or(o.chars.get(&' ').copied()) } else { o.chars.get(&' ').copied() };
+                if let Some(sp) = code.map(|c| o.font.code_bytes(c)) {
                     let want = TextState {
                         font: o.key.clone(),
                         size: look(l).size,
@@ -312,7 +352,12 @@ pub(crate) fn own_ops(
                         h_scale: look(l).h_scale,
                     };
                     state.to(want, &mut ops);
-                    let (x, y) = (x + word.width, baseline + look(l).rise);
+                    // In a line in visual order, in the middle of its gap.
+                    let at = line.spaces.get(k).copied().flatten().filter(|_| bidi).map(|(gx, gw)| {
+                        let w = code.map_or(0.0, |c| set.advance(l, o, c));
+                        gx + ((gw - w) / 2.0).max(0.0)
+                    });
+                    let (x, y) = (at.unwrap_or(x + word.width), baseline + look(l).rise);
                     let _ = writeln!(ops, "1 0 0 1 {x:.3} {y:.3} Tm [<{}>] TJ", hex(&sp));
                 }
             }

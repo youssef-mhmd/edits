@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::fonts::own::OwnFont;
+use super::fonts::own::{OwnFont, OwnShaped};
 use super::fonts::{FaceRef, FontResolver};
 use super::read::join_ranges;
 use super::spans::RunLook;
@@ -16,6 +16,9 @@ use crate::session::{OrigLine, ParaStyle, TextEdit};
 pub(crate) struct Looks<'a> {
     pub(crate) looks: &'a [RunLook],
     pub(crate) fonts: &'a [FontResolver],
+    /// The paragraph reads right to left: a word of the file's codes is put
+    /// in visual order at that level.
+    pub(crate) rtl: bool,
 }
 
 impl Looks<'_> {
@@ -38,12 +41,13 @@ impl Looks<'_> {
         own.font.width(code) as f32 * self.size(l) * self.h_scale(l)
     }
 
-    /// A space in look `l`: its own font's (else `own`'s), at its size and scale.
+    /// A space in look `l`: its own font's (else `own`'s), at its size and
+    /// scale; in a right-to-left paragraph a blank space glyph counts too.
     pub(crate) fn space(&self, l: u16, own: &OwnFont) -> f32 {
         let o = self.own(l).map_or(own, |o| o.as_ref());
-        match o.chars.get(&' ') {
-            Some(&c) if o.font.width(c) > 0.0 => self.advance(l, o, c),
-            _ => 0.25 * self.size(l) * self.h_scale(l),
+        match o.space_code(self.rtl) {
+            Some(c) => self.advance(l, o, c),
+            None => 0.25 * self.size(l) * self.h_scale(l),
         }
     }
 
@@ -244,10 +248,24 @@ pub(crate) fn orig_placed(e: &TextEdit) -> Vec<Vec<Option<usize>>> {
         .collect()
 }
 
-/// A line set in the file's own font: its words with where they start.
+/// A line set in the file's own font: its words in logical order, each
+/// with where its left edge is.
 pub(crate) struct OwnLine {
     pub(crate) text: String,
     pub(crate) words: Vec<(f32, OwnWord)>,
+    /// The paragraph reads right to left: the line starts at the right.
+    pub(crate) rtl: bool,
+    /// In a line put in visual order (right to left, or holding Arabic):
+    /// the gap the space after each word takes, its left edge and width
+    /// (None after the last). Empty in a line set left to right word by
+    /// word, whose spaces end their words.
+    pub(crate) spaces: Vec<Option<(f32, f32)>>,
+}
+
+/// The line is put in visual order with the bidi algorithm: the paragraph
+/// reads right to left, or the line holds Arabic.
+fn needs_bidi(rtl: bool, words: &[OwnWord]) -> bool {
+    rtl || words.iter().any(|w| w.text.chars().any(|c| edits_text::script_of(c) == edits_text::Script::Arabic))
 }
 
 /// `text`'s words, each cut by look and set in its look.
@@ -276,7 +294,7 @@ pub(crate) fn own_layout(
     orig_looks: &[Styled],
     fixed: Option<&[Styled]>,
 ) -> Option<Vec<OwnLine>> {
-    let space = own.space(style.size);
+    let space = own.space(style.size, style.rtl);
     let justify = style.align == "justify";
     // The spaces after words, each in its look, times `share`.
     let spaced = |words: &[OwnWord], share: f32| -> f32 { set.gaps(words, own, space) * share };
@@ -347,6 +365,10 @@ pub(crate) fn own_layout(
         let room = width - indent;
         let gaps = line.len().saturating_sub(1) as f32;
         let natural: f32 = line.iter().map(|w| w.width).sum::<f32>() + spaced(&line, 1.0);
+        if needs_bidi(style.rtl, &line) {
+            out.push(bidi_line(line, style, own, set, space, (indent, room, natural, last)));
+            continue;
+        }
         // Where the line starts, and what each gap gets beyond its space.
         let (start, extra) = match style.align.as_str() {
             "right" => (style.x + width - natural, 0.0),
@@ -362,20 +384,105 @@ pub(crate) fn own_layout(
             x = next;
         }
         let text = placed.iter().map(|(_, w)| w.text.as_str()).collect::<Vec<_>>().join(" ");
-        out.push(OwnLine { text, words: placed });
+        out.push(OwnLine { text, words: placed, rtl: false, spaces: Vec::new() });
     }
     Some(out)
+}
+
+/// A line's words (logical order) placed in visual order: the words and
+/// the spaces between them take their levels from the bidi algorithm at the
+/// paragraph's level, so a Latin word or a number in Arabic keeps its own
+/// order, and Arabic words in a Latin line come right to left. A
+/// right-to-left line starts at the right edge less the indent; the
+/// alignments are those of a left-to-right line mirrored. `fit`: the
+/// line's indent, room, natural width and whether it ends a paragraph.
+fn bidi_line(
+    line: Vec<OwnWord>,
+    style: &ParaStyle,
+    own: &OwnFont,
+    set: &Looks,
+    space: f32,
+    fit: (f32, f32, f32, bool),
+) -> OwnLine {
+    use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
+    let (indent, room, natural, last) = fit;
+    let width = style.width.max(1.0);
+    let gaps = line.len().saturating_sub(1) as f32;
+    let justify = style.align == "justify" && gaps > 0.0 && (!last || natural > room);
+    let extra = if justify { (room - natural) / gaps } else { 0.0 };
+    let start = if style.rtl {
+        match style.align.as_str() {
+            "left" => style.x,
+            "center" => style.x + (width - natural) / 2.0,
+            _ => style.x + width - indent - (natural + extra * gaps),
+        }
+    } else {
+        match style.align.as_str() {
+            "right" => style.x + width - natural,
+            "center" => style.x + (width - natural) / 2.0,
+            _ => style.x + indent,
+        }
+    };
+    let text = line.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+    let para = if style.rtl { Level::rtl() } else { Level::ltr() };
+    let info = BidiInfo::new(&text, Some(para));
+    let level = |b: usize| info.levels.get(b).copied().unwrap_or(para);
+    // Words and the spaces after them: (word, is the space, width, level).
+    let mut items: Vec<(usize, bool, f32, Level)> = Vec::with_capacity(line.len() * 2);
+    let mut b = 0;
+    for (k, w) in line.iter().enumerate() {
+        // A word's level is its first strong letter's (its marks and brackets follow it).
+        let strong = w
+            .text
+            .char_indices()
+            .find(|&(_, c)| matches!(bidi_class(c), BidiClass::L | BidiClass::R | BidiClass::AL))
+            .map_or(0, |(i, _)| i);
+        items.push((k, false, w.width, level(b + strong)));
+        b += w.text.len();
+        if k + 1 < line.len() {
+            items.push((k, true, set.gap(w, own, space) + extra, level(b)));
+            b += 1;
+        }
+    }
+    let levels: Vec<Level> = items.iter().map(|i| i.3).collect();
+    let mut xs = vec![0.0; line.len()];
+    let mut spaces = vec![None; line.len()];
+    let mut x = start;
+    for i in BidiInfo::reorder_visual(&levels) {
+        let (k, is_space, w, _) = items[i];
+        if is_space {
+            spaces[k] = Some((x, w));
+        } else {
+            xs[k] = x;
+        }
+        x += w;
+    }
+    OwnLine { text, words: xs.into_iter().zip(line).collect(), rtl: style.rtl, spaces }
 }
 
 /// A piece of a word, in one face and one look (an index into the block's
 /// looks, `SetBlock::looks`).
 #[derive(Clone)]
 pub(crate) enum Piece {
-    /// Codes in the look's own font, each with the kern after it (a share of the size).
-    Own { codes: Vec<(u32, f32)>, look: u16 },
+    /// Glyphs in the look's own font, in visual order. `actual`: the text
+    /// the piece is written with as /ActualText, when its codes do not
+    /// read back as it.
+    Own { glyphs: Vec<OwnGlyph>, actual: Option<String>, look: u16 },
     /// Glyphs shaped in another face at `size` points, in visual order; x
     /// from the piece's start. `rtl`: shaped right to left (its script is).
     Face { font: edits_text::FontId, size: f32, glyphs: Vec<edits_text::Glyph>, width: f32, rtl: bool, look: u16 },
+}
+
+/// A glyph of an own-font piece: its code, its origin from the piece's
+/// start on its baseline (points), and the kern after it (a share of the
+/// size), which the writer gives as a TJ number when the next glyph
+/// follows on.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OwnGlyph {
+    pub(crate) code: u32,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) kern: f32,
 }
 
 impl Piece {
@@ -413,12 +520,19 @@ impl OwnWord {
 
     /// A word cut where its look changes (`looks`, one per byte), then where
     /// the look's fallback chain changes face. Each piece is set at its
-    /// look's size. Letters of the file's font take the page's ligatures
-    /// where they fit, then go one by one, kerned as the page kerns them;
+    /// look's size. Arabic in the file's font is set from the forms the
+    /// page shows (`OwnFont::shape`), right to left, kerned between letter
+    /// bodies as the page kerns them; a piece of an Arabic word cut by a
+    /// look keeps the joins across the cut. Other letters of the file's font
+    /// take the page's ligatures where they fit, then go one by one, kerned;
     /// there is no kern across a piece's end. The others are shaped in their
-    /// face, scaled to match.
+    /// face, scaled to match. The pieces of a right-to-left word are put in
+    /// visual order.
     pub(crate) fn new(text: &str, looks: &[u16], set: &Looks) -> OwnWord {
         let mut pieces = Vec::new();
+        let mut widths: Vec<f32> = Vec::new();
+        // Each piece's first byte and its first edge in `edges`.
+        let mut starts: Vec<(usize, usize)> = Vec::new();
         let mut edges: Vec<(usize, f32)> = Vec::new();
         // Grapheme starts: the caret stops at no other place in own codes.
         let graphemes: Vec<usize> = edits_text::clusters(text).into_iter().map(|r| r.start).collect();
@@ -438,56 +552,238 @@ impl OwnWord {
             let size = set.size(look);
             let h_scale = set.h_scale(look);
             let seg_text = &text[seg..end];
-            for run in fonts.runs(seg_text) {
-                let part = &seg_text[run.range.clone()];
-                let base = seg + run.range.start;
+            // A piece of a word cut by a look: between zero-width joiners
+            // where its letters join across the cut, so its forms are the
+            // word's.
+            let (lead, trail) = joins_across(text, seg, end);
+            let wrapped: std::borrow::Cow<str> = if lead || trail {
+                let zwj = |on: bool| if on { "\u{200D}" } else { "" };
+                format!("{}{seg_text}{}", zwj(lead), zwj(trail)).into()
+            } else {
+                seg_text.into()
+            };
+            let shift = if lead { '\u{200D}'.len_utf8() } else { 0 };
+            for run in fonts.runs(&wrapped) {
+                let r0 = run.range.start.saturating_sub(shift).min(seg_text.len());
+                let r1 = run.range.end.saturating_sub(shift).min(seg_text.len());
+                if r1 <= r0 {
+                    continue;
+                }
+                let part = &seg_text[r0..r1];
+                let base = seg + r0;
+                starts.push((base, edges.len()));
                 let (piece, width) = match fonts.face(run.source) {
                     FaceRef::Face { id, .. } => {
-                        let size = size * run.scale;
-                        let rtl = right_to_left(part);
-                        let (mut glyphs, width) = edits_text::shape_text(part, rtl, size, id);
-                        let width = width * h_scale;
-                        for g in &mut glyphs {
-                            g.x *= h_scale;
-                            g.h_scale = h_scale;
+                        face_piece(part, (id, size * run.scale, h_scale, look), (x, base), &mut edges)
+                    }
+                    FaceRef::Own(own) if part.chars().any(edits_text::joins) => {
+                        let shaped_text = &wrapped[run.range.clone()];
+                        match own.shape(shaped_text) {
+                            Some(sh) => {
+                                // A byte of the shaped text as one of `part`.
+                                let at = |b: usize| (run.range.start + b).saturating_sub(shift).clamp(r0, r1) - r0;
+                                shaped_piece(&sh, part, &at, &own, set, look, (x, base), &mut edges)
+                            }
+                            // The forms said yes and now say no (they never
+                            // should): shaped by a face, never unshaped.
+                            None => {
+                                face_piece(part, (fonts.fallback_face(), size, h_scale, look), (x, base), &mut edges)
+                            }
                         }
-                        // Each cluster's left and right edges, by its start.
-                        let mut spans: std::collections::BTreeMap<usize, (f32, f32)> = Default::default();
-                        for g in &glyphs {
-                            let adv = edits_text::advance(g.font, g.id) * size * g.scale * h_scale;
-                            let e = spans.entry(g.cluster).or_insert((f32::MAX, f32::MIN));
-                            e.0 = e.0.min(g.x);
-                            e.1 = e.1.max(g.x + adv);
-                        }
-                        edges.push((base, x + if rtl { width } else { 0.0 }));
-                        for (&c, &(x0, x1)) in spans.iter().filter(|&(&c, _)| c > 0) {
-                            edges.push((base + c, x + if rtl { x1 } else { x0 }));
-                        }
-                        edges.push((base + part.len(), x + if rtl { 0.0 } else { width }));
-                        (Piece::Face { font: id, size, glyphs, width, rtl, look }, width)
                     }
                     FaceRef::Own(own) => {
-                        let placed = own_codes_at(part, &own);
+                        let mut placed = own_codes_at(part, &own);
+                        // Right to left, codes reordered: each with whether it reads so.
+                        let back = if set.rtl { visual_codes(part, &mut placed, &own) } else { Vec::new() };
                         let mut at = x;
+                        let first = edges.len();
                         edges.push((base, x));
-                        for &(c, kern, start) in &placed {
-                            if start > 0 && graphemes.binary_search(&(base + start)).is_ok() {
-                                edges.push((base + start, at));
+                        let mut glyphs = Vec::with_capacity(placed.len());
+                        for (i, &(code, kern, start)) in placed.iter().enumerate() {
+                            let adv = set.advance(look, &own, code);
+                            let edge = if back.get(i) == Some(&true) { at + adv } else { at };
+                            if (start > 0 || !back.is_empty()) && graphemes.binary_search(&(base + start)).is_ok() {
+                                edges.push((base + start, edge));
                             }
-                            at += set.advance(look, &own, c) + kern * size;
+                            glyphs.push(OwnGlyph { code, x: at - x, y: 0.0, kern });
+                            at += adv + kern * size;
                         }
-                        edges.push((base + part.len(), at));
-                        let codes: Vec<(u32, f32)> = placed.iter().map(|&(c, k, _)| (c, k)).collect();
-                        (Piece::Own { codes, look }, at - x)
+                        if back.is_empty() {
+                            edges.push((base + part.len(), at));
+                        } else {
+                            // In logical order: the start is its first code's edge.
+                            edges.remove(first);
+                            edges[first..].sort_by_key(|e| e.0);
+                            // The end: where the logically last code ends.
+                            let last = (0..placed.len()).max_by_key(|&i| placed[i].2).unwrap_or(0);
+                            let g = &glyphs[last];
+                            let end = if back[last] { x + g.x } else { x + g.x + set.advance(look, &own, g.code) };
+                            edges.push((base + part.len(), end));
+                        }
+                        (Piece::Own { glyphs, actual: None, look }, at - x)
                     }
                 };
                 pieces.push((x, piece));
+                widths.push(width);
                 x += width;
             }
             seg = end;
         }
+        if pieces.len() > 1 && right_to_left(text) {
+            visual_pieces(text, &mut pieces, &widths, &starts, &mut edges);
+        }
         edges.dedup();
         OwnWord { text: text.to_string(), looks: looks.to_vec(), pieces, width: x, edges, space: None }
+    }
+}
+
+/// Whether the letters of `text` join across `seg` and `end` (look cuts
+/// inside the word): before `seg` when the letter there joins the next,
+/// after `end` when the one there joins the one before (marks between
+/// skipped).
+fn joins_across(text: &str, seg: usize, end: usize) -> (bool, bool) {
+    use super::fonts::forms::{Joining, joining};
+    if !text.chars().any(edits_text::joins) {
+        return (false, false);
+    }
+    let solid = |c: &char| joining(*c) != Joining::Transparent;
+    let before = text[..seg].chars().rev().find(solid).map(joining);
+    let after = text[end..].chars().find(solid).map(joining);
+    let first = text[seg..end].chars().find(solid).map(joining);
+    let last = text[seg..end].chars().rev().find(solid).map(joining);
+    let lead = matches!(before, Some(Joining::Dual | Joining::Causing))
+        && matches!(first, Some(Joining::Dual | Joining::Right | Joining::Causing));
+    let trail = matches!(after, Some(Joining::Dual | Joining::Right | Joining::Causing))
+        && matches!(last, Some(Joining::Dual | Joining::Causing));
+    (lead, trail)
+}
+
+/// `part` shaped in face `id` at `size` (with horizontal scale `h_scale`)
+/// in `look`, from `x` in the word; its edges (from byte `base`) go into
+/// `edges`.
+fn face_piece(
+    part: &str,
+    (id, size, h_scale, look): (edits_text::FontId, f32, f32, u16),
+    (x, base): (f32, usize),
+    edges: &mut Vec<(usize, f32)>,
+) -> (Piece, f32) {
+    let rtl = right_to_left(part);
+    let (mut glyphs, width) = edits_text::shape_text(part, rtl, size, id);
+    let width = width * h_scale;
+    for g in &mut glyphs {
+        g.x *= h_scale;
+        g.h_scale = h_scale;
+    }
+    // Each cluster's left and right edges, by its start.
+    let mut spans: std::collections::BTreeMap<usize, (f32, f32)> = Default::default();
+    for g in &glyphs {
+        let adv = edits_text::advance(g.font, g.id) * size * g.scale * h_scale;
+        let e = spans.entry(g.cluster).or_insert((f32::MAX, f32::MIN));
+        e.0 = e.0.min(g.x);
+        e.1 = e.1.max(g.x + adv);
+    }
+    edges.push((base, x + if rtl { width } else { 0.0 }));
+    for (&c, &(x0, x1)) in spans.iter().filter(|&(&c, _)| c > 0) {
+        edges.push((base + c, x + if rtl { x1 } else { x0 }));
+    }
+    edges.push((base + part.len(), x + if rtl { 0.0 } else { width }));
+    (Piece::Face { font: id, size, glyphs, width, rtl, look }, width)
+}
+
+/// A word shaped from the page's forms (`sh`, for `part`; `at` takes a
+/// byte of the shaped text to one of `part`) as an own-font piece in
+/// `look`, from `x` in the word. Kerns go between letter bodies next to
+/// each other, never to marks or dots; the glyphs after a kern move with
+/// it. Each cluster's edge where it starts (its right edge when it reads
+/// right to left) goes into `edges`, from byte `base`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shaped_piece(
+    sh: &OwnShaped,
+    part: &str,
+    at: &dyn Fn(usize) -> usize,
+    own: &OwnFont,
+    set: &Looks,
+    look: u16,
+    (x, base): (f32, usize),
+    edges: &mut Vec<(usize, f32)>,
+) -> (Piece, f32) {
+    use unicode_bidi::{BidiClass, bidi_class};
+    let size = set.size(look);
+    let sx = size * set.h_scale(look);
+    let mut glyphs: Vec<OwnGlyph> = Vec::with_capacity(sh.shaped.glyphs.len());
+    // Each body's place (a share of the size) and the kerns up to it.
+    let mut bodies: Vec<(f32, f32)> = Vec::new();
+    let mut off = 0.0;
+    let mut prev_body: Option<usize> = None;
+    for g in &sh.shaped.glyphs {
+        if g.body {
+            if let Some(p) = prev_body {
+                let k = own.kerns.get(&(glyphs[p].code, g.code)).copied().unwrap_or(0.0);
+                if k != 0.0 {
+                    glyphs[p].kern = k;
+                    off += k * size;
+                }
+            }
+            prev_body = Some(glyphs.len());
+            bodies.push((g.x, off));
+        }
+        glyphs.push(OwnGlyph { code: g.code, x: g.x * sx + off, y: g.y * size, kern: 0.0 });
+    }
+    let off_at = |s: f32| bodies.iter().take_while(|b| b.0 <= s + 1e-5).last().map_or(0.0, |b| b.1);
+    let place = |s: f32| x + s * sx + off_at(s);
+    let mut clusters = sh.shaped.edges.clone();
+    clusters.sort_by_key(|e| e.0);
+    let ltr = |b: usize| {
+        part[at(b)..]
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(bidi_class(c), BidiClass::L | BidiClass::EN | BidiClass::AN))
+    };
+    let mut end = x;
+    for &(b, x0, x1) in &clusters {
+        let (from, to) = if ltr(b) { (x0, x1) } else { (x1, x0) };
+        edges.push((base + at(b), place(from)));
+        end = place(to);
+    }
+    if clusters.is_empty() {
+        edges.push((base, x));
+    }
+    let width = sh.shaped.advance * sx + off;
+    if clusters.is_empty() {
+        end = x + width;
+    }
+    edges.push((base + part.len(), end));
+    let actual = (!sh.reads_back).then(|| part.to_string());
+    (Piece::Own { glyphs, actual, look }, width)
+}
+
+/// The pieces of right-to-left word `text` (in logical order, placed one
+/// after another) put in visual order, each keeping its own glyph order;
+/// their edges move with them. `starts`: each piece's first byte and first
+/// edge.
+fn visual_pieces(
+    text: &str,
+    pieces: &mut [(f32, Piece)],
+    widths: &[f32],
+    starts: &[(usize, usize)],
+    edges: &mut [(usize, f32)],
+) {
+    use unicode_bidi::{BidiInfo, Level};
+    let info = BidiInfo::new(text, Some(Level::rtl()));
+    let levels: Vec<Level> = starts.iter().map(|&(b, _)| info.levels.get(b).copied().unwrap_or(Level::rtl())).collect();
+    let mut at = 0.0;
+    let mut moved = vec![0.0; pieces.len()];
+    for i in BidiInfo::reorder_visual(&levels) {
+        moved[i] = at;
+        at += widths[i];
+    }
+    for (i, p) in pieces.iter_mut().enumerate() {
+        let d = moved[i] - p.0;
+        let end = starts.get(i + 1).map_or(edges.len(), |s| s.1);
+        for e in &mut edges[starts[i].1..end] {
+            e.1 += d;
+        }
+        p.0 = moved[i];
     }
 }
 
@@ -503,6 +799,46 @@ fn right_to_left(text: &str) -> bool {
             )
         },
     )
+}
+
+/// Codes of `text` (`own_codes_at`, logical order) put in visual order in
+/// a right-to-left paragraph: a number with an Arabic comma after it, a
+/// bracket alone. Codes at a right-to-left level are reversed, brackets
+/// mirrored (when the font has the mirrored one); kerns follow the new
+/// order. Gives whether each code (in the new order) reads right to left;
+/// empty when nothing changed (a Latin word, a number).
+fn visual_codes(text: &str, codes: &mut Vec<(u32, f32, usize)>, own: &OwnFont) -> Vec<bool> {
+    use unicode_bidi::{BidiInfo, Level};
+    if codes.is_empty() {
+        return Vec::new();
+    }
+    let info = BidiInfo::new(text, Some(Level::rtl()));
+    let levels: Vec<Level> = codes.iter().map(|c| info.levels.get(c.2).copied().unwrap_or(Level::rtl())).collect();
+    if levels.iter().all(|l| l.is_ltr()) && levels.windows(2).all(|w| w[0] == w[1]) {
+        return Vec::new();
+    }
+    let order = BidiInfo::reorder_visual(&levels);
+    let mut out: Vec<(u32, f32, usize)> = Vec::with_capacity(codes.len());
+    let mut back = Vec::with_capacity(codes.len());
+    for i in order {
+        let (mut code, _, start) = codes[i];
+        if levels[i].is_rtl() {
+            let ch = text[start..].chars().next().unwrap_or(' ');
+            let m = crate::content::layout::mirror(ch);
+            if m != ch
+                && let Some(&c) = own.chars.get(&m)
+            {
+                code = c;
+            }
+        }
+        out.push((code, 0.0, start));
+        back.push(levels[i].is_rtl());
+    }
+    for k in 1..out.len() {
+        out[k - 1].1 = own.kerns.get(&(out[k - 1].0, out[k].0)).copied().unwrap_or(0.0);
+    }
+    *codes = out;
+    back
 }
 
 /// `text` in the own font's codes: ligatures, then letters, kerned; each
@@ -557,7 +893,7 @@ pub(crate) fn own_break(
         let mut cur: Vec<OwnWord> = Vec::new();
         let mut used = 0.0;
         let mut first = true;
-        let space = own.space(style.size);
+        let space = own.space(style.size, style.rtl);
         while let Some(w) = queue.pop_front() {
             let room = width - if first { style.indent } else { 0.0 };
             let gap = cur.last().map_or(0.0, |p: &OwnWord| set.gap(p, own, space) * tightest);
@@ -628,15 +964,21 @@ pub(crate) fn tightest_space(orig: &[Styled], style: &ParaStyle, set: &Looks, sp
         if words.len() < 2 || !sets(line, set) {
             continue;
         }
-        let ink: f32 = words
-            .iter()
-            .flat_map(|r| line.text[r.clone()].char_indices().map(move |(b, c)| (r.start + b, c)))
-            .filter_map(|(b, c)| {
-                let l = line.at(b);
-                let own = set.own(l)?;
-                own.chars.get(&c).map(|&code| set.advance(l, own, code))
-            })
-            .sum();
+        // Joined letters take their forms' widths: the words as set.
+        let shaped = line.text.chars().any(edits_text::joins);
+        let ink: f32 = if shaped {
+            styled_words(line, set).iter().map(|w| w.width).sum()
+        } else {
+            words
+                .iter()
+                .flat_map(|r| line.text[r.clone()].char_indices().map(move |(b, c)| (r.start + b, c)))
+                .filter_map(|(b, c)| {
+                    let l = line.at(b);
+                    let own = set.own(l)?;
+                    own.chars.get(&c).map(|&code| set.advance(l, own, code))
+                })
+                .sum()
+        };
         let room = style.width - if k == 0 { style.indent } else { 0.0 };
         let gap = (room - ink) / (words.len() - 1) as f32;
         tightest = tightest.min(gap - 0.01);

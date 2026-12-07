@@ -147,9 +147,9 @@ impl FontResolver {
     /// look's family, families with the same metrics, the nearest installed
     /// font for each script of `text`, then Plex. Sources that are not
     /// installed or may not be embedded are left out, and so is a face
-    /// already in the chain. `words`: the own font sets whole words of a
-    /// joining script from the forms the page shows (`OwnSource::words`).
-    pub(crate) fn for_look(own: Option<Arc<OwnFont>>, look: &RunLook, text: &str, words: bool) -> FontResolver {
+    /// already in the chain. The own font sets whole words of a joining
+    /// script from the forms the page shows (`OwnSource`).
+    pub(crate) fn for_look(own: Option<Arc<OwnFont>>, look: &RunLook, text: &str) -> FontResolver {
         let (bold, italic) = (look.bold, look.italic);
         let mut sources: Vec<Box<dyn FontSource>> = Vec::new();
         let mut faces: Vec<FaceRef> = Vec::new();
@@ -161,7 +161,7 @@ impl FontResolver {
             }
         };
         if let Some(own) = own {
-            add(Box::new(OwnSource { own, words }));
+            add(Box::new(OwnSource { own }));
         }
         if let Some(s) = FamilySource::new(&look.family, bold, italic) {
             add(Box::new(s));
@@ -269,6 +269,16 @@ impl FontResolver {
             Some(FaceRef::Own(o)) => Some(o),
             _ => None,
         }
+    }
+
+    /// The first installed face of the chain (Plex when it has none): what
+    /// a word the own font cannot set after all is shaped in.
+    pub(crate) fn fallback_face(&self) -> edits_text::FontId {
+        let face = self.faces.iter().find_map(|f| match f {
+            FaceRef::Face { id, .. } => Some(*id),
+            FaceRef::Own(_) => None,
+        });
+        face.unwrap_or(if self.bold { edits_text::DEFAULT_BOLD } else { edits_text::DEFAULT_FONT })
     }
 
     /// The face of source `source` (the last one for an index beyond).
@@ -471,7 +481,7 @@ mod tests {
         let pencil = char::from_u32(0x270E).unwrap();
         let text = format!("{pencil} ok");
         let style = style_with_family("Segoe UI");
-        let r = FontResolver::for_look(None, &crate::textedit::spans::look_of_style(&style), &text, false);
+        let r = FontResolver::for_look(None, &crate::textedit::spans::look_of_style(&style), &text);
         let runs = r.runs(&text);
         let face = r.face(runs[0].source);
         assert!(!matches!(face, FaceRef::Face { id, .. } if id == edits_text::DEFAULT_FONT), "not Plex's .notdef");
@@ -483,7 +493,7 @@ mod tests {
     fn a_source_that_cannot_load_is_left_out() {
         assert!(installed::FamilySource::new("No Such Font", false, false).is_none());
         let style = style_with_family("No Such Font");
-        let r = FontResolver::for_look(None, &crate::textedit::spans::look_of_style(&style), "abc", false);
+        let r = FontResolver::for_look(None, &crate::textedit::spans::look_of_style(&style), "abc");
         let last = r.sources.len() - 1;
         assert!(
             matches!(r.face(last), FaceRef::Face { id, .. } if id == edits_text::DEFAULT_FONT),

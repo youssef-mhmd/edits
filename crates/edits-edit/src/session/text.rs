@@ -313,12 +313,6 @@ fn may_own(e: &TextEdit) -> bool {
     same_face && e.scan.is_none()
 }
 
-/// The own path does not lay out right-to-left lines or shaped words yet
-/// (task 5). Until it does, right-to-left blocks stay on the installed
-/// path and the own font answers for no word of a joining script, so
-/// nothing is written differently.
-const RTL_OWN_LAYOUT: bool = false;
-
 /// Look `look` of edit `e` may be set in the file's font it names: the
 /// block may take its own fonts (`may_own`) and the look has one (a look
 /// whose face was changed has none, `spans::patch_look`).
@@ -330,35 +324,24 @@ fn may_own_look(e: &TextEdit, look: &RunLook) -> bool {
 /// their looks name (`RunLook::own`).
 pub(super) type OwnMap = HashMap<[u32; 3], Arc<OwnFont>>;
 
-/// The file's font edit `e` is set in, when the block takes the own path
-/// (`own_path`, with words of joining scripts once their lines can be
-/// laid out). The only place that chooses.
-fn main_own(owns: &OwnMap, e: &TextEdit) -> Option<Arc<OwnFont>> {
-    own_path(owns, e, RTL_OWN_LAYOUT)
-}
-
 /// The file's font edit `e` is set in on the own path: the font of its
 /// style can be used, the face is the one the file has, it is not a scan,
 /// and the file's fonts set at least `OWN_SHARE` of the new text; then each
 /// look is set in its own font, and only the letters (or words of joining
-/// scripts) it lacks fall back. Otherwise the installed path sets the
-/// whole block. `words`: the own fonts set whole words of joining scripts
-/// from the forms the page shows; without, right-to-left blocks are not
-/// taken.
-fn own_path(owns: &OwnMap, e: &TextEdit, words: bool) -> Option<Arc<OwnFont>> {
-    if e.style.rtl && !words {
-        return None;
-    }
-    e.style.own.and_then(|k| owns.get(&k)).filter(|_| may_own(e) && looks_share(owns, e, words) >= OWN_SHARE).cloned()
+/// scripts, set whole from the forms the page shows) it lacks fall back.
+/// Otherwise the installed path sets the whole block. The only place that
+/// chooses.
+fn main_own(owns: &OwnMap, e: &TextEdit) -> Option<Arc<OwnFont>> {
+    e.style.own.and_then(|k| owns.get(&k)).filter(|_| may_own(e) && looks_share(owns, e) >= OWN_SHARE).cloned()
 }
 
 /// The share of edit `e`'s new text (white space left out) that the file's
 /// fonts set, each piece in its own look's font, a word of a joining script
 /// whole or not at all (`own_share` for an edit in one look).
-fn looks_share(owns: &OwnMap, e: &TextEdit, words: bool) -> f32 {
+fn looks_share(owns: &OwnMap, e: &TextEdit) -> f32 {
     let spans = e.spans_or_style();
     if let [one] = &spans[..] {
-        return one.look.own.and_then(|k| owns.get(&k)).map_or(0.0, |o| own_share(o, &e.text, words));
+        return one.look.own.and_then(|k| owns.get(&k)).map_or(0.0, |o| own_share(o, &e.text));
     }
     let (mut all, mut set) = (0usize, 0usize);
     let mut at = 0;
@@ -366,7 +349,7 @@ fn looks_share(owns: &OwnMap, e: &TextEdit, words: bool) -> f32 {
         let piece = e.text.get(at..s.end).unwrap_or_default();
         match s.look.own.and_then(|k| owns.get(&k)) {
             Some(o) => {
-                let (a, n) = own_count(o, piece, words);
+                let (a, n) = own_count(o, piece);
                 all += a;
                 set += n;
             }
@@ -598,9 +581,8 @@ impl Session {
             .into_iter()
             .map(|(mut p, _)| {
                 let own = p.style.own.and_then(|k| fonts.get(&self.base, k));
-                // Right to left, the font sets words, not letters (until
-                // those lines are laid out, it sets nothing: `RTL_OWN_LAYOUT`).
-                let by_words = RTL_OWN_LAYOUT && p.style.rtl;
+                // Right to left, the font sets words, not letters.
+                let by_words = p.style.rtl;
                 p.own_words = by_words && own.as_ref().is_some_and(|o| o.forms.is_some());
                 p.own_chars = own.filter(|_| !by_words).map(|o| {
                     let mut v: Vec<char> = o.chars.keys().copied().collect();
@@ -926,7 +908,7 @@ impl Session {
     /// The file's fonts edit `e`'s looks were drawn in, by their glyph keys,
     /// read only when the own path may take the block (`main_own` decides).
     pub(super) fn owns_of(&self, own_fonts: &mut OwnFonts, e: &TextEdit) -> OwnMap {
-        if may_own(e) && (RTL_OWN_LAYOUT || !e.style.rtl) { self.read_owns(own_fonts, e) } else { OwnMap::new() }
+        if may_own(e) { self.read_owns(own_fonts, e) } else { OwnMap::new() }
     }
 
     /// The file's fonts of edit `e`'s style and looks, whatever the style.
@@ -984,7 +966,7 @@ impl Session {
             .iter()
             .map(|l| {
                 let own_l = own.as_ref().and(l.own.filter(|_| may_own_look(e, l))).and_then(|k| owns.get(&k).cloned());
-                FontResolver::for_look(own_l, l, &e.text, RTL_OWN_LAYOUT)
+                FontResolver::for_look(own_l, l, &e.text)
             })
             .collect();
         // An edit from before spans has one look, the style's, with no
@@ -994,7 +976,7 @@ impl Session {
         {
             only.h_scale = o.h_scale;
         }
-        let set = Looks { looks: &looks, fonts: &fonts[..looks.len()] };
+        let set = Looks { looks: &looks, fonts: &fonts[..looks.len()], rtl: e.style.rtl };
         let all: Vec<Option<usize>> = (0..char_looks.len()).map(Some).collect();
         let text = Styled::placed(&e.text, &all, &char_looks, 0);
         // The file's lines with their looks, where the new text still has them.
@@ -1233,7 +1215,7 @@ impl Session {
                 }
             })
             .collect();
-        SetBlock { lines, texts, baselines, kept, x, width, own, spans, looks, fonts }
+        SetBlock { lines, texts, baselines, kept, x, width, own, spans, looks, fonts, rtl: e.style.rtl }
     }
 
     /// Paragraph `id` of page `index` given `text` and `patch`, then
@@ -2905,8 +2887,14 @@ pub(crate) mod tests {
         if p.style.family != "Tahoma" {
             return; // Tahoma is not installed here.
         }
-        let (_, set) = s.block_for(0, &p.id, &p.text, None, |_| {});
+        // On the installed path (the file's own font, which now learns its
+        // forms from the line, left out).
+        let (e, _) = s.block_for(0, &p.id, &p.text, None, |_| {});
+        let set = s.set_block(&page_content(&s.base, 0).unwrap(), &e, &OwnMap::new(), &mut || [true; 2]);
         assert!(matches!(set.lines, SetLines::Installed(_)));
+        assert_eq!(set.kept, vec![true], "{:?}", set.texts);
+        // On the own path it is kept too.
+        let (_, set) = s.block_for(0, &p.id, &p.text, None, |_| {});
         assert_eq!(set.kept, vec![true], "{:?}", set.texts);
     }
 
@@ -2996,12 +2984,31 @@ pub(crate) mod tests {
     #[test]
     fn an_arabic_paragraph_whose_forms_are_all_on_the_page_takes_the_own_path() {
         let (s, p) = arabic_session("text-own-arabic.pdf", &page_words());
-        assert_eq!(p.own_words, RTL_OWN_LAYOUT, "the font learned forms");
+        assert!(p.own_words, "the font learned forms");
         let (e, owns) = own_edit(&s, &p, &format!("{} {}", p.text, page_words()));
-        let own = own_path(&owns, &e, true).expect("set in the file's font");
+        let own = main_own(&owns, &e).expect("set in the file's font");
         assert!(own.forms.is_some());
-        // Until right-to-left own lines are laid out, the block is installed.
-        assert_eq!(main_own(&owns, &e).is_some(), RTL_OWN_LAYOUT);
+        let set = s.set_block(&page_content(&s.base, 0).unwrap(), &e, &owns, &mut || [true; 2]);
+        assert!(matches!(set.lines, SetLines::Own(_)), "laid out right to left in the file's font");
+    }
+
+    /// A copy of `own` (with an empty shaping cache) changed by `f`.
+    fn own_with(own: &OwnFont, f: impl FnOnce(&mut OwnFont)) -> Arc<OwnFont> {
+        let mut o = OwnFont {
+            key: own.key.clone(),
+            font: own.font.clone(),
+            chars: own.chars.clone(),
+            h_scale: own.h_scale,
+            kerns: own.kerns.clone(),
+            ligatures: own.ligatures.clone(),
+            x_height: own.x_height,
+            alef_height: own.alef_height,
+            forms: own.forms.clone(),
+            shaped: Default::default(),
+            space: own.space,
+        };
+        f(&mut o);
+        Arc::new(o)
     }
 
     #[test]
@@ -3010,21 +3017,14 @@ pub(crate) mod tests {
         let words: Vec<String> = page_words().split(' ').map(String::from).collect();
         let text = format!("{} {} {}", words[0], unseen_word(), words[2]);
         let (e, owns) = own_edit(&s, &p, &text);
-        let own = own_path(&owns, &e, true).expect("two of three words are the page's");
+        let own = main_own(&owns, &e).expect("two of three words are the page's");
         // The subset's heights are not known: give it a tall alef and a
         // short x, so the fallback's scale says which it matched.
-        let own = Arc::new(OwnFont {
-            key: own.key.clone(),
-            font: own.font.clone(),
-            chars: own.chars.clone(),
-            h_scale: own.h_scale,
-            kerns: own.kerns.clone(),
-            ligatures: own.ligatures.clone(),
-            x_height: Some(0.3),
-            alef_height: Some(0.9),
-            forms: own.forms.clone(),
+        let own = own_with(&own, |o| {
+            o.x_height = Some(0.3);
+            o.alef_height = Some(0.9);
         });
-        let r = FontResolver::for_look(Some(own.clone()), &look_of_style(&e.style), &text, true);
+        let r = FontResolver::for_look(Some(own.clone()), &look_of_style(&e.style), &text);
         let runs = r.runs(&text);
         let at = words[0].len() + 1;
         let unseen = at..at + unseen_word().len();
@@ -3048,11 +3048,11 @@ pub(crate) mod tests {
         let text = format!("{0} {0} {0} {kitab}", unseen_word());
         let (e, owns) = own_edit(&s, &p, &text);
         assert!(!owns.is_empty(), "the font is read");
-        assert!(own_path(&owns, &e, true).is_none());
+        assert!(main_own(&owns, &e).is_none());
         // With the known word twice, half is enough.
         let text = format!("{0} {0} {kitab} {kitab}", unseen_word());
         let (e, owns) = own_edit(&s, &p, &text);
-        assert!(own_path(&owns, &e, true).is_some());
+        assert!(main_own(&owns, &e).is_some());
     }
 
     #[test]
@@ -3072,8 +3072,9 @@ pub(crate) mod tests {
         assert!(!p.own_words);
         assert!(p.refused.is_none() && p.style.rtl, "{p:?}");
         let (e, owns) = own_edit(&s, &p, &p.text.clone());
-        assert!(owns.values().all(|o| o.forms.is_none()));
-        assert!(own_path(&owns, &e, true).is_none());
+        // A Type3 font has no program to draw new text with: no own font.
+        assert!(owns.is_empty(), "{:?}", owns.keys().collect::<Vec<_>>());
+        assert!(main_own(&owns, &e).is_none());
     }
 
     #[test]
@@ -3258,5 +3259,346 @@ pub(crate) mod tests {
         let q = read_back(&out).remove(0);
         assert!((rise_of(&q, &kitab) - 4.0).abs() < 0.1, "{:?}", span_texts(&q));
         assert_eq!(rise_of(&q, &qalam), 0.0, "{:?}", span_texts(&q));
+    }
+
+    // Right-to-left own lines (M11 stage 5).
+
+    /// The page's words, one by one: kitab, madrasa, yabit.
+    fn page_word(k: usize) -> String {
+        page_words().split(' ').nth(k).unwrap().to_string()
+    }
+
+    /// Beh, yeh, teh ("bayt"): beh initial, yeh medial, teh final.
+    fn bayt() -> String {
+        ar(&[0x628, 0x64A, 0x62A])
+    }
+
+    /// A page of Plex text: the right-to-left paragraph `text`, `width` wide
+    /// (0: one line), and below it the left-to-right line `ltr` (empty:
+    /// none). `fix` may change the content and the fonts before they are
+    /// written.
+    fn plex_page(
+        name: &str,
+        text: &str,
+        width: f32,
+        ltr: &str,
+        fix: impl FnOnce(&mut String, &mut [(String, edits_text::PdfFont)]),
+    ) -> std::path::PathBuf {
+        let style = |rtl: bool| edits_text::Style {
+            font: edits_text::DEFAULT_FONT,
+            size: 12.0,
+            line_height: 1.5,
+            align: if rtl { edits_text::Align::Right } else { edits_text::Align::Left },
+            rtl: Some(rtl),
+            indent: 0.0,
+        };
+        let lay = edits_text::layout_runs(text, &[], &style(true), width);
+        let w = if width > 0.0 { width } else { lay.width };
+        let low = edits_text::layout_runs(ltr, &[], &style(false), 0.0);
+        let paints = [edits_text::paint([0.0; 3])];
+        let mut blocks = vec![(&lay, 300.0, 712.0, w, &paints[..])];
+        if !ltr.is_empty() {
+            blocks.push((&low, 72.0, 500.0, low.width, &paints[..]));
+        }
+        let (ops, mut fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        let mut ops = ops[0].clone();
+        fix(&mut ops, &mut fonts);
+        temp(name, &pdf_of(&ops, &fonts))
+    }
+
+    /// The page's paragraph that reads right to left (`rtl`) or not.
+    fn para(s: &crate::Session, rtl: bool) -> Paragraph {
+        s.paragraphs(0).unwrap().into_iter().find(|p| p.style.rtl == rtl).expect("the paragraph")
+    }
+
+    /// The glyphs drawn above y 600 (the right-to-left paragraph) that are
+    /// not blank, left to right: code, x, and whether edits wrote their font.
+    fn drawn(path: &std::path::Path) -> Vec<(u32, f32, bool)> {
+        let f = PdfFile::open(FileSource::open(path).unwrap()).unwrap();
+        let c = page_content(&f, 0).unwrap();
+        let mut out: Vec<(u32, f32, bool)> = c
+            .runs()
+            .flat_map(|r| {
+                let edit = crate::textedit::write::is_edit_font(&r.font_key);
+                r.glyphs.iter().filter(|g| g.y > 600.0 && !g.text.trim().is_empty()).map(move |g| (g.code, g.x, edit))
+            })
+            .collect();
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+        out
+    }
+
+    /// The own-font lines of `set`.
+    fn own_lines(set: &SetBlock) -> &[crate::textedit::breaks::OwnLine] {
+        match &set.lines {
+            SetLines::Own(lines) => lines,
+            SetLines::Installed(_) => panic!("set in installed faces"),
+        }
+    }
+
+    /// Word `text` of the own lines: where it is and its own-font codes, left to right.
+    fn own_word(set: &SetBlock, text: &str) -> (f32, Vec<u32>) {
+        use crate::textedit::breaks::Piece;
+        let (x, w) = own_lines(set)
+            .iter()
+            .flat_map(|l| l.words.iter())
+            .find(|(_, w)| w.text == text)
+            .unwrap_or_else(|| panic!("no word {text:?}"));
+        let mut glyphs: Vec<(f32, u32)> = Vec::new();
+        for (dx, p) in &w.pieces {
+            let Piece::Own { glyphs: gs, .. } = p else { panic!("{text:?} has a piece in another face") };
+            glyphs.extend(gs.iter().map(|g| (dx + g.x, g.code)));
+        }
+        glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (*x, glyphs.into_iter().map(|g| g.1).collect())
+    }
+
+    #[test]
+    fn an_arabic_paragraph_re_set_draws_the_files_codes() {
+        let text = format!("{} {}", page_words(), page_words());
+        let path = plex_page("text-own-reset.pdf", &text, 0.0, "", |_, _| {});
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        s.set_paragraph_forced(0, &p.id).unwrap();
+        let out = path.with_file_name("text-own-reset-saved.pdf");
+        s.save(&out).unwrap();
+        let q = para(&crate::Session::open(&out).unwrap(), true);
+        assert_eq!(q.text, p.text);
+        assert_ne!(q.id, p.id, "written again");
+        let (before, after) = (drawn(&path), drawn(&out));
+        assert!(after.iter().all(|g| !g.2), "every glyph in the file's font: {after:?}");
+        let codes = |v: &[(u32, f32, bool)]| v.iter().map(|g| g.0).collect::<Vec<_>>();
+        assert_eq!(codes(&after), codes(&before), "the file's codes in its visual order");
+    }
+
+    #[test]
+    fn an_own_arabic_edit_reads_back_its_text() {
+        let path = plex_page("text-own-insert.pdf", &format!("{} {}", page_words(), bayt()), 0.0, "", |_, _| {});
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        let new = format!("{} {} {} {} {}", page_word(0), page_word(1), bayt(), page_word(2), page_word(0));
+        s.set_paragraph_text(0, &p.id, &new).unwrap();
+        let out = path.with_file_name("text-own-insert-saved.pdf");
+        s.save(&out).unwrap();
+        let q = para(&crate::Session::open(&out).unwrap(), true);
+        assert_eq!(q.text, new, "in logical order");
+        let after = drawn(&out);
+        assert!(!after.is_empty() && after.iter().all(|g| !g.2), "in the file's font: {after:?}");
+    }
+
+    #[test]
+    fn typing_inside_a_word_changes_its_neighbours_forms() {
+        use crate::textedit::fonts::forms::Form;
+        let path = plex_page("text-own-typing.pdf", &format!("{} {}", page_words(), bayt()), 0.0, "", |_, _| {});
+        let s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        // Beh typed after the first beh: beh initial, beh medial, yeh, teh.
+        let word = ar(&[0x628, 0x628, 0x64A, 0x62A]);
+        let new = format!("{} {word}", page_words());
+        let (e, owns) = own_edit(&s, &p, &new);
+        let forms = owns.values().find_map(|o| o.forms.clone()).expect("forms learned");
+        let code = |c: u32, f: Form| forms.entry(char::from_u32(c).unwrap(), f).expect("learned").glyphs[0].code;
+        let set = s.set_block(&page_content(&s.base, 0).unwrap(), &e, &owns, &mut || [true; 2]);
+        let (_, codes) = own_word(&set, &word);
+        let want = [
+            code(0x62A, Form::Final),
+            code(0x64A, Form::Medial),
+            code(0x628, Form::Medial),
+            code(0x628, Form::Initial),
+        ];
+        assert_eq!(codes, want, "left to right: teh final, yeh and beh medial, beh initial");
+        assert_ne!(code(0x628, Form::Medial), code(0x628, Form::Initial), "the forms differ");
+    }
+
+    #[test]
+    fn a_latin_word_and_digits_in_an_arabic_line_keep_their_order() {
+        let path = plex_page("text-own-mixed.pdf", &page_words(), 0.0, "abc 123", |_, _| {});
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        let new = format!("{} abc {} 123 {}", page_word(0), page_word(1), page_word(2));
+        let (_, set) = s.block_for(0, &p.id, &new, None, |_| {});
+        let at = |w: &str| own_word(&set, w).0;
+        let xs = [at(&page_word(0)), at("abc"), at(&page_word(1)), at("123"), at(&page_word(2))];
+        assert!(xs.windows(2).all(|w| w[0] > w[1]), "right to left by word: {xs:?}");
+        let own = own_lines(&set)[0].words[0].1.pieces.iter().find_map(|(_, p)| match p {
+            crate::textedit::breaks::Piece::Own { look, .. } => Some(*look),
+            _ => None,
+        });
+        assert!(own.is_some());
+        let c = page_content(&s.base, 0).unwrap();
+        let o = s.read_owns(&mut OwnFonts::new(&c), &s.edit_of(0, &p.id, Some(&new), None).unwrap().0[0]);
+        let o = o.values().next().unwrap();
+        let chars = |t: &str| t.chars().map(|ch| o.chars[&ch]).collect::<Vec<_>>();
+        assert_eq!(own_word(&set, "abc").1, chars("abc"), "left to right inside");
+        assert_eq!(own_word(&set, "123").1, chars("123"));
+        s.set_paragraph_text(0, &p.id, &new).unwrap();
+        let out = path.with_file_name("text-own-mixed-saved.pdf");
+        s.save(&out).unwrap();
+        assert_eq!(para(&crate::Session::open(&out).unwrap(), true).text, new);
+    }
+
+    #[test]
+    fn a_number_with_an_arabic_comma_keeps_the_comma_on_its_left() {
+        let comma = '\u{60C}';
+        let path = plex_page("text-own-comma.pdf", &format!("{}{comma}", page_words()), 0.0, "2026", |_, _| {});
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        let word = format!("2026{comma}");
+        let new = format!("{} {word} {}", page_word(0), page_word(1));
+        let (e, owns) = own_edit(&s, &p, &new);
+        let o = owns.values().next().unwrap().clone();
+        let set = s.set_block(&page_content(&s.base, 0).unwrap(), &e, &owns, &mut || [true; 2]);
+        let codes = |t: &str| t.chars().map(|ch| o.chars[&ch]).collect::<Vec<_>>();
+        let want: Vec<u32> = codes(&comma.to_string()).into_iter().chain(codes("2026")).collect();
+        assert_eq!(own_word(&set, &word).1, want, "the comma reads after the number: on its left");
+        s.set_paragraph_text(0, &p.id, &new).unwrap();
+        let out = path.with_file_name("text-own-comma-saved.pdf");
+        s.save(&out).unwrap();
+        assert_eq!(para(&crate::Session::open(&out).unwrap(), true).text, new);
+    }
+
+    #[test]
+    fn brackets_in_an_arabic_line_are_mirrored() {
+        let path = plex_page("text-own-brackets.pdf", &page_words(), 0.0, "(abc)", |_, _| {});
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        let word = format!("({})", page_word(1));
+        let new = format!("{} {word} {}", page_word(0), page_word(2));
+        let (e, owns) = own_edit(&s, &p, &new);
+        let o = owns.values().next().unwrap().clone();
+        let set = s.set_block(&page_content(&s.base, 0).unwrap(), &e, &owns, &mut || [true; 2]);
+        let (_, codes) = own_word(&set, &word);
+        // Logical ")" ends the word at the left, drawn as "(".
+        assert_eq!(codes.first(), Some(&o.chars[&'(']), "{codes:?}");
+        assert_eq!(codes.last(), Some(&o.chars[&')']), "{codes:?}");
+        s.set_paragraph_text(0, &p.id, &new).unwrap();
+        let out = path.with_file_name("text-own-brackets-saved.pdf");
+        s.save(&out).unwrap();
+        assert_eq!(para(&crate::Session::open(&out).unwrap(), true).text, new);
+    }
+
+    #[test]
+    fn several_arabic_words_in_a_latin_own_line_are_in_bidi_order() {
+        let path = plex_page("text-own-ltr-arabic.pdf", &page_words(), 0.0, "abc def ghi", |_, _| {});
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, false);
+        // Kitab and yabit: fewer Arabic letters than Latin, so the line
+        // still reads left to right.
+        let new = format!("abc {} {} def ghi", page_word(0), page_word(2));
+        let (_, set) = s.block_for(0, &p.id, &new, None, |_| {});
+        let at = |w: &str| own_word(&set, w).0;
+        let xs = [at("abc"), at(&page_word(2)), at(&page_word(0)), at("def"), at("ghi")];
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "abc, then the Arabic right to left, then def: {xs:?}");
+        s.set_paragraph_text(0, &p.id, &new).unwrap();
+        let out = path.with_file_name("text-own-ltr-arabic-saved.pdf");
+        s.save(&out).unwrap();
+        let q = crate::Session::open(&out).unwrap().paragraphs(0).unwrap();
+        assert!(q.iter().any(|q| q.text == new && !q.style.rtl), "{:?}", q.iter().map(|q| &q.text).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn actual_text_wraps_only_words_that_would_read_wrong() {
+        // Salam's lam-alef mapped to lam alone, as some files map it; the
+        // page names it with /ActualText, as Chrome does.
+        let salam = ar(&[0x633, 0x644, 0x627, 0x645]);
+        let path = plex_page("text-own-actual.pdf", &format!("{} {salam}", page_words()), 0.0, "", |ops, fonts| {
+            let map = String::from_utf8(fonts[0].1.to_unicode.clone()).unwrap();
+            let line = map.lines().find(|l| l.ends_with("<06440627>")).expect("a lam-alef");
+            let code = line.split(' ').next().unwrap().to_string();
+            fonts[0].1.to_unicode = map.replace(line, &format!("{code} <0644>")).into_bytes();
+            let drawn = format!("{code} Tj");
+            assert!(ops.contains(&drawn), "{ops}");
+            *ops = ops.replace(&drawn, &format!("/Span <</ActualText <FEFF06440627>>> BDC {code} Tj EMC"));
+        });
+        let s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        assert!(p.text.ends_with(&salam), "{:?}", p.text);
+        let new = format!("{salam} {} {salam}", page_word(0));
+        let (e, _) = own_edit(&s, &p, &new);
+        let e = TextEdit { force: true, ..e };
+        let (ops, blocks) = written(&s, &e);
+        assert!(blocks.is_empty(), "nothing falls back: {blocks}");
+        let wrapped = "/Span <</ActualText <FEFF0633064406270645>>> BDC";
+        assert_eq!(ops.matches("BDC").count(), 2, "{ops}");
+        assert_eq!(ops.matches(wrapped).count(), 2, "{ops}");
+        assert_eq!(ops.matches("EMC").count(), 2, "{ops}");
+    }
+
+    #[test]
+    fn right_to_left_lines_start_at_the_right_edge() {
+        let text = (0..4).map(|_| page_words()).collect::<Vec<_>>().join(" ");
+        let path = plex_page("text-own-right-edge.pdf", &text, 130.0, "", |_, _| {});
+        let s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        assert!(p.lines.len() > 2, "{:?}", p.lines);
+        let (e, set) = s.block_for(0, &p.id, &p.text, None, |e| e.force = true);
+        let lines = own_lines(&set);
+        assert!(lines.len() > 2);
+        for (k, l) in lines.iter().enumerate() {
+            assert!(l.rtl);
+            let (x, w) = &l.words[0];
+            let indent = if k == 0 { e.style.indent } else { 0.0 };
+            let right = e.style.x + e.style.width - indent;
+            assert!((x + w.width - right).abs() < 0.01, "line {k}: {} against {right}", x + w.width);
+            assert!(l.words.iter().all(|(wx, _)| *wx <= *x + 0.01), "the first word is rightmost");
+        }
+    }
+
+    #[test]
+    fn invisible_bidi_marks_in_a_word_need_no_glyph() {
+        let (s, p) = arabic_session("text-own-bidi-marks.pdf", &page_words());
+        let kitab = page_word(0);
+        for mark in ['\u{200E}', '\u{200F}', '\u{61C}'] {
+            let cut = kitab.char_indices().nth(2).unwrap().0;
+            let marked = format!("{}{mark}{}", &kitab[..cut], &kitab[cut..]);
+            let new = format!("{} {marked} {}", page_word(1), page_word(2));
+            let (e, owns) = own_edit(&s, &p, &new);
+            let own = main_own(&owns, &e).expect("the own path");
+            let plain = own.shape(&kitab).expect("shaped");
+            let with = own.shape(&marked).expect("shaped with the mark");
+            let codes = |sh: &crate::textedit::fonts::own::OwnShaped| {
+                sh.shaped.glyphs.iter().map(|g| g.code).collect::<Vec<_>>()
+            };
+            assert_eq!(codes(&with), codes(&plain), "the mark has no glyph");
+            assert!(with.shaped.edges.iter().all(|e| marked.is_char_boundary(e.0) && e.0 < marked.len()));
+            let set = s.set_block(&page_content(&s.base, 0).unwrap(), &e, &owns, &mut || [true; 2]);
+            assert_eq!(own_word(&set, &marked).1, codes(&plain), "written without a glyph for it");
+            assert!(own_lines(&set)[0].text.contains(mark), "kept in the text");
+        }
+    }
+
+    #[test]
+    fn kerns_go_only_between_letter_bodies() {
+        use crate::textedit::breaks::{Looks, Piece, shaped_piece};
+        use crate::textedit::fonts::forms::{Shaped, ShapedGlyph};
+        use crate::textedit::fonts::own::OwnShaped;
+        let (s, p) = arabic_session("text-own-kerns.pdf", &page_words());
+        let (e, owns) = own_edit(&s, &p, &p.text.clone());
+        let own = owns.values().next().unwrap().clone();
+        let (a, b, m) = (1u32, 2u32, 3u32);
+        // Body a, its mark m, then body b; and b right after a.
+        let g = |code, x, body| ShapedGlyph { code, x, y: 0.0, body };
+        let with_mark = Shaped {
+            glyphs: vec![g(a, 0.0, true), g(m, 0.1, false), g(b, 0.5, true)],
+            advance: 1.0,
+            edges: Vec::new(),
+        };
+        let kerned = own_with(&own, |o| {
+            o.kerns.insert((a, b), 0.1);
+            o.kerns.insert((a, m), 0.3);
+            o.kerns.insert((m, b), 0.3);
+        });
+        let look = look_of_style(&e.style);
+        let fonts = [FontResolver::for_look(Some(kerned.clone()), &look, &p.text)];
+        let looks = [look];
+        let set = Looks { looks: &looks, fonts: &fonts, rtl: true };
+        let sh = OwnShaped { shaped: with_mark, reads_back: true };
+        let (piece, width) = shaped_piece(&sh, "ab", &|x| x.min(2), &kerned, &set, 0, (0.0, 0), &mut Vec::new());
+        let Piece::Own { glyphs, .. } = piece else { panic!() };
+        let size = e.style.size;
+        assert_eq!(glyphs[0].x, 0.0);
+        assert!((glyphs[1].x - 0.1 * size).abs() < 1e-4, "the mark does not move: {glyphs:?}");
+        assert!((glyphs[2].x - 0.6 * size).abs() < 1e-4, "b moves by a's kern with it: {glyphs:?}");
+        assert_eq!((glyphs[0].kern, glyphs[1].kern), (0.1, 0.0), "the kern is a's, before b");
+        assert!((width - 1.1 * size).abs() < 1e-4);
     }
 }

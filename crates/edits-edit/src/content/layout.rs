@@ -701,7 +701,10 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
             continue;
         }
         if g.part {
+            // Its ink is the line's: a word whose text one glyph carries
+            // (/ActualText) ends where its last glyph does.
             parts.push(k);
+            end = end.max(g.t + g.adv);
             continue;
         }
         if rtl_line && blank(&g.text) && on_letter(g) {
@@ -1893,6 +1896,17 @@ mod tests {
         assert_eq!(line.logical, "\u{628} x", "{:?}", unit_view(line));
         assert_eq!(line.units[0].glyphs.len(), 2, "the part and the letter");
         assert_eq!(line.units.last().unwrap().glyphs.len(), 1);
+    }
+
+    #[test]
+    fn a_line_ends_with_the_parts_of_a_spanned_word() {
+        // One /ActualText for a whole word: its text goes to one glyph, the
+        // others are parts, and the line still runs to the last of them.
+        let src = b"BT /F1 10 Tf 72 700 Td /Span <</ActualText <FEFF0628062A06440627>>> BDC (mmii) Tj EMC ET";
+        let l = lay(src);
+        let line = &l.lines[0];
+        let ink = line.bbox[2] - line.bbox[0];
+        assert!((line.end - line.start - ink).abs() < 1.0, "{} {} {ink}", line.start, line.end);
     }
 
     #[test]
