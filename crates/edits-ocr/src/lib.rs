@@ -191,7 +191,9 @@ impl Engine {
         self.ocr.as_mut().expect("loaded above").read_with_geometry(gray, options)
     }
 
-    /// Free the models, Arabic and English (they hold about 100 MB); the next read loads them again.
+    /// Free the models, Arabic and English (in Auto both are loaded: an Arabic
+    /// recogniser per thread and two English sessions, a few hundred MB while
+    /// reading); the next read loads them again.
     pub fn unload(&mut self) {
         self.ocr = None;
         self.latin = None;

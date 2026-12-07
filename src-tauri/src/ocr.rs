@@ -26,7 +26,10 @@ const DPI: f32 = 300.0;
 const COMMIT_EVERY: Duration = Duration::from_secs(4);
 /// ...or once this many pages are waiting.
 const COMMIT_PAGES: usize = 8;
-/// The models (about 100 MB) are freed after this long without work.
+/// The models are freed after this long without work. In Auto both sets are
+/// loaded (an Arabic recogniser per worker, up to 4, and the two English
+/// sessions); `edits-bench` sits at 180-250 MB between reads and peaks near
+/// 465 MB during one, PDFium included.
 const UNLOAD_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Deserialize)]

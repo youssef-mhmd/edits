@@ -48,9 +48,11 @@ When a page has no text, edits offers to recognise it. Recognition runs in the b
 
 Choose the **Language** before you start:
 
-- **Auto** (the default) reads Arabic, Persian and Urdu, and reads the lines that are in English as English. Words of English inside an Arabic sentence are still read as Arabic.
-- **Arabic** reads Arabic, Persian and Urdu only. It is a little faster than Auto.
-- **English** reads English and other text in Latin letters, with digits and punctuation.
+- **Auto** (the default) reads Arabic, Persian and Urdu, and reads the lines that are in English as English. Words of English inside an Arabic sentence are still read as Arabic. Auto reads every page in Arabic first and then reads the English lines again, so on English pages it is the slowest choice: about 7 seconds a page on a scan at 300 dpi.
+- **Arabic** reads Arabic, Persian and Urdu only. On Arabic pages it is a little faster than Auto.
+- **English** reads English and other text in Latin letters, with digits and punctuation. For a document that is all in English, choose **English**: it is about twice as fast as Auto (about 4 seconds a page).
+
+The dialog remembers the language you chose last. Choose English once and later reads use it too, until you choose another.
 
 If the English models are not installed, the dialog says so and Arabic still works.
 
