@@ -20,6 +20,10 @@
 //!    text set exactly (presentation forms as letters, runs of white space
 //!    as one space; nothing else folded), and PDFium's text of the page (the engine's) holds every
 //!    inserted word. Gate: at least 99% of paragraphs, for each.
+//! 4. **Page words.** Every word of a joining script a sampled page drew
+//!    wholly in one of the file's fonts is set again by the forms learned
+//!    from that page (`Session::page_word_shapes`); those it cannot set are
+//!    listed as `unlearned`. Gate: all of them.
 //!
 //! One line per paragraph (`file page id words own/total fidelity same/own
 //! ok|DIFF roundtrip ok|MISS`), totals per file and over all. Exits non-zero
@@ -341,6 +345,10 @@ struct Total {
     rt_text: usize,
     rt_pdfium: usize,
     errors: usize,
+    /// Words of joining scripts the pages drew wholly in one of the file's
+    /// fonts, and of those the ones its forms learned from the page set.
+    page_words: usize,
+    page_shaped: usize,
 }
 
 impl Total {
@@ -367,6 +375,8 @@ impl Total {
         self.rt_text += o.rt_text;
         self.rt_pdfium += o.rt_pdfium;
         self.errors += o.errors;
+        self.page_words += o.page_words;
+        self.page_shaped += o.page_shaped;
     }
 
     fn line(&self) -> String {
@@ -374,7 +384,7 @@ impl Total {
             if b == 0 { "n/a".to_string() } else { format!("{:.1}%", 100.0 * a as f64 / b as f64) }
         };
         format!(
-            "{} paragraphs; own words {}/{} ({}); fidelity {}/{} ({}), {}/{} Arabic words reached the own path ({}); round trip text {}/{} ({}), PDFium {}/{} ({}); {} errors",
+            "{} paragraphs; own words {}/{} ({}); fidelity {}/{} ({}), {}/{} Arabic words reached the own path ({}); round trip text {}/{} ({}), PDFium {}/{} ({}); page words shaped {}/{} ({}); {} errors",
             self.paras,
             self.own,
             self.words,
@@ -391,6 +401,9 @@ impl Total {
             self.rt_pdfium,
             self.paras,
             pc(self.rt_pdfium, self.paras),
+            self.page_shaped,
+            self.page_words,
+            pc(self.page_shaped, self.page_words),
             self.errors,
         )
     }
@@ -413,6 +426,7 @@ impl Total {
         gate("fidelity floor (words on the own path)", share(self.fid_own, self.fid_all), FIDELITY_FLOOR);
         gate("round trip (text)", share(self.rt_text, self.paras), ROUNDTRIP_GATE);
         gate("round trip (PDFium)", share(self.rt_pdfium, self.paras), ROUNDTRIP_GATE);
+        gate("page words shaped", share(self.page_shaped, self.page_words), 1.0);
         if self.errors > 0 {
             out.push(format!("{} paragraphs or files could not be measured", self.errors));
         }
@@ -458,7 +472,7 @@ pub fn run(args: &[PathBuf]) -> Res<bool> {
                     total.errors += 1;
                 }
             }
-            if total.paras > 0 || total.errors > 0 {
+            if total.paras > 0 || total.errors > 0 || total.page_words > 0 {
                 println!("total {name}: {}", total.line());
             }
             if *is_gated { gated.sum(&total) } else { info.sum(&total) }
@@ -492,6 +506,15 @@ fn file(engine: &Engine, path: &Path, name: &str, tmp: &Path, total: &mut Total)
     let step = n.div_ceil(MAX_PAGES).max(1);
     let cx = Ctx { engine, path, pw: &pw, before: &before, tmp };
     for page in (0..n).step_by(step as usize) {
+        // Every word the page drew in a font must be set again by the forms
+        // learned from the page.
+        for (font, word, shaped) in s.page_word_shapes(page).unwrap_or_default() {
+            total.page_words += 1;
+            total.page_shaped += shaped as usize;
+            if !shaped {
+                println!("{name} {} unlearned {font} {word:?}", page + 1);
+            }
+        }
         let Ok(list) = s.paragraphs(page) else { continue };
         for p in
             list.iter().filter(|p| p.refused.is_none() && !p.scan && p.style.rtl && arabic_words(&p.text).len() >= 3)
@@ -626,6 +649,8 @@ mod tests {
             rt_text: 50,
             rt_pdfium: 50,
             errors: 0,
+            page_words: 400,
+            page_shaped: 400,
         }
     }
 
@@ -634,6 +659,9 @@ mod tests {
         assert!(passing().failures().is_empty());
         let few = Total { paras: 39, rt_text: 39, rt_pdfium: 39, ..passing() };
         assert!(few.failures().iter().any(|f| f.contains("fewer than 40")));
+        // Every word a page drew in a font must shape from its learned forms.
+        let gap = Total { page_shaped: 399, ..passing() };
+        assert!(gap.failures().iter().any(|f| f.contains("page words shaped")));
         let err = Total { errors: 1, ..passing() };
         assert!(!err.failures().is_empty());
         // 5 of 100 Arabic words on the own path: fidelity 5/5 is not enough.

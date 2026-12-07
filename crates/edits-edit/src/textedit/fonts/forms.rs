@@ -209,8 +209,11 @@ impl<K: std::hash::Hash + Eq, V> Tally<K, V> {
     }
 }
 
+/// A ligature's letters and forms, a letter's place in it and its marks.
+type LigMark = (Vec<(char, Form)>, usize, Vec<char>);
+
 /// A font's Arabic letter forms as one page draws them.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct FormTable {
     letters: HashMap<(char, Form), FormEntry>,
     /// Lam-alef ligatures by the alef and the ligature's form.
@@ -223,6 +226,20 @@ pub struct FormTable {
     /// of their own, by the lam's form and the alef: only then may a
     /// lam-alef with no learned ligature be drawn as two letters.
     lam_alef_apart: std::collections::HashSet<(Form, char)>,
+    /// Other ligatures the page drew (Traditional Arabic's noon-khah, Cairo's
+    /// lam-yeh), by their letters and forms in logical order.
+    ligatures: HashMap<Vec<(char, Form)>, FormEntry>,
+    /// Two marks drawn as one glyph (shadda with fatha), by the pair
+    /// (`pair`), and the glyph's origin from its letter's first glyph.
+    mark_pairs: HashMap<[char; 2], u32>,
+    pair_offsets: HashMap<(char, Form, [char; 2]), (f32, f32)>,
+    /// Marks on a ligature's letters as the page drew them: by the
+    /// ligature, the letter's place in it and its marks, the one glyph's
+    /// origin from the ligature's.
+    lig_marks: HashMap<LigMark, (f32, f32)>,
+    /// Words of joining scripts the page drew wholly in this font, as
+    /// read (logical order): a table must set each of them.
+    page_words: std::collections::HashSet<String>,
 }
 
 const LAM: char = '\u{644}';
@@ -242,6 +259,14 @@ impl FormTable {
         let mut marks = Tally::new();
         let mut offsets = Tally::new();
         let mut apart = std::collections::HashSet::new();
+        let mut ligatures = Tally::new();
+        let mut mark_pairs = Tally::new();
+        let mut pair_offsets = Tally::new();
+        // Letters drawn with their marks as parts of one span (Chrome): told
+        // apart once the letter's own glyphs or the marks' codes are known.
+        // By the letters (one, or a ligature's) and their forms.
+        let mut pending: Vec<(Vec<(char, Form)>, UnitGlyphs)> = Vec::new();
+        let mut page_words = std::collections::HashSet::new();
         // A mark's offset is compared more tightly than an entry's (0.1% of
         // the size): it is one number per letter and mark, and the most
         // common one is the producer's own placement.
@@ -250,6 +275,7 @@ impl FormTable {
             if line.invisible || !line.logical.chars().any(|ch| joining(ch) != Joining::None) {
                 continue;
             }
+            drawn_words(c, line, font, &mut page_words);
             let chars: Vec<(usize, char)> = line.logical.char_indices().collect();
             let word: Vec<char> = chars.iter().map(|c| c.1).collect();
             let forms = forms(&word);
@@ -263,6 +289,17 @@ impl FormTable {
                     .filter(|&i| !is_mark(chars[i].1))
                     .collect();
                 let own = u.body_text.chars().find_map(presentation_form);
+                if !u.body_marks.is_empty() {
+                    let key: Option<Vec<(char, Form)>> = match base[..] {
+                        [i] => own.or(forms[i]).map(|f| vec![(chars[i].1, f)]),
+                        [i, j] if chars[i].1 == LAM && is_alef(chars[j].1) => None,
+                        _ => base.iter().map(|&i| Some((chars[i].1, forms[i]?))).collect(),
+                    };
+                    if let Some(key) = key.filter(|k| !k.is_empty()) {
+                        pending.push((key, u));
+                    }
+                    continue;
+                }
                 match base[..] {
                     [i] => {
                         let letter = chars[i].1;
@@ -270,6 +307,10 @@ impl FormTable {
                         for &(m, code, off) in &u.marks {
                             marks.add(m, code, |a, b| a == b);
                             offsets.add((letter, form, m), off, near);
+                        }
+                        for &(p, code, off) in &u.pairs {
+                            mark_pairs.add(p, code, |a, b| a == b);
+                            pair_offsets.add((letter, form, p), off, near);
                         }
                         letters_t.add((letter, form), u.entry, FormEntry::same);
                         alone.push((i, form));
@@ -289,6 +330,16 @@ impl FormTable {
                         }
                         lam_alef.add((chars[j].1, form), u.entry, FormEntry::same);
                     }
+                    [_, _, ..] => {
+                        let key: Option<Vec<(char, Form)>> =
+                            base.iter().map(|&i| Some((chars[i].1, forms[i]?))).collect();
+                        if let Some(key) = key {
+                            for &(m, code, _) in &u.marks {
+                                marks.add(m, code, |a, b| a == b);
+                            }
+                            ligatures.add(key, u.entry, FormEntry::same);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -304,15 +355,109 @@ impl FormTable {
                 }
             }
         }
+        let (mut letters, mut marks, mut mark_offsets) = (letters_t.best(), marks.best(), offsets.best());
+        let (mut mark_pairs, mut pair_offsets) = (mark_pairs.best(), pair_offsets.best());
+        let mut ligatures = ligatures.best();
+        let mut lig_marks = HashMap::new();
+        // Each round may teach what the next needs (a mark's code, a letter's dots).
+        for _ in 0..4 {
+            let before = pending.len();
+            pending.retain(|(key, u)| {
+                // A letter's marks get their offsets; a ligature's are centred.
+                let one = match key[..] {
+                    [lf] => Some(lf),
+                    _ => None,
+                };
+                let known = match one {
+                    Some(lf) => letters.get(&lf),
+                    None => ligatures.get(key),
+                };
+                let Some((entry, found)) = split_marks(u, known, &marks, &mark_pairs) else { return true };
+                // Which of a ligature's letters each mark follows in its text.
+                let mut after = HashMap::new();
+                let mut n = 0usize;
+                for ch in crate::content::layout::letters(&u.body_text).chars() {
+                    if is_mark(ch) {
+                        after.entry(ch).or_insert(n.saturating_sub(1));
+                    } else {
+                        n += 1;
+                    }
+                }
+                for (ms, code, off) in found {
+                    if one.is_none()
+                        && let Some(&t) = after.get(&ms[0])
+                    {
+                        let mut seq = ms.clone();
+                        seq.sort_unstable();
+                        lig_marks.entry((key.clone(), t, seq)).or_insert(off);
+                    }
+                    match ms[..] {
+                        [m] => {
+                            marks.entry(m).or_insert(code);
+                            if let Some((l, f)) = one {
+                                mark_offsets.entry((l, f, m)).or_insert(off);
+                            }
+                        }
+                        [a, b] => {
+                            mark_pairs.entry(pair(a, b)).or_insert(code);
+                            if let Some((l, f)) = one {
+                                pair_offsets.entry((l, f, pair(a, b))).or_insert(off);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                match one {
+                    Some(lf) => letters.entry(lf).or_insert(entry),
+                    None => ligatures.entry(key.clone()).or_insert(entry),
+                };
+                false
+            });
+            if pending.len() == before {
+                break;
+            }
+        }
         let t = FormTable {
-            letters: letters_t.best(),
+            letters,
             lam_alef: lam_alef.best(),
-            marks: marks.best(),
-            mark_offsets: offsets.best(),
+            marks,
+            mark_offsets,
             lam_alef_apart: apart,
+            ligatures,
+            lig_marks,
+            mark_pairs,
+            pair_offsets,
+            page_words,
         };
         let empty = t.letters.is_empty() && t.lam_alef.is_empty() && t.marks.is_empty();
         (!empty).then_some(t)
+    }
+
+    /// The longest learned ligature for the letters of `clusters` from
+    /// its start, with how many it takes.
+    fn ligature_at<'t>(
+        &'t self,
+        clusters: &[(usize, Vec<char>)],
+        cs: &[(usize, char)],
+        fs: &[Option<Form>],
+    ) -> Option<(Vec<(char, Form)>, &'t FormEntry)> {
+        let most = self.ligatures.keys().map(Vec::len).max()?.min(clusters.len());
+        (2..=most).rev().find_map(|n| {
+            let key: Vec<(char, Form)> =
+                clusters[..n].iter().map(|(i, _)| Some((cs[*i].1, fs[*i]?))).collect::<Option<_>>()?;
+            let e = self.ligatures.get(&key)?;
+            Some((key, e))
+        })
+    }
+
+    /// The words of joining scripts the page drew wholly in this font.
+    pub fn page_words(&self) -> impl Iterator<Item = &str> {
+        self.page_words.iter().map(String::as_str)
+    }
+
+    /// Whether the page drew `word` wholly in this font.
+    pub fn drew(&self, word: &str) -> bool {
+        self.page_words.contains(word)
     }
 
     pub fn entry(&self, letter: char, form: Form) -> Option<&FormEntry> {
@@ -378,6 +523,35 @@ impl FormTable {
             let (i, ref marks) = clusters[k];
             let (start, ch) = cs[i];
             let level = level_at(start);
+            // A ligature the page drew for these letters in these forms.
+            if let Some((key, lig)) = self.ligature_at(&clusters[k..], &cs, &fs) {
+                let n = key.len();
+                let mut p = Piece::of(lig, level);
+                // Right to left, the first letter is the right end.
+                let share = 1.0 / n as f32;
+                for (t, (ci, ms)) in clusters[k..k + n].iter().enumerate() {
+                    let span = (1.0 - share * (t + 1) as f32, 1.0 - share * t as f32);
+                    p.clusters.push((cs[*ci].0, span.0, span.1));
+                    // Marks as the page drew them on this ligature's letter.
+                    let mut seq = ms.clone();
+                    seq.sort_unstable();
+                    let drawn = self.lig_marks.get(&(key.clone(), t, seq)).and_then(|&(dx, dy)| {
+                        let code = match ms[..] {
+                            [m] => self.mark(m)?,
+                            [a, b] => *self.mark_pairs.get(&pair(a, b))?,
+                            _ => return None,
+                        };
+                        Some(FormGlyph { code, dx, dy })
+                    });
+                    match drawn {
+                        Some(g) => p.glyphs.push(g),
+                        None => p.add_marks(self, ms, None, span, mark_ink)?,
+                    }
+                }
+                pieces.push(p);
+                k += n;
+                continue;
+            }
             // Lam then an alef (no ZWNJ between): the ligature, when the
             // page drew one; else two letters only when the page drew this
             // lam form before this alef as two glyphs. Otherwise the word
@@ -466,6 +640,16 @@ impl FormTable {
     }
 }
 
+#[cfg(test)]
+impl FormTable {
+    /// This table without the form `form` of `letter`.
+    pub(crate) fn without(&self, letter: char, form: Form) -> FormTable {
+        let mut t = self.clone();
+        t.letters.remove(&(letter, form));
+        t
+    }
+}
+
 /// A word set by `FormTable::shape`: glyphs in visual order, left to
 /// right, and per cluster (a base letter with its marks; a lam-alef
 /// ligature is two) its byte start in the word and its left and right
@@ -517,12 +701,23 @@ impl Piece {
         span: (f32, f32),
         mark_ink: &dyn Fn(u32) -> Option<(f32, f32)>,
     ) -> Option<()> {
-        for &m in marks {
+        let mut i = 0;
+        while i < marks.len() {
+            let m = marks[i];
+            i += 1;
             if matches!(m, '\u{200C}' | '\u{200D}') {
                 continue;
             }
-            let code = t.mark(m)?;
-            let (dx, dy) = match base.and_then(|(l, f)| t.mark_offset(l, f, m)) {
+            // Two marks the page drew as one glyph.
+            let two = marks.get(i).map(|&n| pair(m, n)).and_then(|p| Some((p, *t.mark_pairs.get(&p)?)));
+            let (code, learned) = match two {
+                Some((p, code)) => {
+                    i += 1;
+                    (code, base.and_then(|(l, f)| t.pair_offsets.get(&(l, f, p)).copied()))
+                }
+                None => (t.mark(m)?, base.and_then(|(l, f)| t.mark_offset(l, f, m))),
+            };
+            let (dx, dy) = match learned {
                 Some(o) => o,
                 None => {
                     let (x0, x1) = mark_ink(code)?;
@@ -536,6 +731,34 @@ impl Piece {
     }
 }
 
+/// Adds to `out` each word of `line` (between white space) that holds a
+/// joining letter and whose glyphs are all in font `font`.
+fn drawn_words(c: &PageContent, line: &Line, font: Ref, out: &mut std::collections::HashSet<String>) {
+    let in_font = |j: usize| {
+        line.glyphs
+            .get(j)
+            .is_some_and(|r| matches!(c.elements.get(r.el), Some(Element::Text(run)) if run.font.dict == Some(font)))
+    };
+    let text = &line.logical;
+    let mut at = 0;
+    for word in text.split(char::is_whitespace) {
+        let start = text[at..].find(word).map_or(at, |k| at + k);
+        let end = start + word.len();
+        at = end;
+        if word.is_empty() || !word.chars().any(|ch| matches!(joining(ch), Joining::Dual | Joining::Right)) {
+            continue;
+        }
+        let units: Vec<_> = line.units.iter().filter(|u| u.range.start < end && u.range.end > start).collect();
+        let whole = units.iter().all(|u| u.range.start >= start && u.range.end <= end);
+        if whole
+            && !units.is_empty()
+            && units.iter().all(|u| !u.glyphs.is_empty() && u.glyphs.iter().all(|&j| in_font(j)))
+        {
+            out.insert(word.to_string());
+        }
+    }
+}
+
 /// Copies of one glyph closer than this (a share of the size) are one
 /// glyph drawn twice for fake bold.
 const BOLD_COPY: f32 = 0.05;
@@ -543,6 +766,13 @@ const BOLD_COPY: f32 = 0.05;
 /// A unit's glyphs as learning reads them.
 struct UnitGlyphs {
     entry: FormEntry,
+    /// Each glyph's width (as `entry.glyphs`), as a share of the size.
+    widths: Vec<f32>,
+    /// Marks the body's text names (a span over a letter and its marks,
+    /// Chrome's): its parts then hold the marks' glyphs too.
+    body_marks: Vec<char>,
+    /// Two marks drawn as one glyph: the pair, code and offset.
+    pairs: Vec<([char; 2], u32, (f32, f32))>,
     /// The body glyph's own text (a presentation form says its form).
     body_text: String,
     /// Each mark: its character, code and offset from the body.
@@ -578,9 +808,9 @@ fn read_unit(c: &PageContent, line: &Line, idx: &[usize], font: Ref) -> Option<U
         if g.part || mark_of(g).is_some() {
             continue;
         }
-        // No text, or a letter drawn with its mark in one glyph (that
-        // glyph would bring the mark wherever the letter goes).
-        if g.text.is_empty() || letters(&g.text).chars().any(is_mark) {
+        // No text. A letter named with its marks is told apart later
+        // (`split_marks`): one drawn with its mark in one glyph is not.
+        if g.text.is_empty() {
             return None;
         }
         match body {
@@ -589,7 +819,26 @@ fn read_unit(c: &PageContent, line: &Line, idx: &[usize], font: Ref) -> Option<U
             Some(_) => return None,
         }
     }
-    let (brun, b) = body?;
+    // The marks a glyph's code stands for in the font's own map.
+    let font_marks = |run: &TextRun, g: &Glyph| -> Option<Vec<char>> {
+        let t = letters(&run.font.text(g.code)?);
+        (!t.is_empty() && t.chars().all(is_mark)).then(|| t.chars().collect())
+    };
+    let (orun, orig) = body?;
+    // The text goes to the widest glyph of a span: a mark wider than its
+    // letter takes it. The letter is then the one part that is no mark.
+    let (brun, b) = match font_marks(orun, orig) {
+        Some(_) => {
+            let letters: Vec<&(&TextRun, &Glyph)> =
+                gs.iter().filter(|(r, g)| g.part && font_marks(r, g).is_none()).collect();
+            match letters[..] {
+                [&(r, g)] => (r, g),
+                _ => return None,
+            }
+        }
+        None => (orun, orig),
+    };
+    let is_part = |g: &Glyph| (g.part && !std::ptr::eq(g, b)) || (!std::ptr::eq(b, orig) && std::ptr::eq(g, orig));
     let (dir, size) = (line.dir, brun.size);
     if !dir[0].is_finite() || !dir[1].is_finite() {
         return None;
@@ -600,20 +849,36 @@ fn read_unit(c: &PageContent, line: &Line, idx: &[usize], font: Ref) -> Option<U
     };
     let width = |run: &TextRun, g: &Glyph| run.font.width(g.code) as f32;
     let mut glyphs = vec![FormGlyph { code: b.code, dx: 0.0, dy: 0.0 }];
+    let mut widths = vec![width(brun, b)];
     let mut advance = width(brun, b);
     let mut marks = Vec::new();
+    let mut pairs = Vec::new();
     for &(run, g) in &gs {
         let (dx, dy) = off(g);
         if !dx.is_finite() || !dy.is_finite() {
             return None;
         }
-        if g.part {
+        if is_part(g)
+            && let Some(ms) = font_marks(run, g)
+        {
+            // A part the font's map names a mark (Chrome draws a letter's
+            // marks inside its span): one mark, or two in one glyph.
+            match ms[..] {
+                [m] if !marks.iter().any(|&(n, code, _)| n == m && code == g.code) => marks.push((m, g.code, (dx, dy))),
+                [a, b] if !pairs.iter().any(|&(p, code, _)| p == pair(a, b) && code == g.code) => {
+                    pairs.push((pair(a, b), g.code, (dx, dy)))
+                }
+                [_] | [_, _] => {}
+                _ => return None,
+            }
+        } else if is_part(g) {
             // A dot drawn again a hair away (fake bold) is the same dot.
             let copy = glyphs[1..]
                 .iter()
                 .any(|o| o.code == g.code && (o.dx - dx).abs() < BOLD_COPY && (o.dy - dy).abs() < BOLD_COPY);
             if !copy {
                 glyphs.push(FormGlyph { code: g.code, dx, dy });
+                widths.push(width(run, g));
                 advance = advance.max(width(run, g));
             }
         } else if let Some(m) = mark_of(g)
@@ -626,7 +891,103 @@ fn read_unit(c: &PageContent, line: &Line, idx: &[usize], font: Ref) -> Option<U
     if !advance.is_finite() {
         return None;
     }
-    Some(UnitGlyphs { entry: FormEntry { glyphs, advance }, body_text: b.text.clone(), marks })
+    // Marks the body's text names that no glyph found above draws: parts
+    // whose map says nothing, told apart later (`split_marks`).
+    let mut body_marks: Vec<char> = letters(&orig.text).chars().filter(|&m| is_mark(m)).collect();
+    let drawn = marks.iter().map(|m| m.0).chain(pairs.iter().flat_map(|p| p.0));
+    for m in drawn {
+        match body_marks.iter().position(|&n| n == m) {
+            Some(k) => {
+                body_marks.remove(k);
+            }
+            // A mark drawn that the text does not name.
+            None if letters(&orig.text).chars().any(is_mark) => return None,
+            None => {}
+        }
+    }
+    Some(UnitGlyphs {
+        entry: FormEntry { glyphs, advance },
+        widths,
+        body_text: orig.text.clone(),
+        body_marks,
+        marks,
+        pairs,
+    })
+}
+
+/// Two marks as one key, in canonical order.
+fn pair(a: char, b: char) -> [char; 2] {
+    if a <= b { [a, b] } else { [b, a] }
+}
+
+/// A letter drawn with its marks as parts of one span: its own entry (body
+/// and dots) and each mark, or two marks drawn as one glyph, with its code
+/// and offset from the body. The parts that are marks are those with the
+/// marks' known codes (`codes`, `pair_codes`), and beyond the letter's
+/// known dots (`known`, the same body) the one or two marks left. None
+/// while it cannot be told.
+#[allow(clippy::type_complexity)]
+fn split_marks(
+    u: &UnitGlyphs,
+    known: Option<&FormEntry>,
+    codes: &HashMap<char, u32>,
+    pair_codes: &HashMap<[char; 2], u32>,
+) -> Option<(FormEntry, Vec<(Vec<char>, u32, (f32, f32))>)> {
+    let body = u.entry.glyphs.first()?;
+    let mut parts: Vec<(FormGlyph, f32)> =
+        u.entry.glyphs.iter().cloned().zip(u.widths.iter().copied()).skip(1).collect();
+    let take = |code: u32, parts: &mut Vec<(FormGlyph, f32)>| {
+        let at = parts.iter().position(|(g, _)| g.code == code)?;
+        Some(parts.remove(at))
+    };
+    let known = known.filter(|e| e.glyphs[0].code == body.code);
+    if let Some(e) = known {
+        for d in &e.glyphs[1..] {
+            take(d.code, &mut parts)?;
+        }
+    }
+    let mut found = Vec::new();
+    let mut left: Vec<char> = u.body_marks.clone();
+    // Pairs first, then single marks, by the codes already known.
+    let mut known_pairs: Vec<(&[char; 2], &u32)> = pair_codes.iter().collect();
+    known_pairs.sort_unstable();
+    for (p, &c) in known_pairs {
+        let (Some(a), Some(b)) = (left.iter().position(|&m| m == p[0]), left.iter().position(|&m| m == p[1])) else {
+            continue;
+        };
+        if a == b {
+            continue;
+        }
+        if let Some((g, _)) = take(c, &mut parts) {
+            found.push((p.to_vec(), c, (g.dx, g.dy)));
+            left.retain(|&m| m != p[0] && m != p[1]);
+        }
+    }
+    let mut unknown = Vec::new();
+    for m in left {
+        match codes.get(&m).and_then(|&c| Some((c, take(c, &mut parts)?))) {
+            Some((c, (g, _))) => found.push((vec![m], c, (g.dx, g.dy))),
+            None => unknown.push(m),
+        }
+    }
+    match known {
+        Some(e) => {
+            match (&unknown[..], &parts[..]) {
+                ([], []) => {}
+                ([m], [(g, _)]) => found.push((vec![*m], g.code, (g.dx, g.dy))),
+                ([a, b], [(g, _)]) => found.push((pair(*a, *b).to_vec(), g.code, (g.dx, g.dy))),
+                _ => return None,
+            }
+            Some((e.clone(), found))
+        }
+        None if unknown.is_empty() => {
+            let advance = parts.iter().map(|p| p.1).fold(u.widths[0], f32::max);
+            let mut glyphs = vec![body.clone()];
+            glyphs.extend(parts.into_iter().map(|p| p.0));
+            Some((FormEntry { glyphs, advance }, found))
+        }
+        None => None,
+    }
 }
 
 #[cfg(test)]
@@ -1059,6 +1420,49 @@ mod tests {
         let t = learn(&line(&[&[("a", "\u{FEE0}\u{FE8E}")]]));
         assert_eq!(t.lam_alef(ALEF, Form::Final).map(|e| e.glyphs[0].code), Some('a' as u32));
         assert!(t.lam_alef(ALEF, Form::Isolated).is_none());
+    }
+
+    /// Codes of `word` shaped by `t`, left to right.
+    fn shaped_codes(t: &FormTable, word: &str) -> Option<Vec<u32>> {
+        shape_with(t, word, &no_chars()).map(|s| codes(&s))
+    }
+
+    #[test]
+    fn marks_spanned_with_their_letter_are_told_from_its_dots() {
+        // Chrome: beh drawn alone (m), then beh with fatha (mi) and with
+        // fatha and shadda in one glyph (ml), each one span whose text is
+        // the letter and its marks.
+        let (beh, fatha, both) = (s(BEH), format!("{BEH}{FATHA}"), format!("{BEH}{FATHA}{SHADDA}"));
+        let t = learn(&line(&[&[("m", &beh)], &[("mi", &fatha)], &[("ml", &both)]]));
+        assert_eq!(t.mark(FATHA), Some('i' as u32));
+        assert_eq!(t.mark_pairs.get(&pair(FATHA, SHADDA)), Some(&('l' as u32)));
+        assert_eq!(code(&t, BEH, Form::Isolated), Some('m' as u32), "the letter's entry has no mark");
+        assert_eq!(t.entry(BEH, Form::Isolated).unwrap().glyphs.len(), 1);
+        // Every word the page drew is set again.
+        for w in t.page_words() {
+            assert!(shaped_codes(&t, w).is_some(), "{w:?}");
+        }
+        assert_eq!(shaped_codes(&t, &both), Some(vec!['m' as u32, 'l' as u32]));
+    }
+
+    #[test]
+    fn a_letter_seen_only_with_its_mark_is_learned_once_the_mark_is_known() {
+        // Teh has no word of its own: fatha's code comes from beh.
+        let src = line(&[&[("m", &s(BEH))], &[("mi", &format!("{BEH}{FATHA}"))], &[("di", &format!("{TEH}{FATHA}"))]]);
+        let t = learn(&src);
+        assert_eq!(code(&t, TEH, Form::Isolated), Some('d' as u32));
+        assert_eq!(t.entry(TEH, Form::Isolated).unwrap().glyphs.len(), 1, "the mark is not a dot");
+    }
+
+    #[test]
+    fn ligatures_other_than_lam_alef_are_learned_and_used() {
+        // Noon and khah drawn as one glyph (w), then beh final (d).
+        let (noon, khah) = (char::from_u32(0x646).unwrap(), char::from_u32(0x62E).unwrap());
+        let nk: String = [noon, khah].iter().collect();
+        let t = learn(&line(&[&[("w", &nk), ("d", &s(BEH))]]));
+        let word: String = [noon, khah, BEH].iter().collect();
+        assert!(t.drew(&word));
+        assert_eq!(shaped_codes(&t, &word), Some(vec!['d' as u32, 'w' as u32]));
     }
 
     #[test]
