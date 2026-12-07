@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use super::ocr::{OcrLayer, OcrWord};
 use super::pages::PageSrc;
-use super::text::{OrigLine, ParaStyle, Paragraph, TextEdit, arabic_family, family_for};
+use super::text::{OrigLine, ParaStyle, Paragraph, TextEdit};
 use super::{EditError, Session};
 use crate::content::layout::reading_order;
+use crate::textedit::fonts::installed::{arabic_family, family_for};
 
 /// How an edit on a scan covers what it replaces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,7 +126,7 @@ fn line_box(boxes: &[[f32; 4]], words: &[usize]) -> [f32; 4] {
 /// recognised box runs from the tallest letters to the deepest), the size
 /// and baseline; the font, of those installed, that sets the old text
 /// closest to the line's width; then the size fitted to that width.
-pub(super) fn scan_style(lines: &[[f32; 4]], text: &str, ink: [f32; 3], look: Option<&ScanLook>) -> ParaStyle {
+pub(crate) fn scan_style(lines: &[[f32; 4]], text: &str, ink: [f32; 3], look: Option<&ScanLook>) -> ParaStyle {
     let rtl = text.chars().filter(|c| crate::content::layout::is_rtl(*c)).count() * 2 > text.chars().count();
     let mut heights: Vec<f32> = lines.iter().map(|b| b[3] - b[1]).collect();
     heights.sort_by(f32::total_cmp);
@@ -261,17 +262,29 @@ impl Session {
             .into_iter()
             .enumerate()
             .filter(|(_, l)| !l.text.is_empty())
-            .map(|(i, l)| Paragraph {
-                id: format!("ocr{k}.{i}"),
-                style: scan_style(&[l.bbox], &l.text, [0.0; 3], None),
-                text: l.text,
-                bbox: l.bbox,
-                refused: None,
-                substitute: None,
-                own_chars: None,
-                mixed: false,
-                scan: true,
-                edited: false,
+            .map(|(i, l)| {
+                let style = scan_style(&[l.bbox], &l.text, [0.0; 3], None);
+                let one = [crate::textedit::spans::Span {
+                    end: l.text.len(),
+                    look: crate::textedit::spans::look_of_style(&style),
+                }];
+                let (spans, _) = super::text::span_views(&l.text, &one);
+                Paragraph {
+                    id: format!("ocr{k}.{i}"),
+                    style,
+                    lines: vec![super::ParaLine { key: format!("ocr{k}.{i}"), bbox: l.bbox }],
+                    text: l.text,
+                    bbox: l.bbox,
+                    refused: None,
+                    substitute: None,
+                    own_chars: None,
+                    own_words: false,
+                    mixed: false,
+                    scan: true,
+                    edited: false,
+                    unsure: Vec::new(),
+                    spans,
+                }
             })
             .collect()
     }
@@ -330,11 +343,17 @@ impl Session {
                     glyphs: Vec::new(),
                     forced: false,
                     bbox: line.bbox,
+                    looks: Vec::new(),
+                    char_looks: Vec::new(),
                 }],
                 text,
                 style: scan_style(&[line.bbox], &line.text, ink, Some(look)),
                 orig_style: None,
                 scan: Some(ScanCover { rects: ink_cover(look), background }),
+                spans: Vec::new(),
+                rtl_own: true,
+                hole: false,
+                force: false,
             });
         } else {
             // Invisible text in the file over a scan.
@@ -353,6 +372,10 @@ impl Session {
                     rects: if boxes.len() == 1 { ink_cover(look) } else { covers(&boxes) },
                     background,
                 }),
+                spans: Vec::new(),
+                rtl_own: true,
+                hole: false,
+                force: false,
             });
         }
         self.text_lists.push(Arc::new(edits));
@@ -399,6 +422,11 @@ mod tests {
         s.set_page_text(1, vec![(0, layer)]).unwrap();
         let lines = s.paragraphs(0).unwrap().into_iter().filter(|p| p.scan).collect::<Vec<_>>();
         assert_eq!(lines.len(), 2);
+        // Each recognised line is one line the interface can point at.
+        for p in &lines {
+            assert_eq!(p.lines.len(), 1, "{}", p.text);
+            assert_eq!((p.lines[0].key.as_str(), p.lines[0].bbox), (p.id.as_str(), p.bbox));
+        }
         let first = lines.iter().find(|p| p.text == "سلام").unwrap().id.clone();
         let look = ScanLook {
             paper: [0.9, 0.9, 0.85],
@@ -409,7 +437,10 @@ mod tests {
         };
         s.set_scan_text(0, &first, "سلامٌ", &look).unwrap();
         let now = s.paragraphs(0).unwrap();
-        assert!(now.iter().any(|p| p.edited && p.text == "سلامٌ"));
+        assert!(
+            now.iter().any(|p| p.edited && p.text == "سلامٌ" && p.lines.len() == 1),
+            "a correction can be opened again"
+        );
         assert_eq!(now.iter().filter(|p| p.scan && !p.edited).count(), 1, "the other line is still recognised");
         assert!(!s.order()[0].ocr.is_some_and(|k| ocr_lines(&s.ocr[k as usize]).iter().any(|l| l.text == "سلام")));
         // One undo step brings the line back, recognised.

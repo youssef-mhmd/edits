@@ -1,0 +1,7 @@
+[
+  {"call": "open", "args": {"path": "${repo}/corpus/files/real/dummy.pdf"}, "save": "a"},
+  {"ui": {"eval": "document.querySelector('.tab-close').click()", "wait": 500}},
+  {"ui": {"log": "document.querySelectorAll('.tab').length"}},
+  {"call": "status", "args": {"tab": "${a.tab}"}, "expect": {"error": "tab"}},
+  {"call": "go_to", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"error": "tab"}}
+]

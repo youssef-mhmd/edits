@@ -14,6 +14,11 @@ Urdu Wikipedia and Wikisource by their contributors (CC BY-SA 4.0), scans of pub
 books from Wikimedia Commons, and the Tanzil Quran text (Tanzil Project, CC BY 3.0,
 https://tanzil.net). Details: licenses/ocr-models.txt.
 
+English text recognition models (latin-det-v5.onnx, latin-rec-v5-en.onnx, latin-dict-en.txt):
+PaddleOCR PP-OCRv5 mobile (https://github.com/PaddlePaddle/PaddleOCR), Apache-2.0, copyright
+2016 PaddlePaddle Authors (Baidu); ONNX conversion by RapidOCR (https://github.com/RapidAI/RapidOCR),
+Apache-2.0. Licence text: licenses/paddleocr.txt. Details: licenses/ocr-models.txt.
+
 ONNX Runtime 1.31.1 (https://onnxruntime.ai): MIT, copyright Microsoft Corporation.
 Licence and notices: licenses/onnxruntime.txt, licenses/onnxruntime-ThirdPartyNotices.txt.
 

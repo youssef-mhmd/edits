@@ -33,6 +33,8 @@ export interface Settings {
   ribbonSingle: boolean;
   /** First-run tips: dismissed for good. */
   tipsSeen: boolean;
+  /** AI agents may control the app over MCP (`edits.exe --mcp`). */
+  agents: boolean;
 }
 
 interface Saved {
@@ -57,10 +59,11 @@ let saved: Saved = {
     printDpi: 150,
     author: "",
     markupColor: [1, 0.92, 0.23],
-    ocr: { diacritics: true, digits: "keep" },
+    ocr: { diacritics: true, digits: "keep", language: "auto" },
     ocrSkipText: true,
     ribbonSingle: false,
     tipsSeen: false,
+    agents: true,
   },
 };
 let timer = 0;

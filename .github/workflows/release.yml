@@ -1,8 +1,11 @@
 name: Release
 
 # Pushing a tag such as v0.1.0 builds the signed installer and the updater
-# manifest (latest.json) and publishes them as a GitHub release. Installed
+# manifest (latest.json) and publishes them as a GitHub release, with the
+# version's notes from docs/release-notes.md as its text. Installed
 # copies see the update straight away (the updater reads releases/latest).
+# The release is never a draft: a draft's asset URLs in latest.json break
+# once it is published.
 #
 # Repository secrets: TAURI_SIGNING_PRIVATE_KEY (the contents of the
 # updater private key) and, if the key has one, TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
@@ -33,6 +36,16 @@ jobs:
       - run: npm ci
       - name: Tests
         run: cargo test --workspace
+      - name: Release notes for this version
+        id: notes
+        shell: bash
+        run: |
+          node scripts/release-notes-section.mjs "$GITHUB_REF_NAME" > release-notes-body.md
+          {
+            echo 'body<<EDITS_NOTES_END'
+            cat release-notes-body.md
+            echo 'EDITS_NOTES_END'
+          } >> "$GITHUB_OUTPUT"
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -41,7 +54,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: edits ${{ github.ref_name }}
-          releaseBody: See docs/release-notes.md for what changed.
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

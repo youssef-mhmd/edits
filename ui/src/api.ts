@@ -555,7 +555,11 @@ export interface OcrOptions {
   diacritics: boolean;
   /** "keep" as printed, "western" 0-9, "arabic" Arabic-Indic. */
   digits: "keep" | "western" | "arabic";
+  /** "auto" reads Arabic, and lines in English; or one script only. Missing in old settings: auto. */
+  language?: OcrLanguage;
 }
+
+export type OcrLanguage = "auto" | "arabic" | "english";
 
 /** Progress of a text recognition run (`ocr-progress` events). */
 export interface OcrProgress {
@@ -573,6 +577,8 @@ export interface OcrProgress {
 }
 
 export const ocrAvailable = () => invoke<boolean>("ocr_available");
+/** True if the English models are installed (English and Auto need them). */
+export const ocrEnglishAvailable = () => invoke<boolean>("ocr_english_available");
 export const ocrStart = (
   doc: number,
   pages: number[],
@@ -658,19 +664,76 @@ export interface ParagraphView {
   bold: boolean;
   italic: boolean;
   /** Why it cannot be edited; null when it can. */
-  refused: "form" | "invisible" | "rtl" | "turned" | "unknown" | null;
+  refused: "form" | "invisible" | "rtl" | "turned" | "unknown" | "edited" | null;
   /** The font the file uses, and when it is not installed, what is used instead. */
   pdf_font: string;
   substitute: string | null;
   /** The characters the file's own font can draw (text made only of these is set in it). */
   own_chars: string | null;
-  /** Parts are in another font or size; a changed line takes the main style. */
+  /** Right to left: the file's own font sets the words whose letter forms the page shows. */
+  own_words: boolean;
+  /** Its spans hold more than one look. */
   mixed: boolean;
   /** The paragraph reads right to left. */
   rtl: boolean;
   /** Recognised text on a scanned page: corrected by covering the line and writing it again. */
   scan: boolean;
   edited: boolean;
+  /** Its lines, first first. */
+  lines: LineView[];
+  /** Positions in `lines` (from 1) where the join to the line before is unsure. */
+  unsure: number[];
+  /** The text's looks (UTF-16 offsets into `text`). */
+  spans: SpanView[];
+}
+
+/** A fill colour as the file set it: its colour space and operands. */
+export interface LookPaint {
+  space: string;
+  args: number[];
+}
+/** How a piece of text looks (as Rust's `RunLook`). */
+export interface RunLook {
+  /** The font the file used. */
+  pdf_font: string;
+  /** A glyph drawn in that font (content stream, operator, glyph). */
+  own: [number, number, number] | null;
+  /** The installed family the text is set in, and its style. */
+  family: string;
+  bold: boolean;
+  italic: boolean;
+  size: number;
+  /** RGB, 0 to 1. */
+  color: [number, number, number];
+  /** The colour as the file set it; null: `color` as RGB. */
+  paint: LookPaint | null;
+  /** Points above the line's baseline. */
+  rise: number;
+  /** Horizontal scaling (1 is none). */
+  h_scale: number;
+  /** The face and colour the file drew it in (left out for looks not read from the file). */
+  file?: FileLook | null;
+}
+/** What a look read from the file had (as Rust's `FileLook`). */
+export interface FileLook {
+  own: [number, number, number] | null;
+  family: string;
+  bold: boolean;
+  italic: boolean;
+  color: [number, number, number];
+  paint: LookPaint | null;
+}
+/** A piece of a paragraph's text with one look: UTF-16 offsets. */
+export interface SpanView {
+  start: number;
+  end: number;
+  look: RunLook;
+}
+
+/** One line of a paragraph: its key (as for a split) and its box in page fractions. */
+export interface LineView {
+  key: string;
+  rect: [number, number, number, number];
 }
 
 /** Corrects a recognised line on a scan (covered, then written again). */
@@ -686,15 +749,148 @@ export interface ParaStylePatch {
   size?: number;
   color?: number[];
   align?: ParagraphView["align"];
+  /** Superscript, subscript or neither: size and rise from the paragraph's size. */
+  script?: "super" | "sub" | "none";
 }
-/** New text, a new look, or both (one undo step). */
+/** New text, a new look, or both (one undo step). With `range` (UTF-16
+ * start and end in the new text) the look changes only there; alignment
+ * is always the paragraph's. */
 export const paragraphSet = (
   doc: number,
   page: number,
   id: string,
   text: string | null,
   style: ParaStylePatch | null = null,
-) => invoke<Changed>("paragraph_set", { doc, page, id, text, style });
+  range: [number, number] | null = null,
+) => invoke<Changed>("paragraph_set", { doc, page, id, text, style, range });
+/** One change of the open paragraph: its whole new text, then a format of
+ * a range of it (UTF-16). A format over all of the text changes the whole
+ * block; one with `start == end` sets the look of text typed there (an
+ * empty patch: a caret move, which clears it). `caret` is where the caret
+ * is after the change, when known. */
+export interface LiveStep {
+  text: string;
+  format?: { start: number; end: number; patch: ParaStylePatch };
+  caret?: number;
+}
+/** Letters of new text set in another face than the paragraph's own. */
+export interface Substitution {
+  family: string;
+  chars: string;
+}
+/** A line's caret stops, user space. `clusters` are `[start, end, x0, x1,
+ * level]` in visual order; offsets are UTF-16 code units. */
+export interface CaretLine {
+  top: number;
+  bottom: number;
+  x: number;
+  start: number;
+  end: number;
+  clusters: number[][];
+}
+export interface Caret {
+  rtl: boolean;
+  lines: CaretLine[];
+}
+/** A paragraph opened for typing; `to_frac` maps user space to page fractions. */
+export interface LiveOpen {
+  changed: Changed;
+  text: string;
+  rtl: boolean;
+  to_frac: number[];
+}
+/** The open paragraph laid out: `area` is x, y, w, h device px (w 0: nothing
+ * drawn), `over` page fractions (left, top, right, bottom). */
+export interface LiveView {
+  /** x, y, w, h device px within `page`. */
+  area: number[];
+  /** The page size the snippet was drawn for (smaller than the view's at
+   * high zoom: the canvas stretches it). */
+  page: number[];
+  caret: Caret;
+  over: number[][];
+  subs: Substitution[];
+  /** The text's looks (UTF-16 offsets). */
+  spans: SpanView[];
+  msg: number;
+  set_ms: number;
+  render_ms: number;
+  /** The snippet could not be drawn: keep the last one. */
+  render_failed: boolean;
+  /** The `seq` the request was sent with. */
+  seq: number;
+}
+/** A paragraph command that failed; `changed` (when not null) names pages
+ * the failure still drew again (a block closed). */
+export class ParaFailed extends Error {
+  constructor(
+    message: string,
+    readonly changed: Changed | null,
+  ) {
+    super(message);
+  }
+  toString() {
+    return this.message;
+  }
+}
+/** Runs a paragraph command; on failure, `redraw` gets the pages it still
+ * changed before the error is thrown. */
+async function para<T>(
+  cmd: string,
+  args: Record<string, unknown>,
+  redraw?: (c: Changed) => void,
+): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    const err = e as { message?: string; changed?: Changed | null } | string;
+    if (typeof err === "string") throw new ParaFailed(err, null);
+    const changed = err.changed ?? null;
+    if (changed && redraw) redraw(changed);
+    throw new ParaFailed(err.message ?? String(e), changed);
+  }
+}
+/** Opens a paragraph for typing: its page is drawn without it (no undo step). */
+export const paraOpen = (doc: number, page: number, id: string, redraw?: (c: Changed) => void) =>
+  para<LiveOpen>("para_open", { doc, page, id }, redraw);
+/** Applies `steps` to the open block in order and lays it out (no steps:
+ * as it is); its pixels come as a shared buffer (`tile`, null when nothing
+ * is drawn). `seq` comes back in the view. */
+export async function paraLive(
+  doc: number,
+  steps: LiveStep[],
+  pageW: number,
+  pageH: number,
+  seq: number,
+): Promise<{ view: LiveView; tile: Promise<TileData> | null }> {
+  const t0 = performance.now();
+  const msg = webview2 ? nextShmId++ : 0;
+  const done = msg ? new Promise<TileData>((resolve) => pendingShm.set(msg, { t0, resolve })) : null;
+  let view: LiveView;
+  try {
+    view = await invoke<LiveView>("para_live", { doc, steps, pageW, pageH, msg, seq });
+  } catch (e) {
+    if (msg) pendingShm.delete(msg);
+    throw e;
+  }
+  if (view.msg === 0) {
+    if (msg) pendingShm.delete(msg);
+    return { view, tile: null };
+  }
+  return { view, tile: done };
+}
+/** Applies `steps` to the open paragraph and closes it; one undo step. A
+ * refused commit still closes it: `redraw` gets its page. */
+export const paraCommit = (doc: number, steps: LiveStep[], redraw?: (c: Changed) => void) =>
+  para<Changed>("para_commit", { doc, steps }, redraw);
+/** Closes the open paragraph without a change. */
+export const paraCancel = (doc: number) => invoke<Changed>("para_cancel", { doc });
+/** Starts a new paragraph at a line (one undo step). */
+export const paragraphSplit = (doc: number, page: number, line: string) =>
+  invoke<Changed>("paragraph_split", { doc, page, line });
+/** Joins paragraph `lower` to paragraph `upper` above it (one undo step). */
+export const paragraphJoin = (doc: number, page: number, upper: string, lower: string) =>
+  invoke<Changed>("paragraph_join", { doc, page, upper, lower });
 
 /** A picture, form object or path on a page (M7), its box in page fractions. */
 export interface ObjectView {

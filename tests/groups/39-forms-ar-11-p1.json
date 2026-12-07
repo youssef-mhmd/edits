@@ -1,0 +1,117 @@
+{
+  "file": "forms/ar-11.pdf",
+  "page": 0,
+  "blocks": [
+    [
+      "Alien's Change of Address Card"
+    ],
+    [
+      "Department of Homeland Security",
+      "U.S. Citizenship and Immigration Services"
+    ],
+    [
+      "USCIS",
+      "Form AR-11"
+    ],
+    [
+      "NOTE: An asterisk (*) indicates a mandatory field that must be completed."
+    ],
+    [
+      "Information About You"
+    ],
+    [
+      "*Family Name (Last Name)"
+    ],
+    [
+      "*Given Name (First Name)"
+    ],
+    [
+      "Middle Name (if applicable)"
+    ],
+    [
+      "*Date of Birth (mm/dd/yyyy)"
+    ],
+    [
+      "Alien Registration Number (A-Number) (if any)",
+      "► A-"
+    ],
+    [
+      "Information About Your Address"
+    ],
+    [
+      "*Present Physical Address (No PO Boxes)"
+    ],
+    [
+      "*Street Number and Name"
+    ],
+    [
+      "Apt. Ste. Flr. Number"
+    ],
+    [
+      "*State"
+    ],
+    [
+      "*ZIP Code"
+    ],
+    [
+      "*City or Town"
+    ],
+    [
+      "(USPS ZIP Code Lookup)"
+    ],
+    [
+      "Previous Physical Address"
+    ],
+    [
+      "Street Number and Name"
+    ],
+    [
+      "Apt. Ste. Flr. Number"
+    ],
+    [
+      "State"
+    ],
+    [
+      "ZIP Code"
+    ],
+    [
+      "City or Town"
+    ],
+    [
+      "Mailing Address (optional)"
+    ],
+    [
+      "Street Number and Name"
+    ],
+    [
+      "Apt. Ste. Flr. Number"
+    ],
+    [
+      "State"
+    ],
+    [
+      "ZIP Code"
+    ],
+    [
+      "City or Town"
+    ],
+    [
+      "(USPS ZIP Code Lookup)"
+    ],
+    [
+      "Your Signature"
+    ],
+    [
+      "*Your Signature"
+    ],
+    [
+      "Date of Signature (mm/dd/yyyy)"
+    ],
+    [
+      "Form AR-11 Edition 11/02/22"
+    ],
+    [
+      "Page 1 of 2"
+    ]
+  ]
+}

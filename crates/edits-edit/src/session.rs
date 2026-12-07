@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::content::layout::FieldBox;
 use crate::model::{Annot, AnnotId};
 use crate::pdf::object::encode_text;
 use crate::pdf::{Dict, FileSource, Obj, PdfError, PdfFile, Ref, write};
@@ -24,6 +25,7 @@ mod fields;
 mod flatten;
 mod items;
 mod links;
+mod live;
 mod objects;
 mod ocr;
 mod pages;
@@ -31,6 +33,8 @@ mod protect;
 mod redact;
 mod scan;
 mod text;
+pub use crate::textedit::caret::{Caret, CaretLine};
+pub use crate::textedit::spans::{LookPaint, RunLook, Span};
 pub use bookmarks::{Bookmark, BookmarkOp};
 pub use clean::{Clean, Cleaned, DocProperties, HiddenData, Properties};
 pub use compress::{CompressLevel, Compressed};
@@ -38,14 +42,21 @@ pub use decor::Decor;
 pub use fields::{FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families, system_fonts};
 pub use links::{LinkChange, LinkEdit, PageLink, Target};
+pub use live::{LiveBlock, LiveSet, LiveStep};
 pub use objects::{ObjChange, ObjEdit, PageObject};
 pub use ocr::{OcrLayer, OcrWord};
 pub(crate) use pages::page_dict;
+#[cfg(test)]
+pub(crate) use pages::tests::temp;
 pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
 pub use protect::{Protection, SecurityInfo};
 pub use redact::Redacted;
 pub use scan::ScanLook;
-pub use text::{ParaStyle, Paragraph, StylePatch, TextEdit};
+pub(crate) use scan::scan_style;
+#[cfg(test)]
+pub(crate) use text::tests::{ar, bayt, own_lines, page_words, para, plex_page};
+pub(crate) use text::{OrigLine, span_views};
+pub use text::{ParaLine, ParaStyle, Paragraph, SpanFormat, SpanView, StylePatch, Substitution, TextEdit};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
@@ -179,6 +190,8 @@ pub struct Recovery {
     #[serde(default)]
     text_lists: Vec<Arc<Vec<TextEdit>>>,
     #[serde(default)]
+    group_lists: Vec<Arc<Vec<crate::textedit::group::GroupOverride>>>,
+    #[serde(default)]
     object_lists: Vec<Arc<Vec<ObjEdit>>>,
     #[serde(default)]
     link_lists: Vec<Arc<Vec<LinkEdit>>>,
@@ -243,6 +256,8 @@ pub struct Session {
     item_lists: Vec<Arc<Vec<Item>>>,
     /// Edited paragraphs' lists (each change makes a new one).
     text_lists: Vec<Arc<Vec<TextEdit>>>,
+    /// Paragraph splits and joins the reader made (each change makes a new list).
+    group_lists: Vec<Arc<Vec<crate::textedit::group::GroupOverride>>>,
     /// Lists of objects moved, resized, replaced or deleted.
     object_lists: Vec<Arc<Vec<ObjEdit>>>,
     /// Lists of links added, changed or deleted.
@@ -264,11 +279,19 @@ pub struct Session {
     ocr_run: Option<(u64, u64)>,
     /// Form fields as read from the base file (read when first asked for).
     fields: Option<Vec<crate::forms::Field>>,
+    /// The fields' widget boxes by base page, for grouping text (read when
+    /// first asked for).
+    field_boxes_cache: std::sync::OnceLock<HashMap<u32, Vec<FieldBox>>>,
+    /// The file's own fonts and the forms learned for them, by base page
+    /// (read when first asked for; `OwnFonts::cached`).
+    own_cache: crate::textedit::fonts::own::OwnCache,
     /// Values given to fields, with their history.
     field_values: BTreeMap<Ref, fields::FieldEntry>,
     /// Annotations and form fields are drawn into the pages.
     flattened: bool,
     layout_changed: bool,
+    /// The block open for typing, outside the undo history and recovery.
+    live: Option<live::Live>,
 }
 
 /// Opens the base file; a protected one with `password` (empty for files
@@ -312,6 +335,7 @@ impl Session {
             ocr: Vec::new(),
             item_lists: Vec::new(),
             text_lists: Vec::new(),
+            group_lists: Vec::new(),
             object_lists: Vec::new(),
             link_lists: Vec::new(),
             outlines: Vec::new(),
@@ -323,9 +347,12 @@ impl Session {
             redraw: BTreeSet::new(),
             ocr_run: None,
             fields: None,
+            field_boxes_cache: std::sync::OnceLock::new(),
+            own_cache: Default::default(),
             field_values: BTreeMap::new(),
             flattened: false,
             layout_changed: false,
+            live: None,
         };
         s.reindex();
         Ok(s)
@@ -384,6 +411,7 @@ impl Session {
             ocr: self.ocr.clone(),
             item_lists: self.item_lists.clone(),
             text_lists: self.text_lists.clone(),
+            group_lists: self.group_lists.clone(),
             object_lists: self.object_lists.clone(),
             link_lists: self.link_lists.clone(),
             outlines: self.outlines.clone(),
@@ -406,6 +434,8 @@ impl Session {
         if !self.can_restore(&r) {
             return Err(EditError::Io(std::io::Error::other("the file has changed since")));
         }
+        // A block open for typing belongs to the work being replaced.
+        self.drop_live();
         self.entries = r.entries;
         self.imported = r.imported;
         self.undo = r.undo;
@@ -443,6 +473,7 @@ impl Session {
             self.ocr = r.ocr;
             self.item_lists = r.item_lists;
             self.text_lists = r.text_lists;
+            self.group_lists = r.group_lists;
             self.object_lists = r.object_lists;
             self.link_lists = r.link_lists;
             self.outlines = r.outlines;
@@ -536,7 +567,20 @@ impl Session {
         Ok(a)
     }
 
+    /// After a change whose update could not be built was taken back:
+    /// drops its undo step and builds the update again (a block that was
+    /// open closed with the push, and its hole must not stay on the page).
+    fn rolled_back(&mut self, e: PdfError) -> EditError {
+        self.undo.pop();
+        // The first failure is the one reported. If this fails too, the
+        // last update stays (with a hole, if a block was open) until the
+        // next change builds it again.
+        let _ = self.rebuild();
+        e.into()
+    }
+
     fn push(&mut self, c: Command) {
+        self.drop_live();
         self.next_seq += 1;
         self.undo.push((self.next_seq, c));
         self.redo.clear();
@@ -550,7 +594,10 @@ impl Session {
         let id = self.next_id;
         self.entries.insert(id, Entry { versions: vec![a], cur: 0, alive: true, base: None, template: None });
         self.push(Command::Add(id));
-        self.rebuild()?;
+        if let Err(e) = self.rebuild() {
+            self.entries.remove(&id);
+            return Err(self.rolled_back(e));
+        }
         Ok((id, page))
     }
 
@@ -560,7 +607,12 @@ impl Session {
         e.alive = false;
         let key = e.annot().page;
         self.push(Command::Remove(id));
-        self.rebuild()?;
+        if let Err(err) = self.rebuild() {
+            if let Some(e) = self.entries.get_mut(&id) {
+                e.alive = true;
+            }
+            return Err(self.rolled_back(err));
+        }
         Ok(self.index_of(key).unwrap_or(0))
     }
 
@@ -578,13 +630,20 @@ impl Session {
         e.cur = e.versions.len() - 1;
         let to = e.cur;
         self.push(Command::Change { id, from, to });
-        self.rebuild()?;
+        if let Err(err) = self.rebuild() {
+            if let Some(e) = self.entries.get_mut(&id) {
+                e.versions.pop();
+                e.cur = from;
+            }
+            return Err(self.rolled_back(err));
+        }
         Ok(self.indexes(&keys))
     }
 
     /// Undoes the last command; returns the pages to draw again.
     pub fn undo(&mut self) -> Result<Vec<u32>, EditError> {
-        let Some((seq, c)) = self.undo.pop() else { return Ok(Vec::new()) };
+        let Some((seq, c)) = self.undo.pop() else { return self.closed_live() };
+        self.drop_live();
         self.redo.push((seq, c));
         let keys = self.apply(c, true);
         self.rebuild()?;
@@ -592,7 +651,8 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> Result<Vec<u32>, EditError> {
-        let Some((seq, c)) = self.redo.pop() else { return Ok(Vec::new()) };
+        let Some((seq, c)) = self.redo.pop() else { return self.closed_live() };
+        self.drop_live();
         self.undo.push((seq, c));
         let keys = self.apply(c, false);
         self.rebuild()?;
@@ -632,7 +692,9 @@ impl Session {
                 self.note_change(&old, &new);
                 self.order_at = b;
                 self.reindex();
-                Vec::new()
+                // Pages split or joined differently: nothing to draw, but
+                // their paragraphs are read again.
+                pages::regrouped_keys(&old, &new)
             }
             Command::Add(id) | Command::Remove(id) => {
                 let adding = matches!(c, Command::Add(_)) != backwards;
@@ -659,9 +721,13 @@ impl Session {
         Ok(())
     }
 
-    /// The objects an update must write, and the objects new annotations get.
+    /// The objects an update must write, and the objects new annotations
+    /// get. While a block is open for typing, its page has the live list.
     fn objects(&self) -> Result<Planned, PdfError> {
-        self.objects_for(self.order(), false)
+        match self.live_order() {
+            Some(order) => self.objects_for(&order, false),
+            None => self.objects_for(self.order(), false),
+        }
     }
 
     /// True if `r` is the pop-up window of an annotation that is leaving.
@@ -681,6 +747,7 @@ impl Session {
     /// Writes the document to `target` (its own file, or a new one for
     /// Save As) and makes that the base. Returns the bytes written.
     pub fn save(&mut self, target: &Path) -> Result<u64, EditError> {
+        self.drop_live();
         self.rebuild()?;
         if self.pages_changed() {
             // Deleted pages: the whole file is written anew so that what
@@ -703,6 +770,8 @@ impl Session {
         }
         let len = self.append_to(target)?;
         self.base = open_base(target, self.password.as_bytes())?;
+        self.field_boxes_cache = std::sync::OnceLock::new();
+        self.own_cache = Default::default();
         self.path = target.to_path_buf();
         for (id, e) in &mut self.entries {
             if e.alive {
@@ -769,12 +838,18 @@ fn deflate(d: &[u8]) -> Vec<u8> {
     z.finish().unwrap_or_default()
 }
 
-/// The objects of an embedded subset font; returns the Type0 font.
-fn font_objects(f: &edits_text::PdfFont, alloc: &mut dyn FnMut(Obj) -> Ref) -> Ref {
+/// The objects of an embedded subset font; returns the Type0 font. The
+/// program is compressed when `compress` says so.
+pub(crate) fn font_objects(f: &edits_text::PdfFont, compress: bool, alloc: &mut dyn FnMut(Obj) -> Ref) -> Ref {
     let mut file = Dict::default();
     file.set(b"Length1", Obj::Int(f.program.len() as i64));
-    file.set(b"Filter", Obj::name("FlateDecode"));
-    let file = alloc(Obj::Stream(file, deflate(&f.program)));
+    let program = if compress {
+        file.set(b"Filter", Obj::name("FlateDecode"));
+        deflate(&f.program)
+    } else {
+        f.program.clone()
+    };
+    let file = alloc(Obj::Stream(file, program));
     let base = Obj::name(&f.base_font);
     let mut desc = Dict::default();
     desc.set(b"Type", Obj::name("FontDescriptor"));
@@ -884,8 +959,8 @@ fn appearance(a: &Annot, alloc: &mut dyn FnMut(Obj) -> Ref) -> Obj {
         _ => None,
     };
     if let Some((lay, left, top, width)) = text {
-        let pt = edits_text::pdf_text(&[(&lay, left, top, width, a.color)], "F0");
-        let font = font_objects(&pt.font, alloc);
+        let pt = edits_text::pdf_text(&[(&lay, left, top, width, &[edits_text::paint(a.color)])], "F0");
+        let font = font_objects(&pt.font, true, alloc);
         let mut fonts = Dict::default();
         fonts.set(b"F0", Obj::Ref(font));
         res.set(b"Font", Obj::Dict(fonts));

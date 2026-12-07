@@ -4,6 +4,7 @@
 //! (`http://tile.localhost/...` on Windows). Each request is one render job
 //! on the engine's queue; the response body is raw RGBA.
 
+pub mod agent;
 mod bench;
 mod document;
 mod edit;
@@ -44,6 +45,8 @@ impl Args {
         while let Some(a) = it.next() {
             if a == "--bench-out" {
                 args.bench_out = it.next().map(PathBuf::from);
+            } else if a.to_string_lossy().starts_with("--") {
+                // Flags this build does not know (and `--mcp`, handled in main) are not files.
             } else if args.file.is_none() {
                 // Absolute, so the same file opened twice is recognised as one tab.
                 let p = PathBuf::from(a);
@@ -136,22 +139,34 @@ async fn open_doc(
 fn close_doc(
     state: tauri::State<'_, AppState>,
     edits: tauri::State<'_, edit::EditState>,
+    live: tauri::State<'_, textedit::LiveAffine>,
     ocr: tauri::State<'_, ocr::OcrState>,
     doc: DocId,
 ) {
     ocr.cancel(doc);
     edits.closed(doc);
+    live.forget(doc);
     state.engine.close(doc);
 }
 
 /// Cancels queued renders for `doc` except those for the listed
 /// `[page, page_w]` pairs (the pages in view at their current sizes) and
-/// any render whose width is in `keep_widths` (background previews).
+/// any render whose width is in `keep_widths` (background previews), and
+/// pictures an agent is waiting for.
 #[tauri::command]
-fn set_viewport(state: tauri::State<'_, AppState>, doc: DocId, keep: Vec<[u32; 2]>, keep_widths: Vec<u32>) -> usize {
-    state
-        .engine
-        .cancel_where(|s| s.doc == doc && !keep.contains(&[s.page, s.page_w]) && !keep_widths.contains(&s.page_w))
+fn set_viewport(
+    state: tauri::State<'_, AppState>,
+    agent: tauri::State<'_, agent::host::AgentState>,
+    doc: DocId,
+    keep: Vec<[u32; 2]>,
+    keep_widths: Vec<u32>,
+) -> usize {
+    state.engine.cancel_where(|s| {
+        s.doc == doc
+            && !keep.contains(&[s.page, s.page_w])
+            && !keep_widths.contains(&s.page_w)
+            && !agent.is_agent_render(s.doc, s.page, s.page_w, s.page_h)
+    })
 }
 
 /// A document being written (`.edoc`), as opposed to a PDF.
@@ -233,9 +248,12 @@ pub fn run() {
         })
         .manage(Arc::new(text::Searches::default()))
         .manage(edit::EditState::default())
+        .manage(textedit::LiveAffine::default())
+        .manage(textedit::Readers::default())
         .manage(ocr::OcrState::default())
         .manage(export::ExportState::default())
         .manage(writer::WriterState::default())
+        .manage(agent::host::AgentState::default())
         .manage(AppState { engine, args, initial, main_unix_ms, setup_unix_ms: setup_ms.clone() })
         .invoke_handler(tauri::generate_handler![
             startup,
@@ -301,6 +319,12 @@ pub fn run() {
             state::picture_data_url,
             textedit::paragraphs_page,
             textedit::paragraph_set,
+            textedit::para_open,
+            textedit::para_live,
+            textedit::para_commit,
+            textedit::para_cancel,
+            textedit::paragraph_split,
+            textedit::paragraph_join,
             textedit::scan_set,
             objedit::objects_page,
             objedit::object_set,
@@ -323,10 +347,22 @@ pub fn run() {
             items::new_document,
             items::doc_margins,
             ocr::ocr_available,
+            ocr::ocr_english_available,
             ocr::ocr_start,
             ocr::ocr_first,
             ocr::ocr_cancel,
             ocr::ocr_region,
+            agent::host::agent_start,
+            agent::host::agent_stop,
+            agent::host::agent_disconnect,
+            agent::host::agent_log,
+            agent::host::agent_reply,
+            agent::host::agent_progress,
+            agent::host::agent_wait,
+            agent::host::agent_begin,
+            agent::host::agent_tabs,
+            agent::host::agent_file_exists,
+            agent::direct::agent_find,
         ])
         .setup(move |app| {
             *setup_ms_hook.lock().unwrap_or_else(|e| e.into_inner()) = unix_ms();

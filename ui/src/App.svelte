@@ -2,9 +2,12 @@
   import EmptyState from "./EmptyState.svelte";
   import CommandPalette, { type Extra } from "./CommandPalette.svelte";
   import SelectionBar from "./SelectionBar.svelte";
+  import AgentMarker from "./AgentMarker.svelte";
   import TipsCard from "./TipsCard.svelte";
   import { fitRibbon } from "./ribbonfit";
   import { onMount, tick, untrack } from "svelte";
+  import { AgentError, agentStart, agentStop, syncTabs, type AgentHost } from "./agent";
+  import { notEditing } from "./agent-util";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -73,6 +76,7 @@
     type TableData,
     type TextStyle,
     ocrAvailable,
+    ocrEnglishAvailable,
     ocrCancel,
     ocrFirst,
     ocrRegion,
@@ -295,8 +299,9 @@
   /** The file's size while the Compress dialog is open. */
   let compressSize: number | null = $state(null);
   let exportOpen = $state(false);
-  // Text recognition: installed, its dialog open, and the tab offered it.
+  // Text recognition: installed (and its English models), its dialog open, and the tab offered it.
   let ocrInstalled = $state(false);
+  let ocrEnglish = $state(false);
   let ocrOpen = $state(false);
   let picturesOpen = $state(false);
   let newOpen = $state(false);
@@ -361,7 +366,7 @@
   /** A message with a file to show in its folder. */
   // A toast: a confirmation that needs no decision. It goes by itself
   // (unless `sticky`, for work still going on) and waits while pointed at.
-  let notice: { text: string; path: string | null; sticky?: boolean } | null = $state(null);
+  let notice: { text: string; path: string | null; sticky?: boolean; copy?: string } | null = $state(null);
   let noticeHeld = $state(false);
   $effect(() => {
     const n = notice;
@@ -429,6 +434,8 @@
     updateSettings({ ribbonSingle });
   }
   let checkUpdates = $state(true);
+  /** AI agents may control the app (Settings). */
+  let agentsOn = $state(true);
   let update: Update | null = $state.raw(null);
   let updatePct = $state(-1); // -1 until installing
   // Back and forward point the other way in a right-to-left interface.
@@ -496,8 +503,19 @@
     ocrSkipText = skipText;
     updateSettings({ ocr: options, ocrSkipText: skipText });
     ocrOffer = null;
-    const run = await ocrStart(v.info.doc, pages, v.shownPages(), options, skipText);
+    let run: number;
+    try {
+      run = await ocrStart(v.info.doc, pages, v.shownPages(), options, skipText);
+    } catch (e) {
+      throw ocrMessage(e);
+    }
     patchTab(tab.id, { ocr: { run, done: 0, total: pages.length }, ocrOffered: true });
+  }
+
+  /** An OCR error as the reader sees it: missing English models in their own words. */
+  function ocrMessage(e: unknown): string {
+    const s = String(e);
+    return /english ocr models are not installed/i.test(s) ? t("ocr.englishMissing") : s;
   }
 
   function stopOcr(tab: Tab) {
@@ -516,7 +534,7 @@
       return;
     }
     patchTab(tab.id, { ocr: null });
-    if (p.error) error = `${tab.name}: ${p.error}`;
+    if (p.error) error = `${tab.name}: ${ocrMessage(p.error)}`;
     else {
       const n = p.done - p.skipped;
       notice = {
@@ -544,7 +562,7 @@
       notice = { text: t("ocr.snipCopied", { text: short }), path: null };
     } catch (e) {
       notice = null;
-      error = String(e);
+      error = ocrMessage(e);
     }
   }
 
@@ -594,6 +612,23 @@
       const info = await openDoc(path, pw);
       pwPrompt = null;
       password = "";
+      return (await addPdfTab(realPath, info)).v;
+    } catch (e) {
+      if (needsPassword(e)) {
+        pwPrompt = { path, wrong: pw !== null };
+        password = "";
+        await tick();
+        pwField?.focus();
+      } else {
+        error = `${nameOf(realPath)}: ${e}`;
+      }
+      return null;
+    }
+  }
+
+  /** Shows an opened PDF in a new tab and makes it the active one. */
+  async function addPdfTab(realPath: string, info: DocInfo): Promise<{ id: number; v: Viewer }> {
+    {
       const id = nextId++;
       // Deactivate the visible tab while it is still visible, so it records
       // where the reader was before it is hidden.
@@ -631,17 +666,7 @@
       void loadOutline(info.doc)
         .then((o) => patchTab(id, { outline: o }))
         .catch(() => patchTab(id, { outline: [] }));
-      return v;
-    } catch (e) {
-      if (needsPassword(e)) {
-        pwPrompt = { path, wrong: pw !== null };
-        password = "";
-        await tick();
-        pwField?.focus();
-      } else {
-        error = `${nameOf(realPath)}: ${e}`;
-      }
-      return null;
+      return { id, v };
     }
   }
 
@@ -785,10 +810,18 @@
       const tab = tabs.find((x) => x.id === id);
       if (tab?.ocr) return;
       notice = { text: t("etext.recognising", { page: page + 1 }), path: null, sticky: true };
-      void startOcr([page], ocrOptions, ocrSkipText);
+      void startOcr([page], ocrOptions, ocrSkipText).catch((e) => {
+        notice = null;
+        error = String(e);
+      });
     };
     v.onLink = (o) => {
       if (id === activeId) editLink = o;
+    };
+    v.onLostText = (text) => {
+      // Never lost silently: on the clipboard, and in the notice until dismissed.
+      void navigator.clipboard?.writeText(text).catch(() => {});
+      notice = { text: t("etext.lost"), path: null, sticky: true, copy: text };
     };
     v.pickPicture = async () => {
       const r = await pickFile({ filters: [{ name: "JPEG, PNG", extensions: ["jpg", "jpeg", "png"] }] });
@@ -871,6 +904,11 @@
 
   /** Lets `tab` close: saves or discards its changes as the reader chooses. False to keep it open. */
   async function releaseTab(tab: Tab): Promise<boolean> {
+    if (tab.viewer?.textEdits.busy) {
+      // A paragraph being typed is written first: it may make the tab dirty.
+      await tab.viewer.textEdits.finish();
+      tab = tabs.find((x) => x.id === tab.id) ?? tab;
+    }
     if (!tab.dirty) return true;
     await activate(tab.id);
     const r = await askUnsaved(tab);
@@ -926,6 +964,156 @@
     if (tabId === activeId && comments !== null) void loadComments();
   }
 
+  /** Runs `fn` after the edits already asked for; its result or error is passed on. */
+  function queued<T>(fn: () => Promise<T>): Promise<T> {
+    const p = editQueue.then(fn);
+    editQueue = p.then(
+      () => {},
+      () => {},
+    );
+    return p;
+  }
+
+  /**
+   * The start of a queued agent edit of tab `id`, when its turn comes: the
+   * call must still be wanted (`gate`), and the reader's open paragraph or
+   * text box comes first (an edit, save or rewrite would close it).
+   */
+  async function agentTurn(id: number, gate: (() => Promise<void>) | undefined): Promise<Viewer> {
+    await gate?.();
+    const v = tabs.find((t) => t.id === id)?.viewer;
+    if (!v) throw new AgentError(`tab ${id} was closed`);
+    notEditing(v);
+    return v;
+  }
+
+  /** What agents act through (M12, `agent.ts`): the ribbon's own paths, throwing instead of showing errors. */
+  const agentHost: AgentHost = {
+    tabs: () => tabs,
+    activeId: () => activeId,
+    async openTab(path, pw) {
+      const realPath = normalize(path);
+      const existing = tabs.find((t) => samePath(t.path, realPath));
+      if (existing) {
+        await activate(existing.id);
+        return existing.id;
+      }
+      let info: DocInfo;
+      try {
+        info = await openDoc(realPath, pw);
+      } catch (e) {
+        if (needsPassword(e))
+          throw new AgentError(pw === null ? "the file needs a password: pass `password`" : "wrong password");
+        throw new AgentError(`${realPath}: ${e}`);
+      }
+      return (await addPdfTab(realPath, info)).id;
+    },
+    async newDocument(path, size, pages, margins) {
+      const out = await newDocument(normalize(path), size, pages, margins);
+      return agentHost.openTab(out, null);
+    },
+    async closeTab(id, discard) {
+      let tab = tabs.find((t) => t.id === id);
+      if (!tab) throw new AgentError(`no tab ${id}`);
+      if (tab.viewer?.textEdits.busy) {
+        // A paragraph being typed is written first: it may make the tab dirty.
+        await tab.viewer.textEdits.finish();
+        tab = tabs.find((t) => t.id === id) ?? tab;
+      }
+      if (tab.dirty && discard) {
+        if (tab.viewer) await recoveryDiscard(tab.viewer.info.doc).catch(() => {});
+        patchTab(id, { dirty: false });
+      }
+      await closeTab(id);
+    },
+    async saveTab(id, path, gate) {
+      const r = await queued(async () => {
+        const v = await agentTurn(id, gate);
+        return saveDoc(v.info.doc, path === null ? null : normalize(path));
+      });
+      patchTab(id, {
+        path: r.path,
+        name: nameOf(r.path),
+        dirty: r.status.dirty,
+        canUndo: r.status.can_undo,
+        canRedo: r.status.can_redo,
+      });
+    },
+    activate: (id) => activate(id),
+    edit: (id, fn, gate) =>
+      queued(async () => {
+        const v = await agentTurn(id, gate);
+        const c = await fn(v.info.doc);
+        changed(id, c);
+        return c;
+      }),
+    afterHistory(id) {
+      tabs.find((t) => t.id === id)?.viewer?.reloadFields();
+      reloadOutline(id);
+    },
+    author: () => author || defaultAuthor,
+    colors: () => ({ markup: markupColor, draw: drawColor }),
+    rewrite: (id, fn, gate) =>
+      queued(async () => {
+        const v = await agentTurn(id, gate);
+        const r = await fn(v.info.doc);
+        patchTab(id, {
+          path: r.path,
+          name: nameOf(r.path),
+          dirty: r.status.dirty,
+          canUndo: r.status.can_undo,
+          canRedo: r.status.can_redo,
+        });
+        const all = [...Array(v.pageCount).keys()];
+        v.invalidatePages(all);
+        v.forgetText(all);
+        v.reloadAnnots(all);
+        v.items.reload(all);
+        v.reloadFields();
+        reloadOutline(id);
+        if (comments !== null) void loadComments();
+        return r;
+      }),
+    ocrInstalled: () => ocrInstalled,
+    async ocrStart(id, pages, options, skipText) {
+      const tab = tabs.find((t) => t.id === id);
+      const v = tab?.viewer;
+      if (!tab || !v) throw new AgentError(`tab ${id} was closed`);
+      if (tab.ocr) throw new AgentError("text recognition is already running in this tab; see ocr_status");
+      const run = await ocrStart(v.info.doc, pages, v.shownPages(), { ...ocrOptions, ...options }, skipText);
+      patchTab(id, { ocr: { run, done: 0, total: pages.length }, ocrOffered: true });
+      return run;
+    },
+    async openWriter(path) {
+      const w = await openWriter(path === null ? null : normalize(path));
+      const tab = w && tabs.find((x) => x.writer === w);
+      if (!tab) throw new AgentError(error || "the document could not be opened");
+      return tab.id;
+    },
+    async saveWriter(id, path) {
+      const w = tabs.find((x) => x.id === id)?.writer;
+      if (!w) throw new AgentError(`tab ${id} is not a written document`);
+      const p = normalize(path);
+      await writerSave(w.id, p, w.setup, w.content());
+      w.markSaved();
+      patchTab(id, { path: p, name: nameOf(p) });
+    },
+    async exportWriter(id, path) {
+      const w = tabs.find((x) => x.id === id)?.writer;
+      if (!w) throw new AgentError(`tab ${id} is not a written document`);
+      return writerExport(w.id, normalize(path), w.setup, w.content());
+    },
+    ocrStop(id) {
+      const tab = tabs.find((t) => t.id === id);
+      if (tab?.ocr) stopOcr(tab);
+    },
+  };
+  // Rust-side agent tools find a tab's document through this list.
+  $effect(() => {
+    void tabs;
+    untrack(() => syncTabs());
+  });
+
   /**
    * Runs an edit of tab `tabId` after the ones before it, so they reach the
    * history in order.
@@ -936,6 +1124,8 @@
       const v = tab?.viewer;
       if (!tab || !v) return;
       try {
+        // A paragraph being typed is written first.
+        await v.textEdits.finish();
         const c = await fn(v.info.doc);
         changed(tabId, c);
       } catch (e) {
@@ -951,7 +1141,13 @@
     const tab = active;
     const v = tab?.viewer;
     if (!tab || !v || busy) return;
-    editQueue = editQueue.then(() => fn(tab, v).catch((e) => void (error = String(e))));
+    // A paragraph being typed is written first.
+    editQueue = editQueue.then(() =>
+      v.textEdits
+        .finish()
+        .then(() => fn(tab, v))
+        .catch((e) => void (error = String(e))),
+    );
   }
 
   function markup(kind: MarkupKind) {
@@ -1430,6 +1626,8 @@
     if (!tab || !v) return Promise.resolve(null);
     const run = editQueue.then(async () => {
       try {
+        // A paragraph being typed is written first.
+        await v.textEdits.finish();
         const r = await fn(v.info.doc);
         patchTab(tab.id, {
           path: r.path,
@@ -1440,6 +1638,7 @@
         });
         const all = [...Array(v.pageCount).keys()];
         v.invalidatePages(all);
+        v.forgetText(all);
         v.reloadAnnots(all);
         v.items.reload(all);
         notice = { text: message(r), path: null };
@@ -1514,6 +1713,7 @@
         });
         const all = [...Array(v.pageCount).keys()];
         v.invalidatePages(all);
+        v.forgetText(all);
         v.reloadAnnots(all);
         v.items.reload(all);
         if (tool === "redact") setTool("select");
@@ -1612,6 +1812,8 @@
       path = normalize(path);
     }
     try {
+      // A paragraph being typed is saved with the rest.
+      await v.textEdits.finish();
       const r = await saveDoc(v.info.doc, path);
       patchTab(tab.id, {
         path: r.path,
@@ -1706,6 +1908,16 @@
 
   function scrollBy(dy: number) {
     viewer?.scroller.scrollBy({ top: dy });
+  }
+
+  /** Opens Print once the paragraph being edited is written: printed pages
+   * never show a paragraph's hole. */
+  function openPrint() {
+    const v = viewer;
+    if (!v) return;
+    void v.textEdits.finish().then(() => {
+      if (viewer === v) printOpen = true;
+    });
   }
 
   /** The action for a key press, or null to let the browser handle it. */
@@ -1827,7 +2039,7 @@
     if (e.ctrlKey && e.key === "PageUp") return () => cycleTab(-1);
     if (e.key === "F4") return () => toggleSidebar();
     if (viewer && e.ctrlKey && k === "f") return () => void openFind();
-    if (viewer && e.ctrlKey && k === "p") return () => (printOpen = true);
+    if (viewer && e.ctrlKey && k === "p") return () => openPrint();
     if ((viewer || writer) && e.ctrlKey && k === "s") return () => saveActive(e.shiftKey);
     if (e.ctrlKey && e.key === ",") return () => (settingsOpen = true);
     if (viewer && e.key === "F3") {
@@ -1923,6 +2135,8 @@
 
   /** How often a running edits looks for an update again. */
   const UPDATE_EVERY_MS = 4 * 60 * 60 * 1000;
+  /** How long a window close waits for a paragraph being typed to be written. */
+  const CLOSE_FINISH_MS = 1500;
   let updateTimer = 0;
 
   /** Looks for an update now and then every few hours, while the setting is on. */
@@ -1973,6 +2187,7 @@
         theme = settings().theme;
         language = settings().language;
         checkUpdates = settings().checkUpdates;
+        agentsOn = settings().agents !== false;
         author = settings().author;
         if (Array.isArray(settings().markupColor)) markupColor = settings().markupColor;
         ocrOptions = settings().ocr;
@@ -1985,6 +2200,14 @@
         watchUpdates();
       }
       const v = s.file ? await open(null) : null;
+      // Agents may connect once the first page is up, so start-up never pays for it.
+      if (!s.bench)
+        setTimeout(
+          () => {
+            if (agentsOn) void agentStart(agentHost).catch(() => {});
+          },
+          v ? 1000 : 2000,
+        );
       if (s.bench) {
         while (!windowReady) await new Promise((r) => requestAnimationFrame(r));
         if (v) await benchWithFile(s, windowReady, v, transport);
@@ -2026,16 +2249,27 @@
     void ocrAvailable()
       .then((a) => (ocrInstalled = a))
       .catch(() => {});
+    void ocrEnglishAvailable()
+      .then((a) => (ocrEnglish = a))
+      .catch(() => {});
     // Save where the reader is, then let the window close. This handler must
     // never stop the close: it cannot throw, and it waits at most half a
     // second (positions are also saved continuously while reading).
     const unlistenClose = getCurrentWindow().onCloseRequested(async (event) => {
       if (bench) return;
+      // Paragraphs being typed are written first, waiting a short while at
+      // most: one still busy then is treated as unsaved.
+      const typing = tabs.filter((t) => t.viewer?.textEdits.busy);
+      if (typing.length) {
+        const all = Promise.all(typing.map((t) => t.viewer!.textEdits.finish().catch(() => {})));
+        await Promise.race([all, new Promise((r) => setTimeout(r, CLOSE_FINISH_MS))]);
+      }
+      const held = (t: Tab) => t.dirty || !!t.viewer?.textEdits.busy;
       // Unsaved changes: keep the window, ask, then close it ourselves.
-      if (tabs.some((t) => t.dirty)) {
+      if (tabs.some(held)) {
         event.preventDefault();
         void (async () => {
-          for (const tab of tabs.filter((t) => t.dirty)) if (!(await releaseTab(tab))) return;
+          for (const tab of tabs.filter(held)) if (!(await releaseTab(tab))) return;
           for (const tab of tabs) patchTab(tab.id, { dirty: false });
           await getCurrentWindow().close();
         })().catch((e) => (error = String(e)));
@@ -2075,14 +2309,14 @@
         <div class="qat" role="toolbar" aria-label={t("rib.quick")}>
           <button
             onclick={() => saveActive(false)}
-            disabled={!active?.dirty}
+            disabled={!active?.dirty && !editPara}
             title={t("save.saveTitle")}
             aria-label={t("save.save")}
           >
             <Icon name="save" size={18} />
           </button>
           <button
-            disabled={!active?.canUndo}
+            disabled={!active?.canUndo && !editPara}
             onclick={undo}
             title={t("edit.undoTitle")}
             aria-label={t("edit.undo")}
@@ -2142,6 +2376,7 @@
         {/if}
       </div>
       <span class="drag" data-tauri-drag-region></span>
+      <AgentMarker />
       <button
         class="title-btn"
         onclick={() => (settingsOpen = true)}
@@ -2233,7 +2468,7 @@
               <Icon name="pages" />{t("org.open")}
             </button>
             <span class="sep"></span>
-            <button class="big" onclick={() => (printOpen = true)} title={t("bar.printTitle")}>
+            <button class="big" onclick={openPrint} title={t("bar.printTitle")}>
               <Icon name="print" />{t("bar.print")}
             </button>
           {:else}
@@ -2357,13 +2592,13 @@
                   <Icon name="ocr" />{t("ocr.button")}
                 </button>
               {/if}
-              <button class="big" onclick={() => (printOpen = true)} title={t("bar.printTitle")}>
+              <button class="big" onclick={openPrint} title={t("bar.printTitle")}>
                 <Icon name="print" />{t("bar.print")}
               </button>
               <button
                 class="big"
                 onclick={() => saveActive(false)}
-                disabled={!active?.dirty}
+                disabled={!active?.dirty && !editPara}
                 title={t("save.saveTitle")}
               >
                 <Icon name="save" />{t("save.save")}
@@ -2857,6 +3092,7 @@
           count={viewer.pageCount}
           options={ocrOptions}
           skipText={ocrSkipText}
+          english={ocrEnglish}
           onstart={startOcr}
           onclose={() => (ocrOpen = false)}
         />
@@ -2893,6 +3129,14 @@
             {@const where = notice.path}
             <button onclick={() => void revealItemInDir(where).catch((e) => (error = String(e)))}>
               {t("org.showFile")}
+            </button>
+          {/if}
+          {#if notice.copy !== undefined}
+            {@const text = notice.copy}
+            <button
+              onclick={() => void navigator.clipboard.writeText(text).catch((e) => (error = String(e)))}
+            >
+              {t("etext.copyText")}
             </button>
           {/if}
           <button onclick={() => (notice = null)} aria-label={t("app.dismiss")}>
@@ -3118,6 +3362,12 @@
           {theme}
           {language}
           {checkUpdates}
+          agents={agentsOn}
+          onagents={(on) => {
+            agentsOn = on;
+            updateSettings({ agents: on });
+            void (on ? agentStart(agentHost) : agentStop()).catch((e) => (error = String(e)));
+          }}
           {author}
           {defaultAuthor}
           onauthor={(a) => {

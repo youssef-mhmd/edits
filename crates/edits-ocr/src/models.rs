@@ -31,7 +31,7 @@ pub fn init_runtime(dll: &Path) -> Result<()> {
         .map_err(Error::Runtime)
 }
 
-fn session(path: &Path, threads: usize) -> Result<Session> {
+pub(crate) fn session(path: &Path, threads: usize) -> Result<Session> {
     let err = |e: &dyn std::fmt::Display| Error::Model(format!("{}: {e}", path.display()));
     // No memory arena: pages and lines all differ in size, so an arena keeps
     // growing (arabic-ocr measured 600+ MB after 20 pages); about 2% slower.
@@ -46,6 +46,30 @@ fn session(path: &Path, threads: usize) -> Result<Session> {
         .map_err(|e| err(&e))?
         .commit_from_file(path)
         .map_err(|e| err(&e))
+}
+
+/// A session for the English models: ONNX Runtime's memory arena on (a
+/// quarter faster on the recogniser, whose inputs are large) and given back
+/// after every run (`shrink_after_run`), so it does not keep growing as the Arabic
+/// models' did.
+pub(crate) fn arena_session(path: &Path, threads: usize) -> Result<Session> {
+    let err = |e: &dyn std::fmt::Display| Error::Model(format!("{}: {e}", path.display()));
+    let cpu = ep::CPU::default().with_arena_allocator(true).build();
+    Session::builder()
+        .map_err(|e| err(&e))?
+        .with_execution_providers([cpu])
+        .map_err(|e| err(&e))?
+        .with_intra_threads(threads)
+        .map_err(|e| err(&e))?
+        .commit_from_file(path)
+        .map_err(|e| err(&e))
+}
+
+/// Run options that give the arena's memory back after the run.
+pub(crate) fn shrink_after_run() -> Result<ort::session::RunOptions> {
+    let mut ro = ort::session::RunOptions::new().map_err(|e| Error::Model(e.to_string()))?;
+    ro.set("memory.enable_memory_arena_shrinkage", "cpu:0").map_err(|e| Error::Model(e.to_string()))?;
+    Ok(ro)
 }
 
 fn meta(s: &Session, key: &str) -> Option<String> {

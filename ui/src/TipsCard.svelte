@@ -12,6 +12,7 @@
     { icon: "highlight", title: "tips.selectTitle", body: "tips.select" },
     { icon: "comment", title: "tips.commentTitle", body: "tips.comment" },
     { icon: "editText", title: "tips.editTitle", body: "tips.edit" },
+    { icon: "editText", title: "tips.groupTitle", body: "etext.tip.alt" },
     { icon: "pages", title: "tips.pagesTitle", body: "tips.pages" },
     { icon: "collapse", title: "tips.ribbonTitle", body: "tips.ribbon" },
   ];

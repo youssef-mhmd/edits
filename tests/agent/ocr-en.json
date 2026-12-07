@@ -1,0 +1,11 @@
+[
+  {"copy": ["corpus/files/ocr-en/latin-scan-20p.pdf", "latin-scan.pdf"], "note": "made by: target/release/edits-bench.exe make-scan corpus/files/synthetic/latin-text-20p.pdf corpus/files/ocr-en/latin-scan-20p.pdf"},
+  {"call": "open", "args": {"path": "latin-scan.pdf"}, "save": "a"},
+  {"call": "ocr", "args": {"tab": "${a.tab}", "pages": [1, 2, 3], "language": "english"}, "progress": 1, "timeout": 300000, "expect": {"json": {"pages_done": 3, "language": "english", "dirty": true}}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"json": {"lines": {"$contains": "quick brown fox"}}}},
+  {"call": "search", "args": {"tab": "${a.tab}", "query": "lazy dog"}, "expect": {"json": {"matches": {"$contains": "\"page\":1,"}}}},
+  {"call": "search", "args": {"tab": "${a.tab}", "query": "lazy dog"}, "expect": {"json": {"matches": {"$contains": "\"page\":2,"}}}},
+  {"call": "search", "args": {"tab": "${a.tab}", "query": "lazy dog"}, "expect": {"json": {"matches": {"$contains": "\"page\":3,"}}}},
+  {"call": "ocr", "args": {"tab": "${a.tab}", "pages": [4], "language": "klingon"}, "expect": {"ok": false, "error": "auto, arabic, english"}},
+  {"call": "undo", "args": {"tab": "${a.tab}"}}
+]

@@ -4,7 +4,7 @@
 //! /Rotate) and the operators that drew it, so an edit can change exactly
 //! those and leave the rest of the page as it was.
 
-mod base14;
+pub(crate) mod base14;
 pub mod encoding;
 pub mod font;
 pub mod interp;
@@ -68,6 +68,8 @@ pub struct TextRun {
     /// Text rendering mode (3: invisible, as over scans).
     pub mode: u8,
     pub fill: [f32; 3],
+    /// The fill colour as the content set it: its colour space and operands.
+    pub paint: Paint,
     /// Text space to user space at the first glyph (size included).
     pub matrix: Matrix,
     pub bbox: [f32; 4],
@@ -85,6 +87,8 @@ pub struct TextState {
     pub word_spacing: f64,
     /// Horizontal scaling as a fraction (Tz / 100).
     pub h_scale: f64,
+    /// Text rise (Ts), in text-space units.
+    pub rise: f64,
 }
 
 impl TextState {
@@ -98,6 +102,16 @@ impl TextState {
         let unit = self.size * self.h_scale;
         (unit.abs() > 1e-9).then(|| tx * 1000.0 / unit)
     }
+}
+
+/// A fill colour as content sets it: the colour space (`DeviceGray`,
+/// `DeviceRGB`, `DeviceCMYK`, `Pattern` or a /ColorSpace resource name;
+/// empty for the initial black) and the operands of its last `sc`/`scn`
+/// (none: the space's initial colour).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Paint {
+    pub space: Vec<u8>,
+    pub args: Vec<Obj>,
 }
 
 impl TextRun {
@@ -239,14 +253,21 @@ pub(crate) mod tests {
 
     /// A one-page PDF with `content` and a Helvetica (WinAnsi) font F1.
     pub(crate) fn pdf_with(content: &[u8], font: &str) -> Vec<u8> {
-        let objs = [
+        pdf_with_fonts(content, &[font])
+    }
+
+    /// A one-page PDF with `content` and fonts F1, F2, ... as given.
+    pub(crate) fn pdf_with_fonts(content: &[u8], fonts: &[&str]) -> Vec<u8> {
+        let names: String = (0..fonts.len()).map(|i| format!("/F{} {} 0 R ", i + 1, i + 5)).collect();
+        let mut objs = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
-                .to_string(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << {names}>> >> >>"
+            ),
             format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), String::from_utf8_lossy(content)),
-            font.to_string(),
         ];
+        objs.extend(fonts.iter().map(|f| f.to_string()));
         let mut out = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (i, o) in objs.iter().enumerate() {

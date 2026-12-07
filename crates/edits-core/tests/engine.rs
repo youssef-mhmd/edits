@@ -397,6 +397,31 @@ fn index_and_search() {
     assert_eq!(hits, vec![(0, vec![[6, 18]])]);
 }
 
+#[test]
+fn nul_in_a_password_or_path_is_an_error_not_a_crash() {
+    let engine = Engine::start().unwrap();
+    let path = make_pdf("nul.pdf", &[(200, 200)]);
+    assert!(engine.open(&path, Some("a\0b".into())).is_err());
+    assert!(engine.open(path.with_file_name("nu\0l.pdf"), None).is_err());
+    // The render thread lives on.
+    assert_eq!(engine.open(&path, None).unwrap().page_count, 1);
+}
+
+#[test]
+fn file_written_anew_is_searched_anew() {
+    use edits_core::SearchOptions;
+    let engine = Engine::start().unwrap();
+    let path = make_text_pdf("rewritten.pdf");
+    let doc = engine.open(&path, None).unwrap().doc;
+    assert_eq!(engine.search_pages(doc, vec![0], "hello".into(), SearchOptions::default(), 0).unwrap().len(), 1);
+    // Redaction, cleaning and protecting write the whole file again: its text may differ.
+    let other = make_pdf("rewritten-blank.pdf", &[(300, 200)]);
+    let target = path.with_file_name("rewritten-out.pdf");
+    std::fs::copy(&other, &target).unwrap();
+    engine.reload_with_password(doc, Some(target), None).unwrap();
+    assert!(engine.search_pages(doc, vec![0], "hello".into(), SearchOptions::default(), 0).unwrap().is_empty());
+}
+
 // ---------------------------------------------------------------- workers
 
 /// A page with very many small vector paths: slow for PDFium to draw.
@@ -584,4 +609,114 @@ fn edits_show_through_the_overlay_and_survive_saving() {
     s.save(&path).unwrap();
     engine.reload(doc, None).unwrap();
     assert_eq!(band(&engine.render(spec, 1).unwrap()), white);
+}
+
+/// A 200 x 200 pt one-page PDF in memory that fills `ops` in red.
+fn snippet_pdf(ops: Vec<Operation>) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let mut all = vec![Operation::new("rg", vec![1.into(), 0.into(), 0.into()])];
+    all.extend(ops);
+    all.push(Operation::new("f", vec![]));
+    let content = doc.add_object(Stream::new(dictionary! {}, Content { operations: all }.encode().unwrap()));
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id, "Contents" => content,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 }),
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", root);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+fn snip_px(s: &edits_core::snippet::Snippet, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * s.w + x) * 4) as usize;
+    s.rgba[i..i + 4].try_into().unwrap()
+}
+
+const WHOLE: edits_core::snippet::SnippetSpec =
+    edits_core::snippet::SnippetSpec { page_w: 400, page_h: 400, x: 0, y: 0, w: 400, h: 400 };
+
+#[test]
+fn a_snippet_is_transparent_around_its_ink() {
+    let engine = Engine::start().unwrap();
+    let pdf = snippet_pdf(vec![Operation::new("re", vec![0.into(), 150.into(), 50.into(), 50.into()])]);
+    let s = engine.render_snippet(std::sync::Arc::new(pdf), WHOLE).unwrap();
+    eprintln!("snippet render {} us, queued {} us", s.render_us, s.queued_us);
+    assert_eq!((s.w, s.h, s.rgba.len()), (400, 400, 400 * 400 * 4));
+    assert_eq!(snip_px(&s, 20, 20), [255, 0, 0, 255]);
+    assert_eq!(snip_px(&s, 90, 90), [255, 0, 0, 255], "drawn at 2 px per point");
+    assert_eq!(snip_px(&s, 150, 150)[3], 0);
+}
+
+#[test]
+fn snippet_pixels_are_straight_alpha() {
+    let engine = Engine::start().unwrap();
+    // A circle of radius 60 pt at (100, 100), from four Bezier arcs.
+    let (c, r, k) = (100.0f32, 60.0f32, 60.0f32 * 0.552_284_8);
+    let n = |v: f32| Object::Real(v);
+    let ops = vec![
+        Operation::new("m", vec![n(c + r), n(c)]),
+        Operation::new("c", vec![n(c + r), n(c + k), n(c + k), n(c + r), n(c), n(c + r)]),
+        Operation::new("c", vec![n(c - k), n(c + r), n(c - r), n(c + k), n(c - r), n(c)]),
+        Operation::new("c", vec![n(c - r), n(c - k), n(c - k), n(c - r), n(c), n(c - r)]),
+        Operation::new("c", vec![n(c + k), n(c - r), n(c + r), n(c - k), n(c + r), n(c)]),
+    ];
+    let s = engine.render_snippet(std::sync::Arc::new(snippet_pdf(ops)), WHOLE).unwrap();
+    eprintln!("snippet render {} us, queued {} us", s.render_us, s.queued_us);
+    let edge: Vec<[u8; 4]> = s.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0 && p[3] < 255).copied().collect();
+    assert!(!edge.is_empty(), "the circle's edge is anti-aliased");
+    assert!(
+        edge.iter().all(|p| p[0] >= 250),
+        "straight alpha keeps the red at full strength: {:?}",
+        &edge[..edge.len().min(8)]
+    );
+    assert_eq!(snip_px(&s, 200, 200), [255, 0, 0, 255]);
+    assert_eq!(snip_px(&s, 5, 5)[3], 0);
+}
+
+#[test]
+fn a_snippet_crop_off_the_origin_lands_in_place() {
+    let engine = Engine::start().unwrap();
+    // The square (0, 150)-(50, 200) pt is device pixels 0..100 from the top-left.
+    let pdf = snippet_pdf(vec![Operation::new("re", vec![0.into(), 150.into(), 50.into(), 50.into()])]);
+    let spec = edits_core::snippet::SnippetSpec { x: 60, y: 40, w: 120, h: 90, ..WHOLE };
+    let s = engine.render_snippet(std::sync::Arc::new(pdf), spec).unwrap();
+    assert_eq!((s.w, s.h, s.rgba.len()), (120, 90, 120 * 90 * 4));
+    // Device (70, 50) is ink; (100.., ..) and (.., 100..) are not.
+    assert_eq!(snip_px(&s, 10, 10), [255, 0, 0, 255]);
+    assert_eq!(snip_px(&s, 39, 59), [255, 0, 0, 255]);
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let ink = x + 60 < 100 && y + 40 < 100;
+            let a = snip_px(&s, x, y)[3];
+            assert_eq!(a, if ink { 255 } else { 0 }, "pixel ({x}, {y}) of the crop");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_snippet_is_an_error() {
+    let engine = Engine::start().unwrap();
+    let bad = std::sync::Arc::new(b"%PDF-1.7 garbage".to_vec());
+    assert!(engine.render_snippet(bad, WHOLE).is_err());
+    // An empty spec is refused before the render thread.
+    let ok =
+        std::sync::Arc::new(snippet_pdf(vec![Operation::new("re", vec![0.into(), 0.into(), 10.into(), 10.into()])]));
+    assert!(matches!(
+        engine.render_snippet(ok, edits_core::snippet::SnippetSpec { w: 0, ..WHOLE }),
+        Err(EngineError::InvalidSpec(_))
+    ));
+    // The engine still renders a normal tile.
+    let path = make_pdf("after-snippet.pdf", &[(200, 200)]);
+    let doc = engine.open(&path, None).unwrap().doc;
+    let t = engine
+        .render(RenderSpec { doc, page: 0, page_w: 400, page_h: 400, x: 0, y: 0, w: 400, h: 400, rotation: 0 }, 0)
+        .unwrap();
+    assert_eq!(px(&t, 10, 10), [0, 0, 0, 255]);
 }

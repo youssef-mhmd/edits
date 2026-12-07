@@ -20,6 +20,9 @@
     theme: Theme;
     language: LangSetting;
     checkUpdates: boolean;
+    /** AI agents may control the app. */
+    agents: boolean;
+    onagents: (on: boolean) => void;
     author: string;
     /** Used when `author` is empty. */
     defaultAuthor: string;
@@ -29,13 +32,25 @@
     oncheck: () => Promise<string | null>;
     onclose: () => void;
   }
-  let { theme, language, checkUpdates, author, defaultAuthor, onauthor, onchange, oncheck, onclose }: Props =
-    $props();
+  let {
+    theme,
+    language,
+    checkUpdates,
+    agents,
+    onagents,
+    author,
+    defaultAuthor,
+    onauthor,
+    onchange,
+    oncheck,
+    onclose,
+  }: Props = $props();
 
   // Edited here; the app is told of every change.
   let th: Theme = $state(untrack(() => theme));
   let lg: LangSetting = $state(untrack(() => language));
   let up = $state(untrack(() => checkUpdates));
+  let ag = $state(untrack(() => agents));
   let version = $state("");
   let checking = $state(false);
   let checkResult = $state("");
@@ -162,6 +177,22 @@
           <input class="switch" type="checkbox" role="switch" bind:checked={up} onchange={changed} />
         </label>
         {#if checkResult}<p class="result" aria-live="polite">{checkResult}</p>{/if}
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <span class="row-label"><Icon name="link" size={18} />{t("set.agentsTitle")}</span>
+        </div>
+        <label class="row switch-row">
+          <span class="muted">{t("set.agents")}</span>
+          <input
+            class="switch agents-switch"
+            type="checkbox"
+            role="switch"
+            bind:checked={ag}
+            onchange={() => onagents(ag)}
+          />
+        </label>
       </section>
 
       <section class="card about">

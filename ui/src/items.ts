@@ -801,7 +801,9 @@ export class ItemLayer {
   draw(i: number) {
     const layer = this.host.layer(i);
     if (!layer) return;
-    for (const el of [...layer.children]) if (!el.classList.contains("iedit")) el.remove();
+    // The text editor's pieces (M11) share the layer and stay.
+    for (const el of [...layer.children])
+      if (!el.matches(".iedit, .tedit, .tsnip, .tnote, .tcaret, .tsel, .tover")) el.remove();
     const g = this.gesture;
     const box = (r: number[], cls: string) => {
       const el = document.createElement("div");

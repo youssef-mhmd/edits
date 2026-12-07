@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use pdfium_render::prelude::*;
 
 use crate::engine::{DocId, EngineError, RenderSpec};
+use crate::snippet::SnippetSpec;
 
 /// Pages kept loaded per document. Loading a page parses its content, so the
 /// pages being scrolled through stay loaded while their tiles render.
@@ -151,6 +152,13 @@ fn load(
     password: Option<&str>,
     tail: Option<std::sync::Arc<Vec<u8>>>,
 ) -> Result<PdfDocument<'static>, EngineError> {
+    // PDFium takes C strings: pdfium-render panics on a NUL, which would end the render thread.
+    if password.is_some_and(|p| p.contains('\0')) {
+        return Err(EngineError::Open("a password cannot contain a NUL character".into()));
+    }
+    if path.to_string_lossy().contains('\0') {
+        return Err(EngineError::Open("a file name cannot contain a NUL character".into()));
+    }
     match tail {
         None => pdfium.load_pdf_from_file(path, password).map_err(open_error),
         Some(t) => {
@@ -177,7 +185,7 @@ impl Docs {
 
     /// Opens `path` as document `id`.
     pub fn load(&mut self, id: DocId, path: &Path, password: Option<&str>) -> Result<&mut OpenDoc, EngineError> {
-        let doc = self.pdfium.load_pdf_from_file(path, password).map_err(open_error)?;
+        let doc = load(self.pdfium, path, password, None)?;
         let page_count = doc.pages().len() as u32;
         self.baseline = process_memory();
         let od = OpenDoc {
@@ -269,5 +277,30 @@ impl Docs {
         // pdfium-render applies to the page rectangle covers the whole bitmap.
         page.render_into_bitmap_with_config(&mut bitmap, &config).map_err(render_err)?;
         Ok((w, h, bitmap.as_raw_bytes(), load_us))
+    }
+
+    /// Draws page 0 of the snippet PDF `pdf` as `spec` asks, on a transparent
+    /// bitmap. Returns the width, height and RGBA bytes with straight alpha.
+    /// The document is dropped before returning.
+    pub fn render_snippet(&self, pdf: &[u8], spec: &SnippetSpec) -> Result<(u32, u32, Vec<u8>), EngineError> {
+        let doc = self.pdfium.load_pdf_from_byte_slice(pdf, None).map_err(open_error)?;
+        let render_err = |e: PdfiumError| EngineError::Render(describe(&e));
+        let page = doc.pages().get(0).map_err(render_err)?;
+        let w = spec.w.min(spec.page_w - spec.x);
+        let h = spec.h.min(spec.page_h - spec.y);
+
+        let mut bitmap = PdfBitmap::empty(w as Pixels, h as Pixels, PdfBitmapFormat::BGRA).map_err(render_err)?;
+        let config = PdfRenderConfig::new()
+            .set_fixed_size(spec.page_w as Pixels, spec.page_h as Pixels)
+            .set_origin(-(spec.x as Pixels), -(spec.y as Pixels))
+            .set_format(PdfBitmapFormat::BGRA)
+            .set_reverse_byte_order(true)
+            .set_clear_color(PdfColor::new(255, 255, 255, 0))
+            .render_annotations(false)
+            // pdfium-render's other path (a matrix) ignores the fixed size and
+            // origin; a snippet has no form fields to draw either way.
+            .render_form_data(true);
+        page.render_into_bitmap_with_config(&mut bitmap, &config).map_err(render_err)?;
+        Ok((w, h, bitmap.as_raw_bytes()))
     }
 }

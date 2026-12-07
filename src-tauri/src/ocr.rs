@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use edits_core::{DocId, Engine, RenderSpec};
-use edits_ocr::{Digits, Gray, Options};
+use edits_ocr::{Digits, Gray, Language, Options};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
@@ -26,7 +26,10 @@ const DPI: f32 = 300.0;
 const COMMIT_EVERY: Duration = Duration::from_secs(4);
 /// ...or once this many pages are waiting.
 const COMMIT_PAGES: usize = 8;
-/// The models (about 100 MB) are freed after this long without work.
+/// The models are freed after this long without work. In Auto both sets are
+/// loaded (an Arabic recogniser per worker, up to 4, and the two English
+/// sessions); `edits-bench` sits at 180-250 MB between reads and peaks near
+/// 465 MB during one, PDFium included.
 const UNLOAD_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Deserialize)]
@@ -35,6 +38,9 @@ pub struct OcrOptions {
     pub diacritics: bool,
     #[serde(default)]
     pub digits: Digits,
+    /// Auto (the default), Arabic or English.
+    #[serde(default)]
+    pub language: Language,
 }
 
 fn yes() -> bool {
@@ -43,7 +49,16 @@ fn yes() -> bool {
 
 impl OcrOptions {
     fn options(&self) -> Options {
-        Options { diacritics: self.diacritics, digits: self.digits, ..Options::default() }
+        Options { language: self.language, diacritics: self.diacritics, digits: self.digits, ..Options::default() }
+    }
+
+    /// Fails at once, with edits-ocr's message, when the options need the
+    /// English models and they are not installed.
+    fn check(&self) -> Result<(), String> {
+        if self.language != Language::Arabic && !paths().latin_available() {
+            return Err(edits_ocr::Error::LatinMissing.to_string());
+        }
+        Ok(())
     }
 }
 
@@ -166,6 +181,9 @@ fn read_page(
     }))
 }
 
+/// How long a page waits before it is tried again while a paragraph is open.
+const DEFER: Duration = Duration::from_millis(250);
+
 fn run_thread(app: tauri::AppHandle) {
     let ocr = app.state::<OcrState>();
     let engine = app.state::<crate::AppState>().engine.clone();
@@ -194,6 +212,23 @@ fn run_thread(app: tauri::AppHandle) {
         };
         let Some((doc, run, page, options, skip_text, keys)) = next else { continue };
         idle_since = Instant::now();
+        // A page is never read with a paragraph's hole in it: while the
+        // reader edits one, the page waits at the end of the list.
+        let reading = match page {
+            Some(p) => match crate::textedit::reading(&app, doc) {
+                Ok(r) => Some(r),
+                Err(_) => {
+                    if let Some(j) = ocr.lock().jobs.iter_mut().find(|j| j.run == run) {
+                        j.todo.push_back(p);
+                    }
+                    std::thread::sleep(DEFER);
+                    continue;
+                }
+            },
+            None => None,
+        };
+        // The guard is kept through the commit below: a block opened in
+        // between would be closed by it.
         let result = page.map(|p| read_page(&engine, &ocr.models, doc, p, &options.options(), skip_text));
 
         let mut g = ocr.lock();
@@ -241,6 +276,7 @@ fn run_thread(app: tauri::AppHandle) {
                 ready.insert(run, (Vec::new(), Instant::now()));
             }
         }
+        drop(reading);
         let finished = finished || error.is_some();
         if finished {
             ready.remove(&run);
@@ -253,6 +289,12 @@ fn run_thread(app: tauri::AppHandle) {
 #[tauri::command]
 pub fn ocr_available() -> bool {
     paths().available()
+}
+
+/// True if the English models are installed too (English and Auto need them).
+#[tauri::command]
+pub fn ocr_english_available() -> bool {
+    paths().latin_available()
 }
 
 /// Starts reading `pages` of `doc` (replacing a run it has), `first` first.
@@ -270,6 +312,7 @@ pub fn ocr_start(
     if !paths().available() {
         return Err("text recognition is not installed".into());
     }
+    options.check()?;
     let keys = crate::edit::page_keys(&app, doc)?;
     let n = keys.len() as u32;
     let mut todo: VecDeque<u32> = first.iter().copied().filter(|p| *p < n && pages.contains(p)).collect();
@@ -333,6 +376,7 @@ pub async fn ocr_region(
     if !paths().available() {
         return Err("text recognition is not installed".into());
     }
+    options.check()?;
     tauri::async_runtime::spawn_blocking(move || {
         let engine = app.state::<crate::AppState>().engine.clone();
         let models = app.state::<OcrState>().models.clone();

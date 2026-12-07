@@ -46,6 +46,9 @@ pub struct Font {
     /// Combining marks' ink, left to right, as a share of the size from the
     /// origin (embedded TrueType and OpenType fonts).
     pub mark_ink: HashMap<u32, (f32, f32)>,
+    /// Codes the map calls white space whose glyphs draw ink (embedded
+    /// TrueType and OpenType fonts).
+    pub inked_blanks: std::collections::HashSet<u32>,
     codespace: Vec<(u32, u32, u8)>,
     /// Code to CID for Type0 fonts with an embedded CMap (None: identity).
     cids: Option<Ranges>,
@@ -233,6 +236,7 @@ impl Font {
             dict: None,
             recovered: None,
             mark_ink: HashMap::new(),
+            inked_blanks: Default::default(),
             codespace: Vec::new(),
             cids: None,
             widths: HashMap::new(),
@@ -300,16 +304,22 @@ impl Font {
         // program may say what they are.
         let gaps =
             font.to_unicode.values().any(|t| unknown(t)) || font.kind == FontKind::Type0 && font.to_unicode.is_empty();
-        // Where marks' ink is, to put them on the right letter.
+        // Where marks' ink is, to put them on the right letter, and which
+        // glyphs mapped to white space draw ink all the same.
         if font.embedded {
-            let marks: Vec<u32> = font
-                .to_unicode
-                .iter()
-                .filter(|(_, t)| !t.is_empty() && t.chars().all(super::layout::is_mark))
-                .map(|(c, _)| *c)
-                .collect();
-            if !marks.is_empty() {
-                font.mark_ink = super::program::mark_ink(f, d, &font, &marks);
+            let mut marks = Vec::new();
+            let mut blanks = Vec::new();
+            for (&c, t) in &font.to_unicode {
+                if !t.is_empty() && t.chars().all(super::layout::is_mark) {
+                    marks.push(c);
+                } else if !t.is_empty() && t.trim().is_empty() {
+                    blanks.push(c);
+                }
+            }
+            if !marks.is_empty() || !blanks.is_empty() {
+                let ink = super::program::ink(f, d, &font, &[marks.as_slice(), blanks.as_slice()].concat());
+                font.inked_blanks = blanks.into_iter().filter(|c| ink.contains_key(c)).collect();
+                font.mark_ink = marks.into_iter().filter_map(|c| ink.get(&c).map(|&v| (c, v))).collect();
             }
         }
         if font.embedded && gaps {

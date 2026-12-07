@@ -1,0 +1,1146 @@
+{
+ "params": {
+  "det": {
+   "limit_side_len": 960,
+   "limit_type": "max",
+   "mean": [
+    0.485,
+    0.456,
+    0.406
+   ],
+   "std": [
+    0.229,
+    0.224,
+    0.225
+   ],
+   "thresh": 0.3,
+   "box_thresh": 0.6,
+   "unclip_ratio": 1.5,
+   "use_dilation": false,
+   "score_mode": "fast",
+   "max_candidates": 1000
+  },
+  "rec": {
+   "rec_img_shape": [
+    3,
+    48,
+    320
+   ],
+   "rec_batch_num": 6,
+   "height": 48,
+   "max_width": null,
+   "normalise": "(x/255-0.5)/0.5"
+  },
+  "det_min_box_side": 3,
+  "global": {
+   "text_score": 0.0,
+   "use_cls": false,
+   "use_preprocess_img": false,
+   "use_vertical_padding": false
+  }
+ },
+ "width": 1700,
+ "height": 2404,
+ "lines": [
+  {
+   "corners": [
+    [
+     716.0,
+     215.0
+    ],
+    [
+     982.0,
+     215.0
+    ],
+    [
+     982.0,
+     265.0
+    ],
+    [
+     716.0,
+     265.0
+    ]
+   ],
+   "text": "Newsletter",
+   "score": 1.0
+  },
+  {
+   "corners": [
+    [
+     1245.0,
+     275.0
+    ],
+    [
+     1498.0,
+     275.0
+    ],
+    [
+     1498.0,
+     311.0
+    ],
+    [
+     1245.0,
+     311.0
+    ]
+   ],
+   "text": "28 November 2026",
+   "score": 0.9988
+  },
+  {
+   "corners": [
+    [
+     198.0,
+     308.0
+    ],
+    [
+     802.0,
+     313.0
+    ],
+    [
+     802.0,
+     356.0
+    ],
+    [
+     197.0,
+     350.0
+    ]
+   ],
+   "text": "The quick brown fox jumps over the lazy dog,",
+   "score": 0.9926
+  },
+  {
+   "corners": [
+    [
+     896.0,
+     316.0
+    ],
+    [
+     1498.0,
+     316.0
+    ],
+    [
+     1498.0,
+     351.0
+    ],
+    [
+     896.0,
+     351.0
+    ]
+   ],
+   "text": "clearer timeline, which the authors agreed to",
+   "score": 0.9843
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     353.0
+    ],
+    [
+     799.0,
+     353.0
+    ],
+    [
+     799.0,
+     388.0
+    ],
+    [
+     200.0,
+     388.0
+    ]
+   ],
+   "text": "and the committee reviewed the annual",
+   "score": 0.9973
+  },
+  {
+   "corners": [
+    [
+     893.0,
+     356.0
+    ],
+    [
+     1308.0,
+     353.0
+    ],
+    [
+     1308.0,
+     388.0
+    ],
+    [
+     893.0,
+     391.0
+    ]
+   ],
+   "text": "provide in the following edition.",
+   "score": 0.9714
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     393.0
+    ],
+    [
+     799.0,
+     391.0
+    ],
+    [
+     799.0,
+     426.0
+    ],
+    [
+     200.0,
+     428.0
+    ]
+   ],
+   "text": "report before the meeting. Results were",
+   "score": 0.9982
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     428.0
+    ],
+    [
+     799.0,
+     428.0
+    ],
+    [
+     799.0,
+     461.0
+    ],
+    [
+     197.0,
+     461.0
+    ]
+   ],
+   "text": "mixed: revenue rose by 12% while costs fell",
+   "score": 0.9788
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     468.0
+    ],
+    [
+     799.0,
+     468.0
+    ],
+    [
+     799.0,
+     503.0
+    ],
+    [
+     200.0,
+     503.0
+    ]
+   ],
+   "text": "slightly, so the board approved the plan for",
+   "score": 0.9788
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     506.0
+    ],
+    [
+     802.0,
+     506.0
+    ],
+    [
+     802.0,
+     541.0
+    ],
+    [
+     200.0,
+     541.0
+    ]
+   ],
+   "text": "next year. Several members asked for a",
+   "score": 0.9878
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     543.0
+    ],
+    [
+     802.0,
+     546.0
+    ],
+    [
+     802.0,
+     581.0
+    ],
+    [
+     200.0,
+     578.0
+    ]
+   ],
+   "text": "clearer timeline, which the authors agreed to",
+   "score": 0.9804
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     586.0
+    ],
+    [
+     614.0,
+     581.0
+    ],
+    [
+     615.0,
+     616.0
+    ],
+    [
+     200.0,
+     621.0
+    ]
+   ],
+   "text": "provide in the following edition.",
+   "score": 0.9973
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     644.0
+    ],
+    [
+     797.0,
+     646.0
+    ],
+    [
+     797.0,
+     681.0
+    ],
+    [
+     200.0,
+     679.0
+    ]
+   ],
+   "text": "The quick brown fox jumps over the lazy dog,",
+   "score": 0.9877
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     681.0
+    ],
+    [
+     797.0,
+     681.0
+    ],
+    [
+     797.0,
+     714.0
+    ],
+    [
+     197.0,
+     714.0
+    ]
+   ],
+   "text": "and the committee reviewed the annual",
+   "score": 0.9948
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     721.0
+    ],
+    [
+     797.0,
+     721.0
+    ],
+    [
+     797.0,
+     754.0
+    ],
+    [
+     200.0,
+     754.0
+    ]
+   ],
+   "text": "report before the meeting. Results were",
+   "score": 0.991
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     761.0
+    ],
+    [
+     802.0,
+     761.0
+    ],
+    [
+     802.0,
+     794.0
+    ],
+    [
+     200.0,
+     794.0
+    ]
+   ],
+   "text": "mixed: revenue rose by 12% while costs fell",
+   "score": 0.9831
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     796.0
+    ],
+    [
+     799.0,
+     796.0
+    ],
+    [
+     799.0,
+     831.0
+    ],
+    [
+     197.0,
+     831.0
+    ]
+   ],
+   "text": "slightly, so the board approved the plan for",
+   "score": 0.9991
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     836.0
+    ],
+    [
+     799.0,
+     836.0
+    ],
+    [
+     799.0,
+     869.0
+    ],
+    [
+     197.0,
+     869.0
+    ]
+   ],
+   "text": "next year. Several members asked for a",
+   "score": 0.9911
+  },
+  {
+   "corners": [
+    [
+     202.0,
+     876.0
+    ],
+    [
+     802.0,
+     876.0
+    ],
+    [
+     802.0,
+     909.0
+    ],
+    [
+     202.0,
+     909.0
+    ]
+   ],
+   "text": "clearer timeline, which the authors agreed to",
+   "score": 0.9969
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     914.0
+    ],
+    [
+     615.0,
+     911.0
+    ],
+    [
+     615.0,
+     947.0
+    ],
+    [
+     200.0,
+     949.0
+    ]
+   ],
+   "text": "provide in the following edition.",
+   "score": 0.9853
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     972.0
+    ],
+    [
+     800.0,
+     977.0
+    ],
+    [
+     799.0,
+     1012.0
+    ],
+    [
+     200.0,
+     1007.0
+    ]
+   ],
+   "text": "The quick brown fox jumps over the lazy dog,",
+   "score": 0.9883
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1014.0
+    ],
+    [
+     799.0,
+     1014.0
+    ],
+    [
+     799.0,
+     1049.0
+    ],
+    [
+     200.0,
+     1049.0
+    ]
+   ],
+   "text": "and the committee reviewed the annual",
+   "score": 0.9983
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1052.0
+    ],
+    [
+     799.0,
+     1052.0
+    ],
+    [
+     799.0,
+     1087.0
+    ],
+    [
+     200.0,
+     1087.0
+    ]
+   ],
+   "text": "report before the meeting. Results were",
+   "score": 0.999
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     1089.0
+    ],
+    [
+     802.0,
+     1087.0
+    ],
+    [
+     802.0,
+     1122.0
+    ],
+    [
+     197.0,
+     1124.0
+    ]
+   ],
+   "text": "mixed: revenue rose by 12% while costs fell",
+   "score": 0.9898
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1129.0
+    ],
+    [
+     802.0,
+     1129.0
+    ],
+    [
+     802.0,
+     1162.0
+    ],
+    [
+     200.0,
+     1162.0
+    ]
+   ],
+   "text": "slightly, so the board approved the plan for",
+   "score": 0.9992
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1167.0
+    ],
+    [
+     802.0,
+     1167.0
+    ],
+    [
+     802.0,
+     1199.0
+    ],
+    [
+     200.0,
+     1199.0
+    ]
+   ],
+   "text": "next year. Several members asked for a",
+   "score": 0.9914
+  },
+  {
+   "corners": [
+    [
+     202.0,
+     1207.0
+    ],
+    [
+     802.0,
+     1207.0
+    ],
+    [
+     802.0,
+     1240.0
+    ],
+    [
+     202.0,
+     1240.0
+    ]
+   ],
+   "text": "clearer timeline, which the authors agreed to",
+   "score": 0.9951
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1245.0
+    ],
+    [
+     615.0,
+     1242.0
+    ],
+    [
+     615.0,
+     1277.0
+    ],
+    [
+     200.0,
+     1280.0
+    ]
+   ],
+   "text": "provide in the following edition.",
+   "score": 0.9778
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     1302.0
+    ],
+    [
+     799.0,
+     1305.0
+    ],
+    [
+     799.0,
+     1340.0
+    ],
+    [
+     197.0,
+     1337.0
+    ]
+   ],
+   "text": "The quick brown fox jumps over the lazy dog,",
+   "score": 0.9899
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     1342.0
+    ],
+    [
+     797.0,
+     1342.0
+    ],
+    [
+     797.0,
+     1375.0
+    ],
+    [
+     197.0,
+     1375.0
+    ]
+   ],
+   "text": "and the committee reviewed the annual",
+   "score": 0.9961
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1382.0
+    ],
+    [
+     802.0,
+     1382.0
+    ],
+    [
+     802.0,
+     1415.0
+    ],
+    [
+     200.0,
+     1415.0
+    ]
+   ],
+   "text": "report before the meeting. Results were",
+   "score": 0.9943
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     1417.0
+    ],
+    [
+     799.0,
+     1417.0
+    ],
+    [
+     799.0,
+     1450.0
+    ],
+    [
+     197.0,
+     1450.0
+    ]
+   ],
+   "text": "mixed: revenue rose by 12% while costs fell",
+   "score": 0.9847
+  },
+  {
+   "corners": [
+    [
+     202.0,
+     1460.0
+    ],
+    [
+     802.0,
+     1460.0
+    ],
+    [
+     802.0,
+     1492.0
+    ],
+    [
+     202.0,
+     1492.0
+    ]
+   ],
+   "text": "slightly, so the board approved the plan for",
+   "score": 0.9843
+  },
+  {
+   "corners": [
+    [
+     202.0,
+     1497.0
+    ],
+    [
+     802.0,
+     1497.0
+    ],
+    [
+     802.0,
+     1530.0
+    ],
+    [
+     202.0,
+     1530.0
+    ]
+   ],
+   "text": "next year. Several members asked for a",
+   "score": 0.9764
+  },
+  {
+   "corners": [
+    [
+     202.0,
+     1535.0
+    ],
+    [
+     799.0,
+     1535.0
+    ],
+    [
+     799.0,
+     1570.0
+    ],
+    [
+     202.0,
+     1570.0
+    ]
+   ],
+   "text": "clearer timeline, which the authors agreed to",
+   "score": 0.9862
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1575.0
+    ],
+    [
+     615.0,
+     1573.0
+    ],
+    [
+     615.0,
+     1608.0
+    ],
+    [
+     200.0,
+     1610.0
+    ]
+   ],
+   "text": "provide in the following edition.",
+   "score": 0.997
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1633.0
+    ],
+    [
+     799.0,
+     1635.0
+    ],
+    [
+     799.0,
+     1670.0
+    ],
+    [
+     200.0,
+     1668.0
+    ]
+   ],
+   "text": "The quick brown fox jumps over the lazy dog,",
+   "score": 0.98
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     1673.0
+    ],
+    [
+     799.0,
+     1670.0
+    ],
+    [
+     799.0,
+     1705.0
+    ],
+    [
+     197.0,
+     1708.0
+    ]
+   ],
+   "text": "and the committee reviewed the annual",
+   "score": 0.9837
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1710.0
+    ],
+    [
+     802.0,
+     1710.0
+    ],
+    [
+     802.0,
+     1745.0
+    ],
+    [
+     200.0,
+     1745.0
+    ]
+   ],
+   "text": "report before the meeting. Results were",
+   "score": 0.9959
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     1748.0
+    ],
+    [
+     802.0,
+     1745.0
+    ],
+    [
+     802.0,
+     1780.0
+    ],
+    [
+     197.0,
+     1783.0
+    ]
+   ],
+   "text": "mixed: revenue rose by 12% while costs fell",
+   "score": 0.9794
+  },
+  {
+   "corners": [
+    [
+     202.0,
+     1785.0
+    ],
+    [
+     799.0,
+     1785.0
+    ],
+    [
+     799.0,
+     1818.0
+    ],
+    [
+     202.0,
+     1818.0
+    ]
+   ],
+   "text": "slightly, so the board approved the plan for",
+   "score": 0.984
+  },
+  {
+   "corners": [
+    [
+     202.0,
+     1826.0
+    ],
+    [
+     802.0,
+     1826.0
+    ],
+    [
+     802.0,
+     1861.0
+    ],
+    [
+     202.0,
+     1861.0
+    ]
+   ],
+   "text": "next year. Several members asked for a",
+   "score": 0.9874
+  },
+  {
+   "corners": [
+    [
+     202.0,
+     1866.0
+    ],
+    [
+     799.0,
+     1866.0
+    ],
+    [
+     799.0,
+     1898.0
+    ],
+    [
+     202.0,
+     1898.0
+    ]
+   ],
+   "text": "clearer timeline, which the authors agreed to",
+   "score": 0.9908
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1903.0
+    ],
+    [
+     617.0,
+     1901.0
+    ],
+    [
+     617.0,
+     1936.0
+    ],
+    [
+     200.0,
+     1938.0
+    ]
+   ],
+   "text": "provide in the following edition.",
+   "score": 0.9842
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     1958.0
+    ],
+    [
+     800.0,
+     1963.0
+    ],
+    [
+     799.0,
+     1998.0
+    ],
+    [
+     200.0,
+     1993.0
+    ]
+   ],
+   "text": "The quick brown fox jumps over the lazy dog,",
+   "score": 0.971
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     2003.0
+    ],
+    [
+     797.0,
+     2003.0
+    ],
+    [
+     797.0,
+     2036.0
+    ],
+    [
+     197.0,
+     2036.0
+    ]
+   ],
+   "text": "and the committee reviewed the annual",
+   "score": 0.9924
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     2041.0
+    ],
+    [
+     799.0,
+     2041.0
+    ],
+    [
+     799.0,
+     2073.0
+    ],
+    [
+     200.0,
+     2073.0
+    ]
+   ],
+   "text": "report before the meeting. Results were",
+   "score": 0.9907
+  },
+  {
+   "corners": [
+    [
+     197.0,
+     2079.0
+    ],
+    [
+     802.0,
+     2076.0
+    ],
+    [
+     802.0,
+     2111.0
+    ],
+    [
+     197.0,
+     2114.0
+    ]
+   ],
+   "text": "mixed: revenue rose by 12% while costs fell",
+   "score": 0.9895
+  },
+  {
+   "corners": [
+    [
+     202.0,
+     2119.0
+    ],
+    [
+     802.0,
+     2119.0
+    ],
+    [
+     802.0,
+     2151.0
+    ],
+    [
+     202.0,
+     2151.0
+    ]
+   ],
+   "text": "slightly, so the board approved the plan for",
+   "score": 0.987
+  },
+  {
+   "corners": [
+    [
+     200.0,
+     2156.0
+    ],
+    [
+     804.0,
+     2156.0
+    ],
+    [
+     804.0,
+     2191.0
+    ],
+    [
+     200.0,
+     2191.0
+    ]
+   ],
+   "text": "next year. Several members asked for a",
+   "score": 0.996
+  }
+ ]
+}

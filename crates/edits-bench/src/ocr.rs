@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use edits_ocr::{Engine, Gray, Options, Paths};
+use edits_ocr::{Engine, Gray, Language, Options, Paths};
 use serde_json::Value;
 
 use crate::Res;
@@ -211,7 +211,8 @@ pub fn parity(tests: &Path, images: &Path) -> Res<bool> {
         // The whole page, with and without word correction.
         for (key, correct) in [("page", false), ("page_corrected", true)] {
             let clock = Instant::now();
-            let page = ocr.read(&gray, &Options { correct_words: correct, ..Options::default() })?;
+            let page =
+                ocr.read(&gray, &Options { language: Language::Arabic, correct_words: correct, ..Options::default() })?;
             if !correct {
                 seconds += clock.elapsed().as_secs_f64();
             }
@@ -291,7 +292,7 @@ pub fn batch(input: &Path, out: &Path, correct_words: bool) -> Res<bool> {
     files.sort();
     std::fs::create_dir_all(out)?;
     let mut ocr = engine()?;
-    let options = Options { correct_words, ..Options::default() };
+    let options = Options { language: Language::Arabic, correct_words, ..Options::default() };
     let clock = Instant::now();
     for f in &files {
         let gray = load_png(f)?;
@@ -311,6 +312,363 @@ pub fn batch(input: &Path, out: &Path, correct_words: bool) -> Res<bool> {
         std::fs::write(out.join(format!("{stem}.json")), serde_json::to_string_pretty(&doc)?)?;
     }
     println!("{} pages, {:.2} s per page", files.len(), clock.elapsed().as_secs_f64() / files.len().max(1) as f64);
+    Ok(true)
+}
+
+/// Character error rate limits of `ocr-en-check`, as fractions.
+const EN_CLEAN_LIMIT: f64 = 0.01;
+const EN_SCAN_LIMIT: f64 = 0.03;
+
+/// Axis-aligned bounds of four corners: x0, y0, x1, y1.
+fn bounds(pts: impl IntoIterator<Item = (f64, f64)>) -> [f64; 4] {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for (x, y) in pts {
+        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    }
+    b
+}
+
+fn iou(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let inter = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0) * (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
+    let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
+    let union = area(a) + area(b) - inter;
+    if union <= 0.0 { 0.0 } else { inter / union }
+}
+
+/// Character errors of a page's lines against reference lines: each
+/// reference line is paired with the unused line read whose box overlaps it
+/// most (IoU at least 0.5), so the order lines come in does not matter. A
+/// reference line with no partner counts all its characters; a line read
+/// with no partner counts all of its own (insertions). Spaces at the ends
+/// of a reference line are left out: RapidOCR keeps them, edits trims its
+/// lines (the recogniser's own output is compared untrimmed in
+/// crates/edits-ocr/tests/latin.rs).
+fn line_errors(page: &edits_ocr::Page, want: &[Value]) -> (usize, usize) {
+    let got: Vec<(&str, [f64; 4])> =
+        page.lines().map(|l| (l.text.as_str(), bounds(l.corners.iter().map(|p| (p[0] as f64, p[1] as f64))))).collect();
+    let mut used = vec![false; got.len()];
+    let (mut errors, mut chars) = (0, 0);
+    for line in want {
+        let text = line["text"].as_str().unwrap_or("");
+        chars += text.chars().count();
+        let r = bounds(quad(&line["corners"]));
+        let best = (0..got.len())
+            .filter(|&i| !used[i])
+            .map(|i| (i, iou(r, got[i].1)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|&(_, v)| v >= 0.5);
+        match best {
+            Some((i, _)) => {
+                used[i] = true;
+                errors += edit_distance(got[i].0, text.trim());
+            }
+            None => errors += text.chars().count(),
+        }
+    }
+    errors += got.iter().zip(&used).filter(|(_, u)| !**u).map(|((t, _), _)| t.trim().chars().count()).sum::<usize>();
+    (errors, chars)
+}
+
+/// Seconds for one read of `gray`.
+fn timed(ocr: &mut Engine, gray: &Gray, language: Language) -> Res<(edits_ocr::Page, f64)> {
+    let clock = Instant::now();
+    let page = ocr.read(gray, &Options { language, ..Options::default() })?;
+    Ok((page, clock.elapsed().as_secs_f64()))
+}
+
+fn pngs(dir: &Path) -> Res<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// `ocr-en-check [TESTS] [IMAGES] [ARABIC]`: the English pipeline on every
+/// tests/ocr-en reference (RapidOCR's text, scripts/ocr-en-golden.py) with
+/// its CER and seconds per page, the Arabic pipeline's seconds on the same
+/// pages, and what Auto costs over Arabic on the Arabic pages in ARABIC
+/// (corpus/files/ocr). Fails when CER passes 1 % on the clean pages or 3 %
+/// on the scans and the turned page (names starting `scan-` or `rotated-`).
+pub fn en_check(tests: &Path, images: &Path, arabic: &Path, threads: Option<usize>) -> Res<bool> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(tests)
+        .map_err(|e| format!("{}: {e}", tests.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err(format!("no references in {}", tests.display()).into());
+    }
+    let mut ocr = engine()?;
+    if let Some(n) = threads {
+        ocr.set_threads(n);
+    }
+    if !ocr.paths().latin_available() {
+        return Err(format!(
+            "English OCR files missing in {} (run scripts/fetch-ocr.ps1)",
+            ocr.paths().models.display()
+        )
+        .into());
+    }
+    // Load both pipelines before anything is timed.
+    let warm = Gray::new(64, 64, 255);
+    for language in [Language::Arabic, Language::English, Language::Auto] {
+        ocr.read(&warm, &Options { language, ..Options::default() })?;
+    }
+
+    // (errors, chars, pages, English seconds, Arabic seconds) per group.
+    let mut groups = [(0usize, 0usize, 0usize, 0f64, 0f64); 2];
+    let mut ok = true;
+    println!(
+        "{:<24} {:<5} {:>5} {:>6} {:>6} {:>7} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "fixture", "kind", "lines", "chars", "errors", "CER %", "en s", "en det", "en rec", "ar s", "ar rec"
+    );
+    for f in &files {
+        let name = f.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        let img = images.join(format!("{name}.png"));
+        if !img.is_file() {
+            println!("{name}: image missing ({}); run scripts/ocr-en-fixtures.py", img.display());
+            continue;
+        }
+        let want: Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
+        let lines = want["lines"].as_array().cloned().unwrap_or_default();
+        let gray = load_png(&img)?;
+        let (page, en) = timed(&mut ocr, &gray, Language::English)?;
+        let (ar_page, ar) = timed(&mut ocr, &gray, Language::Arabic)?;
+        let (errors, chars) = line_errors(&page, &lines);
+        let scan = name.starts_with("scan-") || name.starts_with("rotated-");
+        let g = &mut groups[usize::from(scan)];
+        *g = (g.0 + errors, g.1 + chars, g.2 + 1, g.3 + en, g.4 + ar);
+        let cer = if chars == 0 { 0.0 } else { 100.0 * errors as f64 / chars as f64 };
+        println!(
+            "{name:<24} {:<5} {:>5} {chars:>6} {errors:>6} {cer:>7.3} {en:>8.2} {:>8.2} {:>8.2} {ar:>8.2} {:>8.2}",
+            if scan { "scan" } else { "clean" },
+            lines.len(),
+            page.timings.detect,
+            page.timings.recognize,
+            ar_page.timings.recognize
+        );
+        if chars == 0 && errors > 0 {
+            println!("  {name}: {errors} characters read on a page with no text");
+            ok = false;
+        }
+    }
+    println!();
+    for (k, (label, limit)) in [("clean pages", EN_CLEAN_LIMIT), ("scans and turned", EN_SCAN_LIMIT)].iter().enumerate()
+    {
+        let (errors, chars, pages, en, ar) = groups[k];
+        let cer = errors as f64 / chars.max(1) as f64;
+        let pass = cer <= *limit;
+        ok &= pass;
+        println!(
+            "{} {label}: {pages} pages, CER {:.3} % ({errors} of {chars}, limit {:.0} %); \
+             English {:.2} s per page, Arabic {:.2} s per page",
+            if pass { "PASS" } else { "FAIL" },
+            cer * 100.0,
+            limit * 100.0,
+            en / pages.max(1) as f64,
+            ar / pages.max(1) as f64
+        );
+    }
+    let (pages, en, ar) = (groups[0].2 + groups[1].2, groups[0].3 + groups[1].3, groups[0].4 + groups[1].4);
+    let (en, ar) = (en / pages.max(1) as f64, ar / pages.max(1) as f64);
+    println!(
+        "all {pages} pages: English {en:.2} s per page, Arabic {ar:.2} s per page ({:+.0} %)",
+        100.0 * (en / ar.max(1e-9) - 1.0)
+    );
+    speed_warnings(en, ar);
+
+    // Auto against Arabic on Arabic pages: the English re-reads' cost.
+    let ar_pages = if arabic.is_dir() { pngs(arabic)? } else { Vec::new() };
+    if ar_pages.is_empty() {
+        println!("Auto overhead: no Arabic pages in {}", arabic.display());
+    } else {
+        let (mut t_ar, mut t_auto, mut changed) = (0.0, 0.0, 0);
+        for p in &ar_pages {
+            let gray = load_png(p)?;
+            let (a, s) = timed(&mut ocr, &gray, Language::Arabic)?;
+            let (b, u) = timed(&mut ocr, &gray, Language::Auto)?;
+            t_ar += s;
+            t_auto += u;
+            changed += a.lines().zip(b.lines()).filter(|(x, y)| x.text != y.text).count();
+        }
+        let n = ar_pages.len() as f64;
+        println!(
+            "Auto on {} Arabic pages: Arabic {:.2} s per page, Auto {:.2} s per page ({:+.0} %); {changed} lines read differently",
+            ar_pages.len(),
+            t_ar / n,
+            t_auto / n,
+            100.0 * (t_auto / t_ar.max(1e-9) - 1.0)
+        );
+    }
+    Ok(ok)
+}
+
+/// PRD 7: one page read in at most this many seconds.
+const PAGE_SECONDS: f64 = 1.5;
+
+/// Warns (timing is noisy, so it does not fail) when English is slower than
+/// Arabic or than the PRD's time per page.
+fn speed_warnings(en: f64, ar: f64) {
+    if en > ar {
+        println!("WARNING English is slower than Arabic: {en:.2} s against {ar:.2} s per page");
+    }
+    if en > PAGE_SECONDS {
+        println!("WARNING English takes {en:.2} s per page, over the {PAGE_SECONDS} s target (PRD 7)");
+    }
+}
+
+/// `ocr-speed [--threads N] FILE PAGE [FILE PAGE...]`: each page (from 1)
+/// rendered as OCR renders it (300 dpi) and read in English, Arabic and Auto,
+/// models loaded first; seconds per page.
+pub fn speed(pages: &[(PathBuf, u32)], threads: Option<usize>) -> Res<bool> {
+    use edits_core::{Engine as Pdf, RenderSpec};
+    let pdf = Pdf::start()?;
+    let mut ocr = engine()?;
+    if let Some(n) = threads {
+        ocr.set_threads(n);
+    }
+    let warm = Gray::new(64, 64, 255);
+    for language in [Language::Arabic, Language::English, Language::Auto] {
+        ocr.read(&warm, &Options { language, ..Options::default() })?;
+    }
+    let langs = [Language::English, Language::Arabic, Language::Auto];
+    let mut total = [0.0; 3];
+    println!(
+        "{:<40} {:>5} {:>11} {:>6} {:>8} {:>8} {:>8}",
+        "file", "page", "pixels", "lines", "en s", "ar s", "auto s"
+    );
+    for (file, page) in pages {
+        let info = pdf.open(file, None)?;
+        let p = page.saturating_sub(1).min(info.page_count.saturating_sub(1));
+        let size = &info.pages[p as usize];
+        let (w, h) = ocr_size(size.w, size.h);
+        let spec = RenderSpec { doc: info.doc, page: p, page_w: w, page_h: h, x: 0, y: 0, w, h, rotation: 0 };
+        let tile = pdf.render(spec, 0)?;
+        pdf.close(info.doc);
+        let gray = Gray::from_rgba(tile.w as usize, tile.h as usize, &tile.rgba);
+        let mut secs = [0.0; 3];
+        let mut lines = 0;
+        for (k, &language) in langs.iter().enumerate() {
+            let (read, s) = timed(&mut ocr, &gray, language)?;
+            secs[k] = s;
+            total[k] += s;
+            if k == 0 {
+                lines = read.lines().count();
+            }
+        }
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        println!(
+            "{name:<40} {:>5} {:>11} {lines:>6} {:>8.2} {:>8.2} {:>8.2}",
+            p + 1,
+            format!("{}x{}", tile.w, tile.h),
+            secs[0],
+            secs[1],
+            secs[2]
+        );
+    }
+    let n = pages.len().max(1) as f64;
+    let [en, ar, auto] = total.map(|t| t / n);
+    println!(
+        "{} pages, {} threads: English {en:.2} s per page, Arabic {ar:.2}, Auto {auto:.2}",
+        pages.len(),
+        threads.map_or("default".to_string(), |t| t.to_string())
+    );
+    speed_warnings(en, ar);
+    Ok(true)
+}
+
+/// Lowercase words of letters and digits, counted.
+fn word_bag(text: &str) -> std::collections::HashMap<String, usize> {
+    let mut bag = std::collections::HashMap::new();
+    for w in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        *bag.entry(w.to_lowercase()).or_insert(0) += 1;
+    }
+    bag
+}
+
+/// (words of `truth` found in `read`, words in `truth`, words in `read`).
+fn word_overlap(truth: &str, read: &str) -> (usize, usize, usize) {
+    let (t, r) = (word_bag(truth), word_bag(read));
+    let hit = t.iter().map(|(w, n)| (*n).min(r.get(w).copied().unwrap_or(0))).sum();
+    (hit, t.values().sum(), r.values().sum())
+}
+
+/// `ocr-compare [--pages N] FILE...`: pages of PDFs that have their own text
+/// (up to N per file, spread evenly; default 6) rendered at 300 dpi and read
+/// in Arabic, English and Auto. Each reading is scored against the page's
+/// own text by words (letters and digits, case ignored): recall is the share
+/// of the page's words read, precision the share of words read that are on
+/// the page. With `--text DIR`, each page's own text and the three
+/// readings are written there as .txt files.
+pub fn compare(files: &[PathBuf], per_file: usize, text_dir: Option<&Path>) -> Res<bool> {
+    if let Some(d) = text_dir {
+        std::fs::create_dir_all(d)?;
+    }
+    use edits_core::{Engine as Pdf, RenderSpec};
+    let pdf = Pdf::start()?;
+    let mut ocr = engine()?;
+    let warm = Gray::new(64, 64, 255);
+    let langs = [Language::Arabic, Language::English, Language::Auto];
+    for language in langs {
+        ocr.read(&warm, &Options { language, ..Options::default() })?;
+    }
+    // Per language: words hit, page words, words read, seconds.
+    let mut total = [(0usize, 0usize, 0usize, 0.0f64); 3];
+    let mut pages_done = 0;
+    println!(
+        "{:<44} {:>4} {:>6}   {:>15} {:>15} {:>15}",
+        "file", "page", "words", "arabic R/P s", "english R/P s", "auto R/P s"
+    );
+    for file in files {
+        let info = pdf.open(file, None)?;
+        let n = info.page_count as usize;
+        let take = per_file.min(n).max(1);
+        let picks: Vec<u32> = (0..take).map(|i| ((i * n) / take) as u32).collect();
+        for p in picks {
+            let truth = pdf.page_text(info.doc, p, 0)?.text;
+            let size = &info.pages[p as usize];
+            let (w, h) = ocr_size(size.w, size.h);
+            let spec = RenderSpec { doc: info.doc, page: p, page_w: w, page_h: h, x: 0, y: 0, w, h, rotation: 0 };
+            let tile = pdf.render(spec, 0)?;
+            let gray = Gray::from_rgba(tile.w as usize, tile.h as usize, &tile.rgba);
+            let mut cells = Vec::new();
+            for (k, &language) in langs.iter().enumerate() {
+                let (read, s) = timed(&mut ocr, &gray, language)?;
+                let (hit, tw, rw) = word_overlap(&truth, &read.text());
+                if let Some(d) = text_dir {
+                    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+                    let lang = ["arabic", "english", "auto"][k];
+                    std::fs::write(d.join(format!("{stem}-p{}-{lang}.txt", p + 1)), read.text())?;
+                    if k == 0 {
+                        std::fs::write(d.join(format!("{stem}-p{}-truth.txt", p + 1)), &truth)?;
+                    }
+                }
+                let t = &mut total[k];
+                *t = (t.0 + hit, t.1 + tw, t.2 + rw, t.3 + s);
+                let pct = |a: usize, b: usize| if b == 0 { 100.0 } else { 100.0 * a as f64 / b as f64 };
+                cells.push(format!("{:>4.0}/{:>3.0} {:>5.2}", pct(hit, tw), pct(hit, rw), s));
+            }
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let words: usize = word_bag(&truth).values().sum();
+            println!("{:<44} {:>4} {words:>6}   {:>15} {:>15} {:>15}", name, p + 1, cells[0], cells[1], cells[2]);
+            pages_done += 1;
+        }
+        pdf.close(info.doc);
+    }
+    println!();
+    for (k, name) in ["Arabic (before M13)", "English", "Auto (default)"].iter().enumerate() {
+        let (hit, tw, rw, s) = total[k];
+        println!(
+            "{name:<20} word recall {:>5.1} %  precision {:>5.1} %  {:.2} s per page",
+            100.0 * hit as f64 / tw.max(1) as f64,
+            100.0 * hit as f64 / rw.max(1) as f64,
+            s / pages_done.max(1) as f64
+        );
+    }
     Ok(true)
 }
 
@@ -348,7 +706,7 @@ pub fn to_pdf(src: &Path, out: &Path, range: Option<(u32, u32)>) -> Res<bool> {
         let tile = pdf.render(spec, 0)?;
         let render = t.elapsed().as_secs_f64();
         let gray = Gray::from_rgba(tile.w as usize, tile.h as usize, &tile.rgba);
-        let page = ocr.read(&gray, &Options::default())?;
+        let page = ocr.read(&gray, &Options { language: Language::Arabic, ..Options::default() })?;
         let words = page.layer_words();
         let points: Vec<[f32; 2]> =
             words.iter().flat_map(|(q, _)| q.iter().map(|c| [c[0] / tile.w as f32, c[1] / tile.h as f32])).collect();

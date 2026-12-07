@@ -1,0 +1,72 @@
+{
+  "file": "real/Lec 2 - Notes.pdf",
+  "page": 1,
+  "blocks": [
+    [
+      "In summary, the Lagrange interpolation method is a technique used to approximate a function using a",
+      "polynomial that passes through a given set of data points. It is a straightforward and effective method,",
+      "especially when the number of data points is limited."
+    ],
+    [
+      "Newton interpolation"
+    ],
+    [
+      "The Newton interpolation method, often referred to as Newton's divided-difference interpolation, is a",
+      "mathematical technique used for approximating a function or constructing an interpolation polynomial",
+      "based on a set of data points. This method is named after the renowned mathematician Isaac Newton."
+    ],
+    [
+      "Key features of the Newton interpolation method:"
+    ],
+    [
+      "1. Polynomial Approximation: Similar to the Lagrange interpolation method, the Newton",
+      "interpolation method approximates the unknown function as a polynomial. The degree of the",
+      "polynomial is determined by the number of data points minus one."
+    ],
+    [
+      "2. Data Points: To apply the Newton method, you need a set of known data points (x, y), where 'x'",
+      "represents the independent variable (input) and 'y' represents the corresponding dependent",
+      "variable (output)."
+    ],
+    [
+      "3. Divided-Difference Coefficients: Newton's method uses a set of coefficients called \"divided-",
+      "difference coefficients\" to construct the interpolation polynomial. These coefficients are",
+      "calculated based on the differences between the 'y' values at the data points."
+    ],
+    [
+      "4. Interpolation Polynomial: The interpolation polynomial is constructed in a recursive manner",
+      "using these divided-difference coefficients. The polynomial passes through all the data points."
+    ],
+    [
+      "The Newton interpolation polynomial can be represented as:"
+    ],
+    [
+      "P(x) = f(x0) + (x - x0)Δf[x0, x1] + (x - x0)(x - x1)Δf[x0, x1, x2] + ... + (x - x0)(x - x1)...(x - xn-1)Δf[x0, x1, ..., xn]"
+    ],
+    [
+      "Where:"
+    ],
+    [
+      "• P(x) is the interpolation polynomial."
+    ],
+    [
+      "• f(x0) is the value of the function at the first data point."
+    ],
+    [
+      "• Δf[x0, x1], Δf[x0, x1, x2], etc., are the divided-difference coefficients calculated from the data",
+      "points."
+    ],
+    [
+      "Advantages:"
+    ],
+    [
+      "• Efficient for interpolating data with equal or unequally spaced data points."
+    ],
+    [
+      "• It provides a straightforward method to add additional data points to the interpolation."
+    ],
+    [
+      "Drawbacks:"
+    ]
+  ]
+}

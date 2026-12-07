@@ -372,6 +372,8 @@ export class Viewer {
   onParagraph: (p: ParagraphView | null) => void = () => {};
   /** "Edit text" was pressed on a page with no text (a scan not recognised yet). */
   onNoText: (page: number) => void = () => {};
+  /** Another change closed the paragraph being typed: its text, not written. */
+  onLostText: (text: string) => void = () => {};
   /** The chosen picture or drawing of "Edit objects", or null. */
   onObject: (o: { page: number; obj: ObjectView } | null) => void = () => {};
   /** The chosen link of "Links", or null. */
@@ -419,10 +421,17 @@ export class Viewer {
     doc: () => this.info.doc,
     zoom: () => this._zoom,
     layer: (i) => this.views.get(i)?.ilayer ?? null,
+    pagePixels: (i) => {
+      const b = this.boxes.get(i);
+      if (!b) return null;
+      // The layer is laid unturned and turned with CSS (`orientLayer`).
+      return this._rotation % 2 ? { w: b.ph, h: b.pw } : { w: b.pw, h: b.ph };
+    },
     changed: (c) => this.onItemsChanged(c),
     error: (e) => this.onError(e),
     editing: (p) => this.onParagraph(p),
     noText: (page) => this.onNoText(page),
+    lost: (text) => this.onLostText(text),
   });
   /** Pictures and drawings already on the page, moved, resized, replaced or deleted. */
   readonly objEdits = new BoxEdits<ObjectView>(
@@ -819,6 +828,8 @@ export class Viewer {
     for (const [i, v] of this.views) {
       if (this.boxes.has(i)) this.place(i, v);
     }
+    // A paragraph being typed is drawn again at the new scale.
+    this.textEdits.rezoom();
   }
 
   private place(i: number, v: PageView) {
@@ -1398,11 +1409,19 @@ export class Viewer {
     const at = this.pointToPage(e.clientX, e.clientY);
     if (!at) return;
     e.preventDefault();
+    // A press inside the paragraph being typed keeps the focus in its editor.
+    // The caret goes where it was pressed, and a drag selects.
+    if (this._tool === "etext" && !e.altKey && this.textEdits.holds(at.page, at.fx, at.fy)) {
+      this.textEdits.press(at.page, at.fx, at.fy, e.shiftKey, (x, y) => this.pointToPage(x, y));
+      return;
+    }
     this.scroller.focus();
     if (this._tool === "etext") {
       if (!this.editor) return;
       this.selectAnnot(null);
-      void this.textEdits.down(at.page, at.fx, at.fy);
+      // Alt+click splits a paragraph at a line, or joins it to the one above.
+      if (e.altKey) void this.textEdits.regroup(at.page, at.fx, at.fy);
+      else void this.textEdits.down(at.page, at.fx, at.fy);
       return;
     }
     const boxes = this.boxEdits;

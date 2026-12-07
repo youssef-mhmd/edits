@@ -13,10 +13,23 @@ use super::font::{Font, FontKind, dict_of, stream_data};
 use crate::pdf::object::Obj;
 use crate::pdf::{PdfFile, Source};
 
-/// The characters `font` can draw, each with the code that draws it. None
-/// when the font cannot be used for new text at all (Type3, vertical, a
-/// composite font without its program, a program that cannot be read).
-pub fn drawable<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<HashMap<char, u32>> {
+/// What a font in a PDF can draw for new text (see [`drawable`]).
+pub struct Drawable {
+    /// The characters the font draws, each with the code that draws it. A
+    /// space is here only when its code is known to draw nothing.
+    pub chars: HashMap<char, u32>,
+    /// A code the font's map names a space that moves the pen and draws
+    /// nothing (an empty glyph, a Type 1 glyph named `space`, or any space
+    /// of a font the reader supplies). None when the font has none: a code
+    /// mapped to a space that draws ink is never one.
+    pub space: Option<u32>,
+}
+
+/// The characters `font` can draw, each with the code that draws it, and
+/// its blank space. None when the font cannot be used for new text at all
+/// (Type3, vertical, a composite font without its program, a program that
+/// cannot be read).
+pub fn drawable<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<Drawable> {
     if font.kind == FontKind::Type3 || font.vertical || font.approx_widths && font.kind == FontKind::Simple {
         return None;
     }
@@ -34,44 +47,53 @@ pub fn drawable<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<HashMap<char, 
     let program = |k: &[u8]| fd.as_ref().and_then(|fd| fd.get(k)).and_then(|o| stream_data(f, o));
     let codes = font.candidate_codes();
     let keep = |has: &dyn Fn(u32) -> bool| -> HashSet<u32> { codes.iter().copied().filter(|&c| has(c)).collect() };
-    let ok: HashSet<u32> = if let Some(p) = program(b"FontFile") {
+    // The codes whose glyph is there, and those known to draw nothing: a
+    // glyph of the program other than .notdef with no outline.
+    let (ok, blank): (HashSet<u32>, HashSet<u32>) = if let Some(p) = program(b"FontFile") {
         let names = type1_glyphs(&p);
         if names.is_empty() {
             return None;
         }
-        keep(&|code| font.glyph_name(code).is_some_and(|n| names.contains(&n)))
+        let ok = keep(&|code| font.glyph_name(code).is_some_and(|n| names.contains(&n)));
+        let blank = keep(&|code| ok.contains(&code) && font.glyph_name(code).as_deref() == Some("space"));
+        (ok, blank)
     } else if let Some(p) = program(b"FontFile2") {
         let gids = if font.kind == FontKind::Type0 { Some(cid_to_gid(f, owner)) } else { None };
         let face = Face::parse(&p, 0).ok()?;
         let glyphs = present_glyphs(&face);
-        keep(&|code| match &gids {
-            Some(map) => map(font.cid_of(code)).is_some_and(|g| glyphs.contains(&g)),
-            None => simple_gid(&face, font, code).is_some_and(|g| glyphs.contains(&g.0)),
-        })
+        let count = face.number_of_glyphs();
+        let gid = |code: u32| match &gids {
+            Some(map) => map(font.cid_of(code)),
+            None => simple_gid(&face, font, code).map(|g| g.0),
+        };
+        let ok = keep(&|code| gid(code).is_some_and(|g| glyphs.contains(&g)));
+        let blank = keep(&|code| gid(code).is_some_and(|g| g != 0 && g < count && !glyphs.contains(&g)));
+        (ok, blank)
     } else if let Some(p) = program(b"FontFile3") {
         let open_type = Face::parse(&p, 0).ok();
         let table = match &open_type {
             Some(face) => face.tables().cff,
             None => cff::Table::parse(&p),
         };
-        let glyphs: HashSet<u16> = match (&open_type, &table) {
-            (Some(face), _) => present_glyphs(face),
-            (None, Some(t)) => (0..t.number_of_glyphs()).filter(|&g| drawn(t, GlyphId(g))).collect(),
+        let (glyphs, count): (HashSet<u16>, u16) = match (&open_type, &table) {
+            (Some(face), _) => (present_glyphs(face), face.number_of_glyphs()),
+            (None, Some(t)) => {
+                ((0..t.number_of_glyphs()).filter(|&g| drawn(t, GlyphId(g))).collect(), t.number_of_glyphs())
+            }
             _ => return None,
         };
-        if font.kind == FontKind::Type0 {
+        let gid: Box<dyn Fn(u32) -> Option<u16>> = if font.kind == FontKind::Type0 {
             // CID-keyed: find each CID's glyph.
             let t = table?;
             let by_cid: HashMap<u32, u16> =
                 (0..t.number_of_glyphs()).filter_map(|g| Some((t.glyph_cid(GlyphId(g))? as u32, g))).collect();
             let identity = by_cid.is_empty();
-            keep(&|code| {
+            Box::new(move |code| {
                 let cid = font.cid_of(code);
-                let g = if identity { u16::try_from(cid).ok() } else { by_cid.get(&cid).copied() };
-                g.is_some_and(|g| glyphs.contains(&g))
+                if identity { u16::try_from(cid).ok() } else { by_cid.get(&cid).copied() }
             })
         } else {
-            keep(&|code| {
+            Box::new(|code| {
                 let g = match (&open_type, &table) {
                     (Some(face), _) => simple_gid(face, font, code),
                     (None, Some(t)) => font
@@ -80,28 +102,98 @@ pub fn drawable<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<HashMap<char, 
                         .or_else(|| t.glyph_index(u8::try_from(code).ok()?)),
                     _ => None,
                 };
-                g.is_some_and(|g| glyphs.contains(&g.0))
+                g.map(|g| g.0)
             })
-        }
+        };
+        let ok = keep(&|code| gid(code).is_some_and(|g| glyphs.contains(&g)));
+        let blank = keep(&|code| gid(code).is_some_and(|g| g != 0 && g < count && !glyphs.contains(&g)));
+        (ok, blank)
     } else if font.kind == FontKind::Simple && !font.embedded {
-        // The reader supplies the font: its whole encoding is there.
-        codes.iter().copied().collect()
+        // The reader supplies the font: its whole encoding is there, and
+        // its spaces draw nothing.
+        let all: HashSet<u32> = codes.iter().copied().collect();
+        (all.clone(), all)
     } else {
         return None;
     };
-    let mut out = HashMap::new();
+    let mut chars = HashMap::new();
+    let mut space = None;
     for &code in &codes {
         let Some(text) = font.text(code) else { continue };
-        let mut chars = text.chars();
-        let (Some(ch), None) = (chars.next(), chars.next()) else { continue };
-        if ch == '\u{FFFD}' || out.contains_key(&ch) || font.width(code) <= 0.0 && ch != ' ' {
+        let mut cs = text.chars();
+        let (Some(ch), None) = (cs.next(), cs.next()) else { continue };
+        if ch == ' ' && space.is_none() && font.width(code) > 0.0 && blank.contains(&code) {
+            space = Some(code);
+        }
+        if ch == '\u{FFFD}' || chars.contains_key(&ch) || font.width(code) <= 0.0 && ch != ' ' {
             continue;
         }
-        if ok.contains(&code) {
-            out.insert(ch, code);
+        // A space only when it draws nothing: a glyph with ink that the map
+        // names a space (some producers map marks so) would draw in every gap.
+        if ok.contains(&code) && (ch != ' ' || blank.contains(&code)) {
+            chars.insert(ch, code);
         }
     }
-    Some(out)
+    Some(Drawable { chars, space })
+}
+
+/// The font's descriptor: the descendant's for a Type0 font.
+fn descriptor<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<crate::pdf::Dict> {
+    let dict = f.get(font.dict?).ok()?.as_dict()?.clone();
+    let owner = if font.kind == FontKind::Type0 {
+        match dict.get(b"DescendantFonts").and_then(|o| f.resolve(o).ok()) {
+            Some(Obj::Array(a)) => dict_of(f, a.first())?,
+            _ => return None,
+        }
+    } else {
+        dict
+    };
+    dict_of(f, owner.get(b"FontDescriptor"))
+}
+
+/// The font's TrueType program (/FontFile2), parsed.
+fn with_truetype<S: Source, T>(f: &PdfFile<S>, font: &Font, read: impl FnOnce(&Face) -> Option<T>) -> Option<T> {
+    let fd = descriptor(f, font)?;
+    let data = stream_data(f, fd.get(b"FontFile2")?)?;
+    let face = Face::parse(&data, 0).ok()?;
+    read(&face)
+}
+
+/// The least x-height (share of the em) a descriptor's /XHeight is taken at.
+const MIN_X_HEIGHT: f32 = 0.3;
+
+/// The height of lower-case letters as a share of the em: the descriptor's
+/// /XHeight when above 0, else a TrueType program's OS/2 sxHeight, else the
+/// top of its 'x'.
+pub fn x_height<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<f32> {
+    if font.kind == FontKind::Type3 {
+        return None;
+    }
+    let fd = descriptor(f, font);
+    let given = fd.as_ref().and_then(|fd| fd.get(b"XHeight")).and_then(|o| f.resolve(o).ok()).and_then(|o| o.as_f32());
+    // Glyph space is 1/1000 em for every kind but Type3. PowerPoint writes
+    // 250 for every font, a height no text face has: below 0.3 em the
+    // descriptor is not believed.
+    if let Some(h) = given.map(|h| h / 1000.0).filter(|h| (MIN_X_HEIGHT..2.0).contains(h)) {
+        return Some(h);
+    }
+    with_truetype(f, font, |face| {
+        let em = face.units_per_em().max(1) as f32;
+        if let Some(h) = face.x_height().filter(|h| *h > 0) {
+            return Some(h as f32 / em);
+        }
+        let g = face.glyph_index('x').filter(|g| g.0 != 0)?;
+        face.glyph_bounding_box(g).map(|b| b.y_max as f32 / em).filter(|h| *h > 0.0)
+    })
+}
+
+/// The top of the alef (U+0627) in a TrueType program, as a share of the
+/// em, when its cmap has one.
+pub fn alef_height<S: Source>(f: &PdfFile<S>, font: &Font) -> Option<f32> {
+    with_truetype(f, font, |face| {
+        let g = face.glyph_index('\u{627}').filter(|g| g.0 != 0)?;
+        face.glyph_bounding_box(g).map(|b| b.y_max as f32 / face.units_per_em().max(1) as f32).filter(|h| *h > 0.0)
+    })
 }
 
 /// A simple TrueType or OpenType font's glyph for `code`: through the
@@ -237,16 +329,12 @@ pub struct Recovered {
     pub parts: Vec<(Vec<u32>, String)>,
 }
 
-/// Where the ink of a font's combining marks is, left to right, as a share
-/// of the size from the glyph's origin, by code. Marks have no advance and
-/// are drawn over a letter to one side of their origin, so the origin alone
-/// does not say which letter they belong to.
-pub fn mark_ink<S: Source>(
-    f: &PdfFile<S>,
-    dict: &crate::pdf::Dict,
-    font: &Font,
-    codes: &[u32],
-) -> HashMap<u32, (f32, f32)> {
+/// Where the ink of a font's glyphs for `codes` is, left to right, as a
+/// share of the size from the glyph's origin, by code; glyphs with no ink
+/// are left out. Marks have no advance and are drawn over a letter to one
+/// side of their origin, so the origin alone does not say which letter
+/// they belong to; and a glyph mapped to a space may still draw ink.
+pub fn ink<S: Source>(f: &PdfFile<S>, dict: &crate::pdf::Dict, font: &Font, codes: &[u32]) -> HashMap<u32, (f32, f32)> {
     let mut out = HashMap::new();
     let desc = if font.kind == FontKind::Type0 {
         match dict.get(b"DescendantFonts").and_then(|o| f.resolve(o).ok()) {
@@ -271,7 +359,7 @@ pub fn mark_ink<S: Source>(
             FontKind::Type0 => gid(font.cid_of(code)).map(GlyphId),
             _ => simple_gid(&face, font, code),
         };
-        if let Some(b) = g.and_then(|g| face.glyph_bounding_box(g)) {
+        if let Some(b) = g.and_then(|g| face.glyph_bounding_box(g)).filter(|b| b.x_max > b.x_min && b.y_max > b.y_min) {
             out.insert(code, (b.x_min as f32 / upem, b.x_max as f32 / upem));
         }
     }
@@ -445,6 +533,27 @@ mod tests {
                 c
             })
             .collect()
+    }
+
+    #[test]
+    fn an_x_height_of_250_is_not_believed() {
+        use crate::content::tests::pdf_with_fonts;
+        let font = |h: u32| {
+            format!(
+                "<< /Type /Font /Subtype /TrueType /BaseFont /Times#20New#20Roman,Bold /FontDescriptor \
+                 << /Type /FontDescriptor /FontName /Times#20New#20Roman,Bold /Flags 32 /XHeight {h} >> >>"
+            )
+        };
+        for (h, want) in [(250, None), (480, Some(0.48))] {
+            let pdf = pdf_with_fonts(b"BT /F1 24 Tf 72 700 Td (Closed set) Tj ET", &[&font(h)]);
+            let f = crate::pdf::PdfFile::open(pdf).unwrap();
+            let c = crate::content::page_content(&f, 0).unwrap();
+            let run = c.elements.iter().find_map(|e| match e {
+                crate::content::Element::Text(r) => Some(r),
+                _ => None,
+            });
+            assert_eq!(x_height(&f, &run.unwrap().font), want, "XHeight {h}");
+        }
     }
 
     #[test]

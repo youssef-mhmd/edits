@@ -12,6 +12,8 @@ rustybuzz = "0.20"
 ttf-parser = "0.25"
 subsetter = "0.2"
 unicode-bidi = "0.3.18"
+unicode-segmentation = "1"
+unicode-script = "0.5"
 
 [lints]
 workspace = true

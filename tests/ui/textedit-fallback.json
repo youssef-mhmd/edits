@@ -1,0 +1,68 @@
+[
+  {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button')].find(b => b.getAttribute('aria-label') === label || b.title === label); window.__S = String.fromCharCode(0x15f); window.__G = String.fromCharCode(0x11f); window.__note = () => document.querySelector('.tnote')?.textContent ?? ''; window.__one = () => new RegExp('^1 letter set in .+: ' + __S + '$').test(__note()); window.__two = () => new RegExp('^2 letters set in .+: ' + __S + ' ' + __G + '$').test(__note()); __viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => window.__p = p.find(q => !q.refused && !q.mixed && q.text.length > 60 && q.own_chars !== null && !q.own_chars.includes(__S))); 1",
+    "wait": 1500,
+    "log": "[__p.text.slice(0, 40), __p.pdf_font, __p.substitute]"
+  },
+  {
+    "drag": "(() => { const r = __p.rect; const [x, y] = __pp(0, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2); return [x, y, x, y]; })()",
+    "wait": 800,
+    "log": "[!!document.querySelector('.tedit'), document.querySelector('.tnote')?.hidden]",
+    "expect": [true, true]
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); window.__with1 = a.value.replace(/^(\\S)/, '$1' + __S); a.value = __with1; a.dispatchEvent(new Event('input')); 1",
+    "wait": 400,
+    "log": "__note()"
+  },
+  {
+    "log": "[__one(), document.querySelector('.tnote')?.hidden]",
+    "expect": [true, false],
+    "shot": "fallback-1-one"
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); window.__with2 = __with1.replace(__S, __S + __G); a.value = __with2; a.dispatchEvent(new Event('input')); 1",
+    "wait": 400,
+    "log": "__note()"
+  },
+  {
+    "log": "__two()",
+    "expect": true,
+    "shot": "fallback-2-two"
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); for (let i = 0; i < 20; i++) { a.value = i === 19 ? __with1 : i % 2 ? __with2 : __with2 + ' ' + i; a.dispatchEvent(new Event('input')); } 1",
+    "wait": 400,
+    "log": "__note()"
+  },
+  {
+    "log": "[__one(), document.querySelector('.tedit').value === __with1]",
+    "expect": [true, true]
+  },
+  {
+    "key": "Enter",
+    "ctrl": true,
+    "vk": 13,
+    "wait": 2500,
+    "log": "[!!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error']",
+    "expect": [false, "no error"],
+    "shot": "fallback-saved"
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__q = p.find(q => q.edited)); 1",
+    "wait": 800,
+    "log": "[!!__q, (__q?.text ?? '').includes(__S), (__q?.text ?? '').includes(__G)]",
+    "expect": [true, true, false]
+  },
+  {
+    "eval": "__btn('Undo').click(); 1",
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__r = p); 1",
+    "wait": 800,
+    "log": "__r.filter(q => q.edited).length",
+    "expect": 0,
+    "shot": "fallback-3-undone"
+  }
+]

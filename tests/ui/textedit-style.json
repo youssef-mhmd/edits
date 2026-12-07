@@ -1,0 +1,163 @@
+[
+  {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button')].find(b => b.getAttribute('aria-label') === label || b.title === label); window.__bar = (title) => document.querySelector('.parabar button[title=\"' + title + '\"]'); window.__pressed = (title) => __bar(title)?.getAttribute('aria-pressed') ?? 'none'; window.__area = () => document.querySelector('.tedit'); window.__sel = () => [__area()?.selectionStart, __area()?.selectionEnd]; window.__answer = () => __viewer.textEdits.answerSpans ?? []; window.__lookAt = (spans, i) => spans.find(s => s.start <= i && i < s.end)?.look ?? null; window.__key = (l) => l ? [l.family, l.bold, l.italic, Math.round(l.size * 100), l.color.map(c => Math.round(c * 100)).join(), Math.round(l.rise * 100)].join('|') : 'none'; window.__type = (s) => { __area().focus(); document.execCommand('insertText', false, s); }; window.__open = (p) => { const r = p.lines[0].rect; const v = __viewer; v.scroller.scrollTop = v.boxes.get(0).y + r[1] * v.boxes.get(0).ph / v.dpr - 200; const [x, y] = __pp(0, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2); return [x, y, x, y]; }; __viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => { window.__p = p.find(q => q.id === '0.464.0'); window.__E = __p.text.indexOf('emphasised'); window.__I = __p.text.indexOf('important'); }); 1",
+    "wait": 1500,
+    "log": "['0 paragraph', __p.text, __p.mixed, __E, __I, __lookAt(__p.spans, __I).bold, __lookAt(__p.spans, __E).bold]",
+    "expect": ["0 paragraph", "Bold, italic and underlined words: important, emphasised, underlined.", true, 46, 35, true, false],
+    "shot": "style-0-before"
+  },
+  {
+    "drag": "__open(__p)",
+    "wait": 1000,
+    "log": "['1 open', !!document.querySelector('.tedit.live'), __area()?.value === __p.text, !!document.querySelector('.parabar')]",
+    "expect": ["1 open", true, true, true]
+  },
+  {
+    "eval": "__area().setSelectionRange(__E, __E); 1",
+    "wait": 200
+  },
+  { "key": "ArrowRight", "ctrl": true, "shift": true, "vk": 39, "wait": 60 },
+  { "key": "ArrowLeft", "shift": true, "vk": 37, "wait": 60 },
+  { "key": "ArrowLeft", "shift": true, "vk": 37, "wait": 100 },
+  {
+    "log": "['2 selected', __sel(), __area().value.slice(...__sel()), __pressed('Bold')]",
+    "expect": ["2 selected", [46, 56], "emphasised", "false"]
+  },
+  {
+    "eval": "__bar('Bold')?.click(); 1",
+    "wait": 1000,
+    "log": "(() => { const t = __p.text, a = __answer(); let range = true, rest = true; for (let i = 0; i < t.length; i++) { const was = __lookAt(__p.spans, i), now = __lookAt(a, i); if (!now) { range = rest = false; break; } if (i >= __E && i < __E + 10) { range &&= now.bold && __key({ ...now, bold: false }) === __key({ ...was, bold: false }); } else rest &&= __key(now) === __key(was); } return ['3 bold', range, rest, __sel(), document.activeElement === __area(), __pressed('Bold')]; })()",
+    "expect": ["3 bold", true, true, [46, 56], true, "true"],
+    "shot": "style-1-bold"
+  },
+  {
+    "key": "Escape",
+    "wait": 1500,
+    "log": "['4 escaped', !!document.querySelector('.tedit'), __viewer.textEdits.busy]",
+    "expect": ["4 escaped", false, false],
+    "shot": "style-2-escaped"
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__q = p.find(q => q.id === '0.464.0')); 1",
+    "wait": 600,
+    "log": "['4 unchanged', !!__q && !__q.edited, __q?.text === __p.text, JSON.stringify(__q?.spans) === JSON.stringify(__p.spans)]",
+    "expect": ["4 unchanged", true, true, true]
+  },
+  {
+    "drag": "__open(__p)",
+    "wait": 1000,
+    "log": "['5 open', !!document.querySelector('.tedit.live')]",
+    "expect": ["5 open", true]
+  },
+  {
+    "eval": "__area().setSelectionRange(3, 4); 1",
+    "wait": 200
+  },
+  {
+    "eval": "__bar('Superscript')?.click(); 1",
+    "wait": 600,
+    "log": "['5 super pressed', __pressed('Superscript'), __pressed('Subscript'), __sel()]",
+    "expect": ["5 super pressed", "true", "false", [3, 4]]
+  },
+  {
+    "eval": "__area().setSelectionRange(4, 4); 1",
+    "wait": 200
+  },
+  {
+    "eval": "__type('x'); 1",
+    "wait": 1000,
+    "log": "(() => { const a = __answer(), main = __p.size; const sup = (i) => { const l = __lookAt(a, i); return !!l && l.rise > 0.3 * main && Math.abs(l.size - 0.65 * main) < 0.05; }; return ['5 typed super', __area().value.slice(0, 6), sup(3), sup(4), sup(5), sup(2), __pressed('Superscript')]; })()",
+    "expect": ["5 typed super", "Boldx,", true, true, false, false, "true"],
+    "shot": "style-3-super"
+  },
+  {
+    "eval": "window.__I2 = __area().value.indexOf('important'); __area().setSelectionRange(__I2, __I2); 1",
+    "wait": 200
+  },
+  {
+    "eval": "__type('i'); 1",
+    "wait": 1000,
+    "log": "(() => { const a = __answer(), v = __area().value; return ['5 caret follows', v.slice(__I2 - 1, __I2 + 3), __lookAt(a, __I2)?.bold, __lookAt(a, __I2 + 1)?.bold, __lookAt(a, __I2 - 1)?.bold, __pressed('Bold')]; })()",
+    "expect": ["5 caret follows", " iim", false, true, false, "false"]
+  },
+  {
+    "drag": "(() => { const [x, y] = __pp(0, 0.03, 0.03); return [x, y, x, y]; })()",
+    "wait": 2500,
+    "log": "['6 committed', !!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error', !!document.querySelector('.tab .dirty')]",
+    "expect": ["6 committed", false, "no error", true]
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__c = p.find(q => q.edited)); 1",
+    "wait": 800,
+    "log": "['6 edited', __c?.text.slice(0, 6), (__c?.spans ?? []).some(s => s.look.rise > 0 && s.start <= 3 && s.end >= 5)]",
+    "expect": ["6 edited", "Boldx,", true]
+  },
+  {
+    "eval": "__btn('Undo').click(); 1",
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__u = p); 1",
+    "wait": 800,
+    "log": "['6 undone', __u.filter(q => q.edited).length, __u.find(q => q.id === '0.464.0')?.text === __p.text, JSON.stringify(__u.find(q => q.id === '0.464.0')?.spans) === JSON.stringify(__p.spans), __btn('Undo').disabled]",
+    "expect": ["6 undone", 0, true, true, true],
+    "shot": "style-4-undone"
+  },
+  {
+    "eval": "__btn('Redo').click(); 1",
+    "wait": 2000
+  },
+  {
+    "eval": "__btn('Save').click(); 1",
+    "wait": 3000,
+    "log": "['7 saved', document.querySelector('.toast')?.textContent ?? 'no error', !!document.querySelector('.tab .dirty')]",
+    "expect": ["7 saved", "no error", false]
+  },
+  {
+    "eval": "__viewer.textEdits.forget([0]); __viewer.textEdits.paragraphs(0).then(p => window.__s = p.find(q => q.text.startsWith('Boldx,'))); 1",
+    "wait": 800,
+    "log": "(() => { const main = __p.size; const l = (i) => __lookAt(__s?.spans ?? [], i); const sup = (i) => !!l(i) && l(i).rise > 0.3 * main; return ['8 read back', !!__s, sup(3), sup(4), sup(5), l(__s.text.indexOf('iimportant') + 1)?.bold, l(__s.text.indexOf('iimportant'))?.bold]; })()",
+    "expect": ["8 read back", true, true, true, false, true, false],
+    "shot": "style-5-saved"
+  },
+  {
+    "drag": "__open(__s)",
+    "wait": 1000,
+    "log": "['9 open', !!document.querySelector('.tedit.live')]",
+    "expect": ["9 open", true]
+  },
+  {
+    "eval": "window.__I3 = __area().value.indexOf('important') + 4; __area().setSelectionRange(__I3, __I3); __area().dispatchEvent(new Event('selectionchange')); 1",
+    "wait": 300,
+    "log": "['9 inside bold', __pressed('Bold'), __pressed('Italic'), document.querySelector('.parabar .size')?.value]",
+    "expect": ["9 inside bold", "true", "false", "11"]
+  },
+  {
+    "eval": "__area().setSelectionRange(__I3 - 10, __I3); __area().dispatchEvent(new Event('selectionchange')); 1",
+    "wait": 300,
+    "log": "['9 mixed', __pressed('Bold'), __viewer.textEdits.selectionLook?.().mixed.includes('bold') ?? 'none']",
+    "expect": ["9 mixed", "false", true]
+  },
+  {
+    "eval": "__area().setSelectionRange(2, 6); __area().dispatchEvent(new Event('selectionchange')); 1",
+    "wait": 300,
+    "log": "['9 sizes differ', document.querySelector('.parabar .size')?.value, __pressed('Superscript')]",
+    "expect": ["9 sizes differ", "", "false"]
+  },
+  {
+    "eval": "__area().setSelectionRange(3, 5); __area().dispatchEvent(new Event('selectionchange')); 1",
+    "wait": 300,
+    "log": "['9 all super', __pressed('Superscript')]",
+    "expect": ["9 all super", "true"]
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['9 escaped', !!document.querySelector('.tedit'), __viewer.textEdits.busy]",
+    "expect": ["9 escaped", false, false]
+  },
+  {"drag": "__open(__s)", "wait": 1000, "log": "['10 open', !!document.querySelector('.tedit.live')]", "expect": ["10 open", true]},
+  {"eval": "window.__U = __area().value.lastIndexOf('underlined'); __area().setSelectionRange(__area().value.length, __area().value.length); __type('!'); __area().setSelectionRange(__U, __U + 10); __bar('Bold').click(); __area().blur(); 1", "wait": 2500, "log": "['10 committed at once', !!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error']", "expect": ["10 committed at once", false, "no error"]},
+  {"eval": "__btn('Save').click(); 1", "wait": 3000, "log": "['10 saved', document.querySelector('.toast')?.textContent ?? 'no error', !!document.querySelector('.tab .dirty')]", "expect": ["10 saved", "no error", false]},
+  {"eval": "__viewer.textEdits.forget([0]); __viewer.textEdits.paragraphs(0).then(p => window.__b = p.find(q => q.text.startsWith('Boldx,'))); 1", "wait": 800, "log": "(() => { const l = (i) => __lookAt(__b?.spans ?? [], i)?.bold; const u = __b.text.lastIndexOf('underlined'); return ['10 read back', __b.text.endsWith('!'), l(u), l(u + 9), l(u - 1), l(__b.text.length - 1)]; })()", "expect": ["10 read back", true, true, true, false, false], "shot": "style-6-bold-at-once"}
+]

@@ -2,7 +2,10 @@
 // usage: node scripts/ui-drive.mjs <pdf or ""> <steps.json> <screenshot dir>
 // Needs a release build (npx tauri build --no-bundle). The viewer is on window.__viewer.
 // steps: [{eval: "js"}, {key: "PageDown", ctrl?, shift?, code?}, {click: "css selector"},
-//         {select: ["css", "value"]}, {wait: ms}, {shot: "name"}, {log: "js expr"}]
+//         {select: ["css", "value"]}, {wait: ms}, {shot: "name"}, {log: "js expr", expect?: value}]
+//        {mcp: [requests]}: an agent (`edits.exe --mcp`, started on first use) sends JSON-RPC requests;
+//        {mcpClose: true} ends it; {mcpLog: true, expect?: "text"} prints its replies (and checks one holds the text).
+// A failed `expect` ends the run with exit code 1.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -15,6 +18,8 @@ const port = 9333;
 const exe = fileURLToPath(new URL("../target/release/edits.exe", import.meta.url));
 // A fresh state folder per run (no remembered positions), unless one is given.
 const stateDir = process.env.EDITS_STATE_DIR ?? mkdtempSync(`${tmpdir()}/edits-ui-test-`);
+// Its own agent pipe: never the user's app's.
+const agentPipe = `edits-agent-ui-${process.pid}`;
 const app = spawn(exe, pdf ? pdf.split("|") : [], {
   env: {
     ...process.env,
@@ -23,6 +28,7 @@ const app = spawn(exe, pdf ? pdf.split("|") : [], {
     // UI_SINGLE_INSTANCE=1 keeps it on, to test second launches ({"launch": FILE} steps).
     ...(process.env.UI_SINGLE_INSTANCE ? {} : { EDITS_NO_SINGLE_INSTANCE: "1" }),
     EDITS_STATE_DIR: stateDir,
+    EDITS_AGENT_PIPE: agentPipe,
     // Its own WebView2 browser: with the user's edits open, a shared one
     // would ignore the debugging port.
     WEBVIEW2_USER_DATA_FOLDER: `${stateDir}/webview`,
@@ -66,7 +72,30 @@ const evaluate = async (expression) => {
 await sleep(1500);
 // Scenarios that write files put them in the output folder.
 await evaluate(`window.__out = ${JSON.stringify(resolve(outDir).replaceAll("\\", "/"))}`);
+let mcp = null;
+const mcpOut = [];
+let failed = false;
+const check = (what, ok, got) => {
+  if (ok) return;
+  console.log(`FAIL ${what}: got ${JSON.stringify(got)}`);
+  failed = true;
+};
 for (const s of steps) {
+  if (s.mcp) {
+    if (!mcp) {
+      mcp = spawn(exe, ["--mcp"], { env: { ...process.env, EDITS_AGENT_PIPE: agentPipe } });
+      let buf = "";
+      mcp.stdout.on("data", (d) => {
+        buf += d;
+        for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) mcpOut.push(buf.slice(0, i));
+      });
+    }
+    for (const r of s.mcp) mcp.stdin.write(JSON.stringify(r) + "\n");
+  }
+  if (s.mcpClose && mcp) {
+    mcp.stdin.end();
+    mcp = null;
+  }
   if (s.eval) await evaluate(s.eval);
   if (s.click) await evaluate(`document.querySelector(${JSON.stringify(s.click)}).click()`);
   if (s.select)
@@ -96,6 +125,7 @@ for (const s of steps) {
         y,
         button: "left",
         buttons: type === "mouseReleased" ? 0 : 1,
+        modifiers: (s.alt ? 1 : 0) | (s.ctrl ? 2 : 0) | (s.shift ? 8 : 0),
         ...extra,
       });
     if (s.drag) {
@@ -113,12 +143,26 @@ for (const s of steps) {
     }
   }
   if (s.wait) await sleep(s.wait);
-  if (s.log) console.log(s.log, "=>", JSON.stringify(await evaluate(s.log)));
+  if (s.log) {
+    const got = await evaluate(s.log);
+    console.log(s.log, "=>", JSON.stringify(got));
+    if ("expect" in s) check(s.log, JSON.stringify(got) === JSON.stringify(s.expect), got);
+  }
+  if (s.mcpLog) {
+    console.log("agent replies =>", mcpOut.join("\n"));
+    if (s.expect)
+      check(
+        `agent replies hold ${s.expect}`,
+        mcpOut.some((l) => l.includes(s.expect)),
+        mcpOut,
+      );
+  }
   if (s.shot) {
     const r = await send("Page.captureScreenshot", { format: "png" });
     writeFileSync(`${outDir}/${s.shot}.png`, Buffer.from(r.result.data, "base64"));
   }
 }
 ws.close();
+if (mcp) mcp.kill();
 app.kill();
-process.exit(0);
+process.exit(failed ? 1 : 0);

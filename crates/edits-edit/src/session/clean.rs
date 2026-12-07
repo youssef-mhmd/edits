@@ -487,6 +487,8 @@ impl Session {
     /// Saves the document to `target` written anew without what `c` names;
     /// the session starts again from the saved file.
     pub fn save_cleaned(&mut self, target: &Path, c: &Clean) -> Result<Cleaned, EditError> {
+        // A block open for typing is never written with its hole.
+        self.drop_live();
         self.rebuild()?;
         if self.status().dirty || self.pages_changed() {
             self.save(target)?;

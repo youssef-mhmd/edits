@@ -19,3 +19,16 @@ They were trained on images rendered from, and real scans transcribed by:
   is included in the models)
 
 Details: data/LICENSES.md in the arabic-ocr source repository.
+
+English text recognition models
+
+The models latin-det-v5.onnx, latin-rec-v5-en.onnx and the character list
+latin-dict-en.txt (in the ocr folder next to edits.exe) are the PP-OCRv5
+mobile text detector and English recogniser from PaddleOCR,
+https://github.com/PaddlePaddle/PaddleOCR
+Copyright (c) 2016 PaddlePaddle Authors (Baidu). All Rights Reserved.
+
+They are released under the Apache License, Version 2.0; the full text is
+in licenses/paddleocr.txt. The ONNX conversion of the models comes from
+RapidOCR, https://github.com/RapidAI/RapidOCR (Apache License 2.0). The
+files are used unchanged.

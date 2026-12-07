@@ -406,17 +406,49 @@ body,
 
 /* Editing text already on the page (textedit.ts): the paragraph under the
    pointer, a note on the font, and the editor. */
-.ilayer > .tpara {
+/* "Edit text": the lines of the paragraph under the pointer. */
+.ilayer > .tline {
   position: absolute;
   outline: 1.5px dashed var(--accent);
-  outline-offset: 2px;
+  outline-offset: 1px;
   border-radius: 2px;
   background: color-mix(in srgb, var(--accent) 6%, transparent);
 }
 
-.ilayer > .tpara.refused {
+.ilayer > .tline.refused {
   outline-color: var(--muted);
   background: none;
+}
+
+/* A line whose join to the line above is a guess. */
+.ilayer > .tline.unsure-gap {
+  outline-style: dotted;
+}
+
+/* Splits the paragraph at the gap above a line whose join is a guess. */
+.ilayer > .tsplit {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -24px;
+  padding: 0;
+  pointer-events: auto;
+  color: var(--accent);
+  background: var(--paper);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-control);
+  cursor: pointer;
+}
+
+.ilayer > .tsplit.rtl {
+  margin-left: 4px;
+}
+
+.ilayer > .tsplit:hover {
+  color: var(--on-accent);
+  background: var(--accent);
 }
 
 /* "Edit objects": the object under the pointer, and the chosen one with its corners. */
@@ -475,6 +507,64 @@ body,
   font-size: 12px;
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* The typed paragraph is drawn by the engine (the snippet, over its hole);
+   the textarea that takes the keys is not seen. */
+.ilayer > .tedit.live {
+  position: absolute;
+  width: 1px;
+  height: 1em;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  caret-color: transparent;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+  outline: none;
+  pointer-events: none;
+}
+
+.ilayer > .tsnip {
+  position: absolute;
+  pointer-events: none;
+}
+
+/* The caret and the selection of the typed paragraph, from the engine's
+   layout. The caret blinks only while a paragraph is open (it exists only then). */
+.ilayer > .tcaret {
+  position: absolute;
+  background: var(--text);
+  pointer-events: none;
+  animation: tblink 1s step-end infinite;
+}
+
+@keyframes tblink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ilayer > .tcaret {
+    animation: none;
+  }
+}
+
+.ilayer > .tsel {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  pointer-events: none;
+}
+
+/* Where grown text runs over other content: named on hover (so it takes
+   the pointer; a press on it reaches the page under it). */
+.ilayer > .tover {
+  position: absolute;
+  pointer-events: auto;
+  background: color-mix(in srgb, var(--error) 30%, transparent);
 }
 
 .ilayer > .iedit.tedit {

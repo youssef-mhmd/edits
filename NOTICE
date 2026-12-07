@@ -20,5 +20,11 @@ This product includes third-party software:
   arabic-ocr (https://github.com/youssef-mhmd/arabic-ocr), Creative Commons
   Attribution-ShareAlike 4.0 International (CC BY-SA 4.0). See
   licenses/ocr-models.txt for what they were trained on and its attribution.
+- English text recognition models (latin-det-v5.onnx, latin-rec-v5-en.onnx,
+  latin-dict-en.txt): PaddleOCR PP-OCRv5 mobile
+  (https://github.com/PaddlePaddle/PaddleOCR), Apache-2.0, copyright 2016
+  PaddlePaddle Authors; ONNX conversion by RapidOCR
+  (https://github.com/RapidAI/RapidOCR), Apache-2.0. Licence:
+  licenses/paddleocr.txt.
 - ONNX Runtime (https://onnxruntime.ai), MIT, copyright Microsoft Corporation,
   with the notices in licenses/onnxruntime-ThirdPartyNotices.txt.

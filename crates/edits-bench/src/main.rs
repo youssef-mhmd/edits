@@ -18,14 +18,19 @@
 //! edits-bench text-edit FILE PAGE [N TEXT OUT [STYLE]]  edit paragraph N (lists them without N); renders before, after, diff
 //! edits-bench damage-check [DIR] [OUT]          text, object, link and bookmark edits change nothing else on the page
 //! edits-bench arabic-check [DIR]                 right-to-left lines of the content model in reading order, against the reader's text
-//! edits-bench own-check [DIR]                    edited text set again in the file's own font lands on the original glyphs
+//! edits-bench own-check [DIR]                    edited text set again in the file's own font lands on the original glyphs; then one missing letter typed: how much stays in it
 //! edits-bench rewrite-check [DIR]                removing glyphs from content streams leaves the rest in place
+//! edits-bench text-type [DIR...]                 edit-to-snippet time while typing into paragraphs (p95 gates 50 ms typical, 100 ms largest)
+//! edits-bench arabic-forms-check [FILE|DIR...]     Arabic text edited in the file's own font: coverage, fidelity and round trip (gates 80%, 95%, 99%)
+//! edits-bench style-check [DIR...]              mixed-look paragraphs: a live retype keeps pixels, a forced re-set and a rewrite keep the looks
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
 //! edits-bench ocr-parity [TESTS] [IMAGES]       edits-ocr against arabic-ocr's stored output (tests/ocr)
 //! edits-bench ocr IN OUT [--correct-words]     OCR a PNG or a folder of PNGs into arabic-ocr JSON files
 //! edits-bench ocr-pdf SRC OUT [FIRST [LAST]]    searchable copy of SRC, its text read back and searched
+//! edits-bench ocr-en-check [--threads N] [TESTS] [IMAGES] [ARABIC]  English OCR: CER against tests/ocr-en, seconds per page next to Arabic
+//! edits-bench ocr-speed [--threads N] FILE PAGE [FILE PAGE...]  OCR seconds per page at 300 dpi: English, Arabic, Auto
 //! edits-bench writer OUT_DIR [SECTIONS]         a report made with the document writer: .edoc, PDF, edit-to-preview timing
 //! ```
 
@@ -34,12 +39,16 @@ mod check;
 mod content_check;
 mod core_bench;
 mod corpus;
+mod forms_check;
+mod group_check;
 mod ocr;
 mod protect;
 mod redact;
 mod squeeze;
 mod stats;
+mod style_check;
 mod targets;
+mod text_type;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -147,6 +156,16 @@ fn main() -> ExitCode {
         "content-check" => content_check::run(&dir_arg(&args)),
         "rewrite-check" => content_check::rewrite_check(&dir_arg(&args)),
         "own-check" => content_check::own_check(&dir_arg(&args)),
+        "text-type" => text_type::text_type(&args.iter().map(PathBuf::from).collect::<Vec<_>>()),
+        "arabic-forms-check" => forms_check::run(&args.iter().map(PathBuf::from).collect::<Vec<_>>()),
+        "style-check" => style_check::run(&args.iter().map(PathBuf::from).collect::<Vec<_>>()),
+        "group-check" => group_check::run(&dir_arg(&args)),
+        "group-mark" => match (args.first(), args.get(1).and_then(|p| p.parse::<u32>().ok()), args.get(2)) {
+            (Some(f), Some(page), Some(out)) => {
+                group_check::mark(Path::new(DEFAULT_CORPUS), f, page.saturating_sub(1), Path::new(out))
+            }
+            _ => Err("group-mark needs FILE (under the corpus) PAGE (from 1) OUT".into()),
+        },
         "arabic-check" => content_check::arabic_check(&dir_arg(&args)),
         "damage-check" => content_check::damage_check(&dir_arg(&args), args.get(1).map(Path::new)),
         "text-edit" => match args.first() {
@@ -174,6 +193,35 @@ fn main() -> ExitCode {
             Path::new(args.first().map(String::as_str).unwrap_or("tests/ocr")),
             Path::new(args.get(1).map(String::as_str).unwrap_or("corpus/files/ocr")),
         ),
+        "ocr-en-check" => {
+            let threads = take_opt(&mut args, "--threads").and_then(|n| n.parse().ok());
+            ocr::en_check(
+                Path::new(args.first().map(String::as_str).unwrap_or("tests/ocr-en")),
+                Path::new(args.get(1).map(String::as_str).unwrap_or("corpus/files/ocr-en")),
+                Path::new(args.get(2).map(String::as_str).unwrap_or("corpus/files/ocr")),
+                threads,
+            )
+        }
+        "ocr-speed" => {
+            let threads = take_opt(&mut args, "--threads").and_then(|n| n.parse().ok());
+            let pages: Vec<(PathBuf, u32)> =
+                args.chunks(2).filter_map(|p| Some((PathBuf::from(&p[0]), p.get(1)?.parse().ok()?))).collect();
+            if pages.is_empty() {
+                Err("ocr-speed needs FILE PAGE [FILE PAGE...]".into())
+            } else {
+                ocr::speed(&pages, threads)
+            }
+        }
+        "ocr-compare" => {
+            let per_file = take_opt(&mut args, "--pages").and_then(|n| n.parse().ok()).unwrap_or(6);
+            let text_dir = take_opt(&mut args, "--text").map(PathBuf::from);
+            let files: Vec<PathBuf> = args.iter().map(PathBuf::from).collect();
+            if files.is_empty() {
+                Err("ocr-compare needs FILE...".into())
+            } else {
+                ocr::compare(&files, per_file, text_dir.as_deref())
+            }
+        }
         "ocr" => {
             let correct = take_flag(&mut args, "--correct-words");
             match (args.first(), args.get(1)) {

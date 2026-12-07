@@ -12,6 +12,10 @@
 //! character a font does not have is drawn in Plex.
 
 pub mod system;
+pub mod units;
+
+pub use unicode_script::Script;
+pub use units::{clusters, ignorable, joins, script_of, units};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -39,7 +43,9 @@ pub struct Font {
     data: &'static [u8],
     /// Index in a font collection (.ttc), 0 otherwise.
     index: u32,
-    /// The PostScript name, as embedded (letters and digits only).
+    /// The name it is embedded under: its family (letters and digits
+    /// only) and style, as `TimesNewRoman-Bold` (`embedded_name`), so a
+    /// reader finds the family again.
     pub name: String,
     pub units_per_em: f32,
     /// Ascent and descent in font units (descent is negative).
@@ -50,21 +56,42 @@ pub struct Font {
     pub bbox: [f32; 4],
 }
 
+/// The name a face is embedded under: its family, letters and digits only
+/// (the typographic family, else the family; English first), then `-Bold`,
+/// `-Italic` or `-BoldItalic` as the face is. Without a family name, its
+/// PostScript name (letters and digits only), else `fallback`.
+fn embedded_name(face: &Face, fallback: &str) -> String {
+    use ttf_parser::name_id::{FAMILY, POST_SCRIPT_NAME, TYPOGRAPHIC_FAMILY};
+    let find = |id: u16| -> Option<String> {
+        let names: Vec<_> = face.names().into_iter().filter(|n| n.name_id == id).collect();
+        let english = names.iter().filter(|n| n.language_id == 0x0409).find_map(|n| n.to_string());
+        english
+            .or_else(|| names.iter().find_map(|n| n.to_string()))
+            .map(|s| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(family) = find(TYPOGRAPHIC_FAMILY).or_else(|| find(FAMILY)) {
+        // Bold and italic as `system::fonts` reads them, so a face picked as bold
+        // (Semibold, Black) reads back bold.
+        let bold = face.is_bold() || face.weight().to_number() >= 600;
+        let style = match (bold, face.is_italic() || face.is_oblique()) {
+            (true, true) => "-BoldItalic",
+            (true, false) => "-Bold",
+            (false, true) => "-Italic",
+            (false, false) => "",
+        };
+        return format!("{family}{style}");
+    }
+    find(POST_SCRIPT_NAME).unwrap_or_else(|| fallback.chars().filter(char::is_ascii_alphanumeric).collect())
+}
+
 impl Font {
     fn parse(data: &'static [u8], index: u32, fallback_name: &str) -> Result<Font, String> {
         let face = Face::from_slice(data, index).ok_or("not a font edits can read")?;
         if face.tables().glyf.is_none() {
             return Err("only TrueType fonts can be embedded".into());
         }
-        let name = face
-            .names()
-            .into_iter()
-            .filter(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
-            .find_map(|n| n.to_string())
-            .unwrap_or_else(|| fallback_name.to_string())
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .collect::<String>();
+        let name = embedded_name(&face, fallback_name);
         let b = face.global_bounding_box();
         Ok(Font {
             units_per_em: face.units_per_em() as f32,
@@ -105,10 +132,45 @@ fn registry() -> &'static Mutex<Registry> {
     })
 }
 
+/// Whether font `id` has a glyph for `c`.
+pub fn has(id: FontId, c: char) -> bool {
+    get(id).has(c)
+}
+
+/// The height of lower-case letters as a share of the em: OS/2 sxHeight
+/// when above 0, else the top of 'x', else 0.5.
+pub fn x_height(id: FontId) -> f32 {
+    let f = get(id);
+    let em = f.units_per_em;
+    if let Some(h) = f.face.x_height().filter(|h| *h > 0) {
+        return h as f32 / em;
+    }
+    f.face
+        .glyph_index('x')
+        .filter(|g| g.0 != 0)
+        .and_then(|g| f.face.glyph_bounding_box(g))
+        .map(|b| b.y_max as f32 / em)
+        .filter(|h| *h > 0.0)
+        .unwrap_or(0.5)
+}
+
+/// The top of the alef (U+0627) as a share of the em, if the font has one.
+pub fn alef_height(id: FontId) -> Option<f32> {
+    let f = get(id);
+    let g = f.face.glyph_index('\u{627}').filter(|g| g.0 != 0)?;
+    f.face.glyph_bounding_box(g).map(|b| b.y_max as f32 / f.units_per_em)
+}
+
 /// A font by id (the bundled font for an id never handed out).
 pub fn get(id: FontId) -> &'static Font {
     let r = registry().lock().unwrap_or_else(|e| e.into_inner());
     r.fonts.get(id as usize).copied().unwrap_or(r.fonts[0])
+}
+
+/// The advance of glyph `glyph` of font `id`, a share of the em.
+pub fn advance(id: FontId, glyph: u16) -> f32 {
+    let f = get(id);
+    f.face.glyph_hor_advance(ttf_parser::GlyphId(glyph)).unwrap_or(0) as f32 / f.units_per_em
 }
 
 /// The bundled font.
@@ -154,6 +216,17 @@ pub struct Glyph {
     /// The text this glyph stands for (for ToUnicode); empty for the
     /// second and later glyphs of a cluster.
     pub text: String,
+    /// The glyph is drawn at the layout's size times this (a [`FontSpan`]'s
+    /// scale; 1 elsewhere).
+    pub scale: f32,
+    /// Byte offset, in the text given to shaping or layout, of the cluster
+    /// the glyph belongs to.
+    pub cluster: usize,
+    /// The paint of the [`FontSpan`] that set the glyph (0 elsewhere).
+    pub look: u16,
+    /// Its horizontal scale (a [`FontSpan`]'s; 1 elsewhere): its advance
+    /// and `x` already include it.
+    pub h_scale: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -214,7 +287,7 @@ impl Layout {
         let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for g in self.lines.first()?.glyphs.iter() {
             let f = get(g.font);
-            let k = self.size / f.units_per_em;
+            let k = self.size * g.scale / f.units_per_em;
             let Some(b) = f.face.glyph_bounding_box(ttf_parser::GlyphId(g.id)) else { continue };
             r[0] = r[0].min(g.x + b.x_min as f32 * k);
             r[1] = r[1].min(g.y + b.y_min as f32 * k);
@@ -267,19 +340,55 @@ fn follows(c: char) -> bool {
         | 0x06E7 | 0x06E8 | 0x06EA..=0x06ED | 0x08D3..=0x08FF | 0x200C | 0x200D | 0xFE00..=0xFE0F)
 }
 
-/// `text` cut where the font that draws it changes: `font` where it has
-/// the character, Plex where only Plex has it. Byte ranges in logical order.
-fn font_runs(text: &str, font: FontId) -> Vec<(usize, usize, FontId)> {
+/// A piece of text set in a font of its own, at the style's size times
+/// `scale`. `range` is in bytes of the text laid out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontSpan {
+    pub range: std::ops::Range<usize>,
+    pub font: FontId,
+    pub scale: f32,
+    /// How far the span's glyphs are lifted above the baseline (points).
+    pub rise: f32,
+    /// Which paint the span is written in (an index into a block's paints).
+    pub look: u16,
+    /// Horizontal scale of its glyphs (`Tz` / 100; 1 for none).
+    pub h_scale: f32,
+}
+
+/// One run of text set the same way: its font, scale, rise and look.
+#[derive(Clone, Copy, PartialEq)]
+struct RunFace {
+    font: FontId,
+    scale: f32,
+    rise: f32,
+    look: u16,
+    h_scale: f32,
+}
+
+/// Text cut into the runs of one face: byte ranges in logical order.
+type FontRuns = Vec<(usize, usize, RunFace)>;
+
+/// `text`, which starts at byte `base` of the text `spans` refer to, cut
+/// where the font that draws it changes: a span's font inside a span;
+/// elsewhere `font` where it has the character, Plex where only Plex has it.
+fn font_runs(text: &str, base: usize, spans: &[FontSpan], font: FontId) -> FontRuns {
     let primary = get(font);
     let plex = get(DEFAULT_FONT);
-    let mut out: Vec<(usize, usize, FontId)> = Vec::new();
+    let mut out: FontRuns = Vec::new();
+    // Whether the last run is a span's: text outside spans does not join it.
+    let mut in_span = false;
     for (i, c) in text.char_indices() {
         let end = i + c.len_utf8();
-        let want = match out.last() {
-            Some(&(_, _, f)) if follows(c) || c == ' ' => f,
-            _ if font != DEFAULT_FONT && !primary.has(c) && plex.has(c) => DEFAULT_FONT,
-            _ => font,
+        let span = spans.iter().find(|s| s.range.contains(&(base + i)));
+        let want = match (span, out.last()) {
+            (Some(s), _) => RunFace { font: s.font, scale: s.scale, rise: s.rise, look: s.look, h_scale: s.h_scale },
+            (None, Some(&(_, _, f))) if !in_span && (follows(c) || c == ' ') => f,
+            _ if font != DEFAULT_FONT && !primary.has(c) && plex.has(c) => {
+                RunFace { font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 0, h_scale: 1.0 }
+            }
+            _ => RunFace { font, scale: 1.0, rise: 0.0, look: 0, h_scale: 1.0 },
         };
+        in_span = span.is_some();
         match out.last_mut() {
             Some(last) if last.2 == want => last.1 = end,
             _ => out.push((i, end, want)),
@@ -288,31 +397,57 @@ fn font_runs(text: &str, font: FontId) -> Vec<(usize, usize, FontId)> {
     out
 }
 
-/// Shapes `text` (one direction) in `font` and returns glyphs with x
-/// offsets from 0, in visual order, and the total advance.
-fn shape(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
-    let mut runs = font_runs(text, font);
-    if rtl {
-        runs.reverse();
+/// Shapes `text` (one direction) in `font`; glyphs have x offsets from 0 in visual order, with the total advance.
+pub fn shape_text(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
+    shape_spans(text, 0, &[], rtl, size, font)
+}
+
+/// Like [`shape_text`] with spans (see [`font_runs`]).
+///
+/// Runs that differ only in their look (a colour) are shaped together, so
+/// joins, ligatures and kerns go across the change; the others are shaped
+/// with the text around them as context, so joining letters at a cut keep
+/// their forms.
+fn shape_spans(text: &str, base: usize, spans: &[FontSpan], rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
+    let runs = font_runs(text, base, spans, font);
+    let same = |a: RunFace, b: RunFace| RunFace { look: 0, ..a } == RunFace { look: 0, ..b };
+    let mut groups: FontRuns = Vec::with_capacity(runs.len());
+    for &(s, e, f) in &runs {
+        match groups.last_mut() {
+            Some(g) if g.1 == s && same(g.2, f) => g.1 = e,
+            _ => groups.push((s, e, f)),
+        }
     }
+    if rtl {
+        groups.reverse();
+    }
+    let look_at = |i: usize| runs.iter().find(|r| r.0 <= i && i < r.1).map_or(0, |r| r.2.look);
     let mut glyphs = Vec::new();
     let mut x = 0.0;
-    for (s, e, f) in runs {
-        let (gs, w) = shape_one(&text[s..e], rtl, size, f);
+    for (s, e, f) in groups {
+        let (gs, w) = shape_one(&text[s..e], (&text[..s], &text[e..]), base + s, rtl, size * f.scale, f.font);
         glyphs.extend(gs.into_iter().map(|mut g| {
-            g.x += x;
+            g.x = x + g.x * f.h_scale;
+            g.y += f.rise;
+            g.scale = f.scale;
+            g.look = look_at(g.cluster - base);
+            g.h_scale = f.h_scale;
             g
         }));
-        x += w;
+        x += w * f.h_scale;
     }
     (glyphs, x)
 }
 
-fn shape_one(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
+/// `at` is where `text` starts in the text laid out (for [`Glyph::cluster`]);
+/// `context` is the text before and after it, which shapes it but is not set.
+fn shape_one(text: &str, context: (&str, &str), at: usize, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
     let f = get(font);
     let scale = size / f.units_per_em;
     let mut buf = UnicodeBuffer::new();
     buf.push_str(text);
+    buf.set_pre_context(context.0);
+    buf.set_post_context(context.1);
     buf.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
     buf.guess_segment_properties();
     let out = rustybuzz::shape(&f.face, &[], buf);
@@ -335,15 +470,34 @@ fn shape_one(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32
             x: x + p.x_offset as f32 * scale,
             y: p.y_offset as f32 * scale,
             text: t,
+            scale: 1.0,
+            cluster: at + c,
+            look: 0,
+            h_scale: 1.0,
         });
         x += p.x_advance as f32 * scale;
     }
     (glyphs, x)
 }
 
-/// Width of `text` set in one direction.
-fn measure(text: &str, rtl: bool, size: f32, font: FontId) -> f32 {
-    shape(text, rtl, size, font).1
+/// How the pieces of a text are shaped: the spans, and the size and font
+/// of the text outside them.
+struct Setter<'a> {
+    spans: &'a [FontSpan],
+    size: f32,
+    font: FontId,
+}
+
+impl Setter<'_> {
+    /// `text`, at byte `at` of the text laid out, set in one direction.
+    fn shape(&self, text: &str, at: usize, rtl: bool) -> (Vec<Glyph>, f32) {
+        shape_spans(text, at, self.spans, rtl, self.size, self.font)
+    }
+
+    /// Width of `text` (at byte `at`) set in one direction.
+    fn measure(&self, text: &str, at: usize, rtl: bool) -> f32 {
+        self.shape(text, at, rtl).1
+    }
 }
 
 /// Lays out `text` in the bundled font at `size` points in lines no wider
@@ -375,12 +529,25 @@ impl Default for Style {
 
 /// Like [`layout`], with a font, line height, alignment and direction.
 pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
+    layout_runs(text, &[], style, max_width)
+}
+
+/// Like [`layout_with`], with pieces of `text` set in fonts of their own:
+/// text inside a span is shaped in its font at the style's size times its
+/// scale; text outside every span in `style.font`, then Plex. Breaking,
+/// bidi and alignment are as in [`layout_with`].
+pub fn layout_runs(text: &str, spans: &[FontSpan], style: &Style, max_width: f32) -> Layout {
     let size = style.size.clamp(1.0, 500.0);
     let font = style.font;
     let leading = size * style.line_height.clamp(0.5, 5.0);
+    let setter = Setter { spans, size, font };
     let mut lines = Vec::new();
-    for para in text.split('\n') {
-        let para = para.trim_end_matches('\r');
+    // Where each paragraph starts in `text`.
+    let mut at = 0;
+    for raw in text.split('\n') {
+        let base = at;
+        at += raw.len() + 1;
+        let para = raw.trim_end_matches('\r');
         let level = style.rtl.map(|r| if r { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() });
         let info = BidiInfo::new(para, level);
         let rtl = match style.rtl {
@@ -401,7 +568,7 @@ pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
             let room = if ranges.is_empty() { max_width - style.indent } else { max_width };
             if max_width > 0.0
                 && ch != ' '
-                && measure(para[start..end].trim_end(), rtl, size, font) > room
+                && setter.measure(para[start..end].trim_end(), base + start, rtl) > room
                 && end - start > ch.len_utf8()
             {
                 match last_space.filter(|s| *s > start) {
@@ -423,7 +590,7 @@ pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
         ranges.push((start, para.len()));
         let n = ranges.len();
         for (k, (s, e)) in ranges.into_iter().enumerate() {
-            let mut line = set_line(&info, para, s, e, rtl, size, font);
+            let mut line = set_line(&info, para, base, s, e, rtl, &setter);
             line.first = k == 0;
             line.last = k + 1 == n;
             lines.push(line);
@@ -433,8 +600,9 @@ pub fn layout_with(text: &str, style: &Style, max_width: f32) -> Layout {
     Layout { lines, size, leading, width, font, align: style.align, indent: style.indent }
 }
 
-/// Places the line `para[s..e]` in visual order.
-fn set_line(info: &BidiInfo, para: &str, s: usize, e: usize, rtl: bool, size: f32, font: FontId) -> Line {
+/// Places the line `para[s..e]` in visual order (`para` starts at byte
+/// `base` of the text laid out).
+fn set_line(info: &BidiInfo, para: &str, base: usize, s: usize, e: usize, rtl: bool, setter: &Setter) -> Line {
     let mut glyphs = Vec::new();
     let mut x = 0.0;
     if s < e && !info.paragraphs.is_empty() {
@@ -442,7 +610,7 @@ fn set_line(info: &BidiInfo, para: &str, s: usize, e: usize, rtl: bool, size: f3
         let (levels, runs) = info.visual_runs(p, s..e);
         for run in runs {
             let run_rtl = levels[run.start].is_rtl();
-            let (gs, w) = shape(&para[run.clone()], run_rtl, size, font);
+            let (gs, w) = setter.shape(&para[run.clone()], base + run.start, run_rtl);
             glyphs.extend(gs.into_iter().map(|mut g| {
                 g.x += x;
                 g
@@ -452,7 +620,11 @@ fn set_line(info: &BidiInfo, para: &str, s: usize, e: usize, rtl: bool, size: f3
     }
     // Trailing spaces do not count towards the width (for alignment).
     let trimmed = para[s..e].trim_end_matches(' ');
-    let width = if trimmed.len() == e - s { x } else { x - measure(&para[s + trimmed.len()..e], rtl, size, font) };
+    let width = if trimmed.len() == e - s {
+        x
+    } else {
+        x - setter.measure(&para[s + trimmed.len()..e], base + s + trimmed.len(), rtl)
+    };
     Line { glyphs, width: width.max(0.0), rtl, first: false, last: false }
 }
 
@@ -483,14 +655,24 @@ pub struct PdfText {
 }
 
 /// Prepares text in the bundled font for a PDF: `blocks` are (layout, left,
-/// top, width, colour); each line is aligned within `width`.
-pub fn pdf_text(blocks: &[(&Layout, f32, f32, f32, [f32; 3])], res: &str) -> PdfText {
+/// top, width, paints; see [`Blocks`]); each line is aligned within `width`.
+pub fn pdf_text(blocks: &Blocks, res: &str) -> PdfText {
     let (mut ops, font) = pdf_text_parts(&[blocks], res);
     PdfText { ops: ops.pop().unwrap_or_default(), font }
 }
 
-/// Text blocks: (layout, left, top, width, colour).
-pub type Blocks<'a> = [(&'a Layout, f32, f32, f32, [f32; 3])];
+/// Text blocks: (layout, left, top, width, paints). `paints` are the
+/// content-stream operators that set each look's colour, by look index; a
+/// block opens with look 0's.
+pub type Blocks<'a> = [BlockRef<'a>];
+
+/// One block of [`Blocks`].
+pub type BlockRef<'a> = (&'a Layout, f32, f32, f32, &'a [String]);
+
+/// The paint operators of one colour, as blocks write them.
+pub fn paint(color: [f32; 3]) -> String {
+    format!("{} {} {} rg", n(color[0]), n(color[1]), n(color[2]))
+}
 
 /// Like [`pdf_text`] for several content streams (pages) that share one
 /// font: the operators of each part, and the font they all use. For text in
@@ -516,9 +698,15 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
     let mut all = Vec::with_capacity(parts.len());
     for blocks in parts {
         let mut ops = String::new();
-        for (layout, left, top, width, color) in blocks.iter() {
-            ops += &format!("BT\n{} {} {} rg\n", n(color[0]), n(color[1]), n(color[2]));
-            let mut current: Option<FontId> = None;
+        for (layout, left, top, width, paints) in blocks.iter() {
+            debug_assert!(!paints.is_empty(), "a block has at least one paint");
+            let paint_of = |look: u16| paints.get(look as usize).or(paints.first()).map(String::as_str).unwrap_or("");
+            ops += &format!("BT\n{}\n", paint_of(0));
+            let mut look = 0u16;
+            // The font and scale the last Tf set.
+            let mut current: Option<(FontId, f32)> = None;
+            // The horizontal scale the last Tz set.
+            let mut h_scale = 1.0f32;
             let mut baseline = top - layout.first_baseline();
             for line in &layout.lines {
                 let stretch = layout.space_stretch(line, *width);
@@ -534,9 +722,17 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
                         // The space itself keeps its place; what follows moves on.
                         spaces += 1.0;
                     }
-                    if current != Some(g.font) {
-                        ops += &format!("/{} {} Tf\n", font_res(res, g.font), n(layout.size));
-                        current = Some(g.font);
+                    if current != Some((g.font, g.scale)) {
+                        ops += &format!("/{} {} Tf\n", font_res(res, g.font), n(layout.size * g.scale));
+                        current = Some((g.font, g.scale));
+                    }
+                    if g.look != look {
+                        ops += &format!("{}\n", paint_of(g.look));
+                        look = g.look;
+                    }
+                    if (g.h_scale - h_scale).abs() > 1e-4 {
+                        ops += &format!("{} Tz\n", n(g.h_scale * 100.0));
+                        h_scale = g.h_scale;
                     }
                     let (remap, to_uni) = used.entry(g.font).or_default();
                     let new = remap.remap(g.id);
@@ -547,6 +743,10 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
                     ops += &format!("1 0 0 1 {} {} Tm <{new:04X}> Tj\n", n(x0 + g.x + shift), n(baseline + g.y));
                 }
                 baseline -= layout.leading;
+            }
+            // Tz outlives the text object: put back.
+            if (h_scale - 1.0).abs() > 1e-4 {
+                ops += "100 Tz\n";
             }
             ops += "ET\n";
         }
@@ -646,6 +846,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plex_metrics_are_read() {
+        let x = x_height(DEFAULT_FONT);
+        assert!(x > 0.4 && x < 0.6, "{x}");
+        let h = alef_height(DEFAULT_FONT).expect("plex has alef");
+        assert!(h > 0.5 && h < 0.9, "{h}");
+        assert!(has(DEFAULT_FONT, 'x') && !has(DEFAULT_FONT, '\u{4E2D}'));
+    }
+
+    #[test]
     fn arabic_is_shaped_and_reads_right_to_left() {
         let l = layout("مرحبا", 12.0, 0.0);
         assert_eq!(l.lines.len(), 1);
@@ -653,7 +862,7 @@ mod tests {
         assert!(line.rtl);
         // Joined forms: the first letter (mim) is drawn last, at the right,
         // and its glyph differs from the isolated form.
-        let isolated = shape("م", true, 12.0, DEFAULT_FONT).0[0].id;
+        let isolated = shape_text("م", true, 12.0, DEFAULT_FONT).0[0].id;
         let rightmost = line.glyphs.iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         assert_eq!(rightmost.text, "م");
         assert_ne!(rightmost.id, isolated, "initial form, not isolated");
@@ -690,7 +899,7 @@ mod tests {
     #[test]
     fn pdf_text_subsets_and_maps_back_to_unicode() {
         let l = layout("سلام hi", 14.0, 0.0);
-        let t = pdf_text(&[(&l, 10.0, 100.0, 200.0, [0.0, 0.0, 0.0])], "F0");
+        let t = pdf_text(&[(&l, 10.0, 100.0, 200.0, &[paint([0.0; 3])])], "F0");
         assert!(t.ops.contains("/F0 14 Tf") && t.ops.contains("Tj"));
         assert!(t.font.program.len() < FONT_DATA.len() / 4, "subset is small: {}", t.font.program.len());
         let cmap = String::from_utf8(t.font.to_unicode.clone()).unwrap();
@@ -705,7 +914,7 @@ mod tests {
         let style = Style { font: DEFAULT_BOLD, size: 12.0, align: Align::Center, ..Style::default() };
         let l = layout_with("Hello", &style, 0.0);
         assert!(l.lines[0].glyphs.iter().all(|g| g.font == DEFAULT_BOLD));
-        let (ops, fonts) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, [0.0; 3])]], "F");
+        let (ops, fonts) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, &[paint([0.0; 3])])]], "F");
         assert_eq!(fonts.len(), 1);
         assert_eq!(fonts[0].0, "F_1");
         assert!(fonts[0].1.base_font.ends_with("+IBMPlexSansArabicBold"), "{}", fonts[0].1.base_font);
@@ -719,6 +928,160 @@ mod tests {
     }
 
     #[test]
+    fn layout_runs_without_spans_is_layout_with() {
+        let samples = [
+            "The quick brown fox jumps over the lazy dog",
+            "مرحبا بالعالم كيف حالك اليوم",
+            "نص PDF هنا and more words",
+        ];
+        for text in samples {
+            for width in [0.0, 120.0] {
+                let style = Style { size: 11.0, ..Style::default() };
+                assert_eq!(
+                    layout_runs(text, &[], &style, width),
+                    layout_with(text, &style, width),
+                    "{text} at {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_span_is_shaped_in_its_font_and_scale() {
+        let text = "one two three";
+        let style = Style { size: 10.0, ..Style::default() };
+        let plain = layout_runs(text, &[], &style, 0.0);
+        let span = FontSpan { range: 4..7, font: DEFAULT_BOLD, scale: 1.1, rise: 0.0, look: 0, h_scale: 1.0 };
+        let l = layout_runs(text, &[span], &style, 0.0);
+        let line = &l.lines[0];
+        let bold: String = line.glyphs.iter().filter(|g| g.font == DEFAULT_BOLD).map(|g| g.text.as_str()).collect();
+        assert_eq!(bold, "two");
+        assert!(line.glyphs.iter().filter(|g| g.font == DEFAULT_BOLD).all(|g| (g.scale - 1.1).abs() < 1e-6));
+        assert!(line.width > plain.lines[0].width, "{} > {}", line.width, plain.lines[0].width);
+        // Written at the span's size.
+        let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, &[paint([0.0; 3])])]], "F");
+        assert!(ops[0].contains("/F_1 11 Tf") && ops[0].contains("/F 10 Tf"), "{}", ops[0]);
+    }
+
+    #[test]
+    fn a_look_cut_inside_an_arabic_word_keeps_its_joins() {
+        // يكتب with its middle letters in a look of their own.
+        let text = "\u{64A}\u{643}\u{62A}\u{628}";
+        let mid = 2..6;
+        let style = Style { size: 10.0, ..Style::default() };
+        let ids = |l: &Layout| l.lines[0].glyphs.iter().map(|g| g.id).collect::<Vec<u16>>();
+        let plain = layout_runs(text, &[], &style, 0.0);
+        // A colour only: the same glyphs, the middle ones in look 1.
+        let colour = FontSpan { range: mid.clone(), font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 1, h_scale: 1.0 };
+        let l = layout_runs(text, &[colour], &style, 0.0);
+        assert_eq!(ids(&l), ids(&plain));
+        for g in &l.lines[0].glyphs {
+            assert_eq!(g.look == 1, mid.contains(&g.cluster), "{g:?}");
+        }
+        // Another size: shaped apart, but with the letters around as context.
+        let small = FontSpan { range: mid, font: DEFAULT_FONT, scale: 0.65, rise: 0.0, look: 1, h_scale: 1.0 };
+        let l = layout_runs(text, &[small], &style, 0.0);
+        assert_eq!(ids(&l), ids(&plain));
+    }
+
+    #[test]
+    fn a_span_rise_lifts_its_glyphs() {
+        let style = Style { size: 10.0, ..Style::default() };
+        let plain = layout_runs("one two three", &[], &style, 0.0);
+        let span = FontSpan { range: 4..7, font: DEFAULT_FONT, scale: 1.0, rise: 4.0, look: 0, h_scale: 1.0 };
+        let l = layout_runs("one two three", &[span], &style, 0.0);
+        for (a, b) in l.lines[0].glyphs.iter().zip(&plain.lines[0].glyphs) {
+            let inside = (4..7).contains(&a.cluster);
+            let want = b.y + if inside { 4.0 } else { 0.0 };
+            assert!((a.y - want).abs() < 1e-4, "{} {} {}", a.text, a.y, want);
+        }
+    }
+
+    #[test]
+    fn a_span_scale_narrows_its_glyphs_and_writes_tz() {
+        let style = Style { size: 10.0, ..Style::default() };
+        let plain = layout_runs("one two three", &[], &style, 0.0);
+        let span = FontSpan { range: 4..7, font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 0, h_scale: 0.8 };
+        let l = layout_runs("one two three", &[span], &style, 0.0);
+        let x = |lay: &Layout, c: usize| lay.lines[0].glyphs.iter().find(|g| g.cluster == c).unwrap().x;
+        // "two" is 0.8 as wide: what follows moves left by a fifth of it.
+        let two = x(&plain, 7) - x(&plain, 4);
+        assert!((x(&l, 7) - x(&l, 4) - 0.8 * two).abs() < 1e-3);
+        assert!((x(&l, 8) - (x(&plain, 8) - 0.2 * two)).abs() < 1e-3);
+        let paints = [paint([0.0; 3])];
+        let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, &paints[..])]], "F");
+        let lines: Vec<&str> = ops[0].lines().collect();
+        let tz: Vec<&&str> = lines.iter().filter(|x| x.ends_with("Tz")).collect();
+        assert_eq!(tz, [&"80 Tz", &"100 Tz"], "{}", ops[0]);
+        // No scale, no Tz.
+        let (ops, _) = pdf_text_fonts(&[&[(&plain, 0.0, 100.0, 200.0, &paints[..])]], "F");
+        assert!(!ops[0].contains("Tz"));
+    }
+
+    #[test]
+    fn paints_switch_per_look() {
+        let style = Style { size: 10.0, ..Style::default() };
+        let span = FontSpan { range: 3..6, font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 1, h_scale: 1.0 };
+        let l = layout_runs("abcdefg", &[span], &style, 0.0);
+        let paints = [paint([0.0; 3]), paint([1.0, 0.0, 0.0])];
+        let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, &paints[..])]], "F");
+        let lines: Vec<&str> = ops[0].lines().collect();
+        let at = |p: &str| lines.iter().position(|x| *x == p).unwrap();
+        assert_eq!(lines[1], "0 0 0 rg");
+        assert_eq!(lines.iter().filter(|x| **x == "1 0 0 rg").count(), 1);
+        // Three Tj before the red paint, three after the second black one.
+        let tj = |a: usize, b: usize| lines[a..b].iter().filter(|x| x.ends_with("Tj")).count();
+        let red = at("1 0 0 rg");
+        let back = lines.iter().rposition(|x| *x == "0 0 0 rg").unwrap();
+        assert!(back > red);
+        assert_eq!((tj(0, red), tj(red, back), tj(back, lines.len())), (3, 3, 1));
+    }
+
+    #[test]
+    fn one_paint_blocks_write_the_same_bytes() {
+        let l = layout("Hi a", 10.0, 0.0);
+        let paints = [paint([0.1, 0.0, 1.0])];
+        let (ops, _) = pdf_text_fonts(&[&[(&l, 5.0, 100.0, 200.0, &paints[..])]], "F");
+        let want = concat!(
+            "BT|0.1 0 1 rg|/F 10 Tf|1 0 0 1 5 89.15 Tm <0001> Tj|1 0 0 1 12.07 89.15 Tm <0002> Tj|",
+            "1 0 0 1 14.57 89.15 Tm <0003> Tj|1 0 0 1 16.93 89.15 Tm <0004> Tj|ET|"
+        );
+        assert_eq!(ops[0].replace('\n', "|"), want);
+    }
+
+    #[test]
+    fn glyphs_carry_their_cluster() {
+        let text = "ab \u{644}\u{627}";
+        let l = layout_runs(text, &[], &Style::default(), 0.0);
+        let glyphs = &l.lines[0].glyphs;
+        assert!(glyphs.iter().all(|g| text.is_char_boundary(g.cluster) && g.cluster < text.len()), "{glyphs:?}");
+        // Lam and alef are drawn as one glyph, the cluster of the lam.
+        let lig: Vec<&Glyph> = glyphs.iter().filter(|g| g.text == "\u{644}\u{627}").collect();
+        assert_eq!(lig.len(), 1, "{glyphs:?}");
+        assert_eq!(lig[0].cluster, 3);
+    }
+
+    #[test]
+    fn an_installed_face_is_embedded_under_its_family_and_style() {
+        // Every installed face read as bold (Semibold and Black too): the
+        // subset's name is its family, then -Bold.
+        let faces = system::fonts();
+        for face in faces.iter().filter(|f| f.bold && !f.italic) {
+            let Ok(id) = load(&face.path, face.index) else { continue };
+            let l = layout_with("ab", &Style { font: id, ..Style::default() }, 0.0);
+            let (_, pdf) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, &[paint([0.0; 3])])]], "F");
+            let family: String = face.family.chars().filter(char::is_ascii_alphanumeric).collect();
+            let base = &pdf.iter().find(|(r, _)| *r == font_res("F", id)).unwrap().1.base_font;
+            let (tag, name) = base.split_once('+').unwrap();
+            assert_eq!(tag.len(), 6);
+            assert!(name.ends_with("-Bold") || name.ends_with("-BoldItalic"), "{base} for {:?}", face.path);
+            assert!(name.to_ascii_lowercase().starts_with(&family.to_ascii_lowercase()), "{base} for {}", face.family);
+        }
+        // The bundled font keeps the name earlier versions wrote.
+        assert_eq!(get(DEFAULT_FONT).name, FONT_NAME);
+    }
+
+    #[test]
     fn characters_a_font_lacks_come_from_plex() {
         // Arial has Arabic; a Latin-only system font shows the fallback. Use
         // whatever Latin-only TrueType font this machine has.
@@ -727,7 +1090,7 @@ mod tests {
         let l = layout_with("ab سلام", &Style { font: id, ..Style::default() }, 0.0);
         let fonts: std::collections::BTreeSet<FontId> = l.lines[0].glyphs.iter().map(|g| g.font).collect();
         assert!(fonts.contains(&id) && fonts.contains(&DEFAULT_FONT), "{fonts:?}");
-        let (_, pdf) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, [0.0; 3])]], "F");
+        let (_, pdf) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, &[paint([0.0; 3])])]], "F");
         assert_eq!(pdf.len(), 2);
     }
 }

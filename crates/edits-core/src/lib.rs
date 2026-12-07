@@ -15,6 +15,7 @@ mod nav;
 mod queue;
 mod reading;
 pub mod sample;
+pub mod snippet;
 mod text;
 pub mod worker;
 

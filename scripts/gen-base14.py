@@ -63,6 +63,18 @@ def unicode_of(name):
     return ord(t) if len(t) == 1 else None
 
 
+def tail():
+    """What follows the table in the file now (x_height and its tests),
+    kept as it is."""
+    try:
+        with open(OUT, encoding="utf-8", newline="") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return ""
+    end = text.find("\n];\n")
+    return text[end + 4 :] if end >= 0 else ""
+
+
 def main():
     wanted = names()
     lines = [
@@ -80,8 +92,9 @@ def main():
             lines.append(f'        ("{n}", {w[n]}),')
         lines.append("    ]),")
     lines.append("];")
+    rest = tail()
     with open(OUT, "w", encoding="utf-8", newline="") as f:
-        f.write("\n".join(lines) + "\n")
+        f.write("\n".join(lines) + "\n" + rest)
     print("wrote", OUT, len(wanted), "names")
 
 

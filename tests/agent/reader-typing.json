@@ -1,0 +1,19 @@
+[
+  {"copy": ["corpus/files/word/report-calibri.pdf", "r.pdf"]},
+  {"call": "open", "args": {"path": "r.pdf"}, "save": "a"},
+  {"ui": {"eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button')].find(b => b.getAttribute('aria-label') === label || b.title === label); window.__press = () => { const r = __p.lines[0].rect; const [x, y] = __pp(0, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2); const el = document.elementFromPoint(x, y); for (const type of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })); return 1; }; window.__type = async (s) => { const a = document.querySelector('.tedit'); for (const c of s) { a.value += c; a.dispatchEvent(new Event('input')); await new Promise(r => setTimeout(r, 60)); } }; __viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => window.__p = p.find(q => !q.refused && !q.mixed && q.lines.length >= 2)); 1", "wait": 1500}},
+  {"ui": {"eval": "(() => { if (!window.__p) throw new Error('no paragraph to open'); return __press(); })()", "wait": 1200}},
+  {"ui": {"eval": "(async () => { if (!document.querySelector('.tedit')) throw new Error('the paragraph did not open'); await __type(' ZQX'); return 1; })()", "wait": 1200}},
+  {"call": "annotate", "args": {"tab": "${a.tab}", "page": 1, "kind": "note", "rect": [400, 80, 0, 0], "contents": "agent note"},
+   "expect": {"error": "the reader is editing text"}},
+  {"call": "save", "args": {"tab": "${a.tab}"}, "expect": {"error": "the reader is editing text"}},
+  {"call": "pages_rotate", "args": {"tab": "${a.tab}", "pages": [1], "degrees": 90}, "expect": {"error": "the reader is editing text"}},
+  {"ui": {"log": "(() => { const a = document.querySelector('.tedit'); if (!a || !a.value.endsWith(' ZQX') || !__viewer.textEdits.busy) throw new Error('the typed text did not survive'); return ['typing kept', a.value.slice(-12)]; })()"}},
+  {"ui": {"eval": "__viewer.textEdits.finish().then(() => 1)", "wait": 800}},
+  {"ui": {"log": "(async () => { __viewer.textEdits.forget([0]); const p = await __viewer.textEdits.paragraphs(0); if (!p.some((q) => q.text.includes('ZQX'))) throw new Error('the paragraph was not written'); return 'written'; })()"}},
+  {"call": "save", "args": {"tab": "${a.tab}"}, "expect": {"json": {"dirty": false}}},
+  {"ui": {"eval": "(async () => { __viewer.textEdits.forget([0]); const p = await __viewer.textEdits.paragraphs(0); window.__p = p.find(q => !q.refused && !q.mixed && q.lines.length >= 2 && !q.text.includes('ZQX')); __viewer.scroller.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })); return 1; })()", "wait": 600}},
+  {"ui": {"log": "[__p?.text.slice(0, 30), __viewer.textEdits.busy, __press()]", "wait": 1500}},
+  {"ui": {"eval": "(async () => { if (!document.querySelector('.tedit')) throw new Error('the second paragraph did not open'); await __type(' LOST1'); const e = __viewer.textEdits; await e.closedOutside(e.editing); return 1; })()", "wait": 800}},
+  {"ui": {"log": "(() => { const n = document.querySelector('.toast.notice'); const copy = n && [...n.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Copy text'); if (!copy || __viewer.textEdits.busy) throw new Error('the closed paragraph gave no notice'); return ['notice', n.textContent.trim().slice(0, 60)]; })()"}}
+]

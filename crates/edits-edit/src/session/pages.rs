@@ -23,6 +23,7 @@ use crate::image::PdfImage;
 use crate::model::AnnotId;
 use crate::pdf::copy::{Copier, place};
 use crate::pdf::{Dict, FileSource, Obj, PdfError, PdfFile, Ref, Source};
+use crate::textedit::write::block_refs;
 
 /// Where a page comes from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,6 +70,10 @@ pub struct PageSlot {
     /// Links added, changed or deleted (index into `Session::link_lists`).
     #[serde(default)]
     pub links: Option<u32>,
+    /// Paragraph splits and joins the reader made (index into
+    /// `Session::group_lists`). They change no content.
+    #[serde(default)]
+    pub groups: Option<u32>,
 }
 
 impl PageSlot {
@@ -80,7 +85,20 @@ impl PageSlot {
 
 /// The page keys whose content differs between two lists of the same layout.
 fn content_keys(a: &[PageSlot], b: &[PageSlot]) -> Vec<u32> {
-    a.iter().zip(b).filter(|(x, y)| x != y).map(|(x, _)| x.key).collect()
+    a.iter()
+        .zip(b)
+        .filter(|(x, y)| PageSlot { groups: None, ..(*x).clone() } != PageSlot { groups: None, ..(*y).clone() })
+        .map(|(x, _)| x.key)
+        .collect()
+}
+
+/// The page keys whose paragraph splits and joins differ between two lists
+/// of the same layout.
+pub(super) fn regrouped_keys(a: &[PageSlot], b: &[PageSlot]) -> Vec<u32> {
+    if !same_layout(a, b) {
+        return Vec::new();
+    }
+    a.iter().zip(b).filter(|(x, y)| x.groups != y.groups).map(|(x, _)| x.key).collect()
 }
 
 /// True if the two lists show the same pages in the same places.
@@ -108,6 +126,7 @@ pub(super) fn identity(n: u32) -> Vec<PageSlot> {
             text: None,
             objects: None,
             links: None,
+            groups: None,
         })
         .collect()
 }
@@ -383,12 +402,17 @@ impl Session {
         self.reindex();
         self.push(Command::Pages { from, to: self.order_at });
         if let Err(e) = self.rebuild() {
-            // Leave things as they were.
+            // Leave things as they were, and build the update again: a
+            // block that was open (and its hole) closed with the push.
             self.undo.pop();
             self.layout_changed = layout;
             self.order_at = from;
             self.orders.pop();
             self.reindex();
+            // Its error is not the one to report: the first failure is.
+            // If it fails too, the last update stays (with a hole, if a
+            // block was open), which the next change builds again.
+            let _ = self.rebuild();
             return Err(e.into());
         }
         Ok(())
@@ -506,6 +530,7 @@ impl Session {
                 text: None,
                 objects: None,
                 links: None,
+                groups: None,
             })
             .collect();
         order.splice(at..at, slots);
@@ -939,7 +964,7 @@ impl Session {
                 && (s.text.is_some() || s.objects.is_some())
                 && let PageSrc::Base(n) = s.src
             {
-                edited.push((out.objects.len(), n, s.text, s.objects));
+                edited.push((out.objects.len(), n, s.text, s.objects, s.groups));
             }
             if structural && let Some(k) = s.ocr {
                 recognised.push((out.objects.len(), k));
@@ -1046,19 +1071,16 @@ impl Session {
     /// font for all of them, the page's own content wrapped in q/Q, then
     /// the text drawn on top.
     fn draw_decor(&self, decorated: &[(usize, decor::PageText)], out: &mut Out) {
-        fn one(b: &decor::Block) -> (&edits_text::Layout, f32, f32, f32, [f32; 3]) {
-            (&b.0, b.1, b.2, b.3, b.4)
-        }
         let mut parts = Vec::new();
         for (_, p) in decorated {
-            parts.push(p.plain.iter().map(one).collect::<Vec<_>>());
+            parts.push(block_refs(&p.plain));
             for (b, _, _) in &p.marks {
-                parts.push(vec![one(b)]);
+                parts.push(block_refs(std::slice::from_ref(b)));
             }
         }
         let refs: Vec<&edits_text::Blocks> = parts.iter().map(|p| p.as_slice()).collect();
         let (ops, font) = edits_text::pdf_text_parts(&refs, "EditsF0");
-        let font = super::font_objects(&font, &mut |o| out.add(o));
+        let font = super::font_objects(&font, true, &mut |o| out.add(o));
         let open = out.add(Obj::Stream(Dict::default(), b"q\n".to_vec()));
         let mut ops = ops.into_iter();
         for (at, p) in decorated {

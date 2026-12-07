@@ -1,0 +1,393 @@
+[
+  {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button')].find(b => b.getAttribute('aria-label') === label || b.title === label); window.__open = () => { const r = __p.lines[0].rect; const [x, y] = __pp(0, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2); return [x, y, x, y]; }; window.__type = async (s) => { const a = document.querySelector('.tedit'); for (const c of s) { a.value += c; a.dispatchEvent(new Event('input')); await new Promise(r => setTimeout(r, 60)); } }; __viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => window.__p = p.find(q => !q.refused && !q.mixed && q.lines.length >= 2)); 1",
+    "wait": 1500,
+    "log": "[__p.text.slice(0, 40), __p.lines.length]",
+    "shot": "live-0-before"
+  },
+  {
+    "drag": "__open()",
+    "wait": 600,
+    "log": "['1 open', !!document.querySelector('.tedit.live'), getComputedStyle(document.querySelector('.tedit.live')).opacity, !!document.querySelector('.tsnip')]",
+    "expect": ["1 open", true, "0", true]
+  },
+  {
+    "wait": 800,
+    "log": "['2 snippet', document.querySelector('.tsnip').width > 0]",
+    "expect": ["2 snippet", true],
+    "shot": "live-1-open"
+  },
+  {
+    "eval": "__type(' and more')",
+    "wait": 400,
+    "log": "__viewer.textEdits.liveStats()"
+  },
+  {
+    "log": "(() => { const s = __viewer.textEdits.liveStats(); return ['3 typed', s.drawn >= 1, s.stale, s.p95 < 100]; })()",
+    "expect": ["3 typed", true, 0, true],
+    "shot": "live-2-typed"
+  },
+  {
+    "log": "['4 value', document.querySelector('.tedit').value.endsWith(' and more')]",
+    "expect": ["4 value", true]
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); window.__final = a.value + '!'; for (let i = 0; i < 30; i++) { a.value = i === 29 ? __final : __final.slice(0, -1) + 'xyz'.slice(0, i % 4); a.dispatchEvent(new Event('input')); } 1",
+    "wait": 600,
+    "log": "(() => { const e = __viewer.textEdits; const s = e.liveStats(); return ['5 fast', s.stale, e.lastDrawn === document.querySelector('.tedit').value, s.sent < 30]; })()",
+    "expect": ["5 fast", 0, true, true]
+  },
+  {
+    "log": "__viewer.textEdits.liveStats()"
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['6 escaped', !!document.querySelector('.tedit'), !!document.querySelector('.tsnip'), __viewer.textEdits.busy]",
+    "expect": ["6 escaped", false, false, false],
+    "shot": "live-3-escaped"
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__r = p); 1",
+    "wait": 600,
+    "log": "['6 not edited', __r.some(q => q.edited), __r.some(q => q.text === __p.text)]",
+    "expect": ["6 not edited", false, true]
+  },
+  {
+    "drag": "__open()",
+    "wait": 800
+  },
+  {
+    "eval": "var a = document.querySelector('.tedit'); a.select(); a.value = ''; a.dispatchEvent(new Event('input')); 1",
+    "wait": 400,
+    "log": "['7 empty', document.querySelector('.tsnip').hidden, __viewer.textEdits.caret?.lines.length]",
+    "expect": ["7 empty", true, 1]
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['7 escaped', !!document.querySelector('.tedit'), __viewer.textEdits.busy]",
+    "expect": ["7 escaped", false, false]
+  },
+  {
+    "drag": "__open()",
+    "wait": 800
+  },
+  {
+    "eval": "__type(' edited')",
+    "wait": 200
+  },
+  {
+    "key": "Enter",
+    "ctrl": true,
+    "vk": 13,
+    "wait": 2500,
+    "log": "['8 committed', !!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error']",
+    "expect": ["8 committed", false, "no error"]
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__q = p); 1",
+    "wait": 600,
+    "log": "['8 saved text', __q.filter(q => q.edited).length, (__q.find(q => q.edited)?.text ?? '').endsWith(' edited')]",
+    "expect": ["8 saved text", 1, true],
+    "shot": "live-4-committed"
+  },
+  {
+    "eval": "__btn('Undo').click(); 1",
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__u = p); 1",
+    "wait": 600,
+    "log": "['8 undone', __u.filter(q => q.edited).length]",
+    "expect": ["8 undone", 0]
+  },
+  {
+    "drag": "__open()",
+    "wait": 800
+  },
+  {
+    "eval": "__type(' x')",
+    "wait": 200
+  },
+  {
+    "eval": "__btn('Save').click(); 1",
+    "wait": 2500,
+    "log": "['9 saved', !!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error', !!document.querySelector('.tab .dirty'), !__btn('Undo').disabled]",
+    "expect": ["9 saved", false, "no error", false, false]
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__w = p); 1",
+    "wait": 600,
+    "log": "['9 saved text', __w.some(q => q.text.endsWith(' x'))]",
+    "expect": ["9 saved text", true],
+    "shot": "live-5-saved"
+  },
+  {
+    "eval": "(() => { const [x, y] = __open(); const el = document.elementFromPoint(x, y); const click = () => { for (const type of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })); }; click(); setTimeout(click, 30); return 1; })()",
+    "wait": 1000,
+    "log": "['10 two clicks', document.querySelectorAll('.tedit.live').length, document.querySelectorAll('.tsnip').length <= 1]",
+    "expect": ["10 two clicks", 1, true]
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['10 escaped', document.querySelectorAll('.tedit').length, document.querySelectorAll('.tsnip').length, __viewer.textEdits.busy]",
+    "expect": ["10 escaped", 0, 0, false]
+  },
+  {
+    "eval": "window.__A = String.fromCharCode(0x633, 0x644, 0x627, 0x645); window.__mixed = 'abc ' + __A + ' def'; window.__area = () => document.querySelector('.tedit'); window.__sel = () => [__area().selectionStart, __area().selectionEnd]; window.__cx = () => { const c = document.querySelector('.tcaret'); return c ? c.getBoundingClientRect().left : null; }; window.__ink = (top = -Infinity, bottom = Infinity) => { const c = document.querySelector('.tsnip'); const r = c.getBoundingClientRect(); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const kx = r.width / c.width, ky = r.height / c.height; let lo = Infinity, hi = -Infinity; for (let y = 0; y < c.height; y++) { const cy = r.top + (y + 0.5) * ky; if (cy < top || cy > bottom) continue; for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4 + 3] > 96) { lo = Math.min(lo, x); hi = Math.max(hi, x); } } return [r.left + lo * kx, r.left + (hi + 1) * kx]; }; window.__band = () => { const r = document.querySelector('.tcaret').getBoundingClientRect(); return [r.top, r.bottom]; }; window.__press = () => { window.__run.push([__sel()[0], __cx()]); return __run.length; }; 1"
+  },
+  {
+    "drag": "__open()",
+    "wait": 800
+  },
+  {
+    "eval": "var a = __area(); a.value = __mixed; a.dispatchEvent(new Event('input')); 1",
+    "wait": 600,
+    "log": "['11 mixed', __area().value.length, __viewer.textEdits.caret?.lines.length]",
+    "expect": ["11 mixed", 12, 1]
+  },
+  {
+    "eval": "__area().setSelectionRange(3, 3); window.__run = []; 1",
+    "wait": 400
+  },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  { "key": "ArrowRight", "wait": 60, "log": "__press()" },
+  {
+    "log": "['11 right', __run.map((r) => r[0]), __run.every((r, i) => i === 0 || r[1] > __run[i - 1][1])]",
+    "expect": ["11 right", [4, 7, 6, 5, 4, 9], true]
+  },
+  {
+    "eval": "window.__run = []; 1",
+    "log": "__run.length"
+  },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  { "key": "ArrowLeft", "wait": 60, "log": "__press()" },
+  {
+    "log": "['12 left', __run.map((r) => r[0]), __run.every((r, i) => i === 0 || r[1] < __run[i - 1][1])]",
+    "expect": ["12 left", [8, 5, 6, 7, 8, 3], true]
+  },
+  {
+    "key": "Home",
+    "wait": 60,
+    "log": "['13 home', __sel()[0], __cx(), __ink()]"
+  },
+  {
+    "log": "['13 home', __sel()[0], Math.abs(__cx() - __ink()[0]) <= 1]",
+    "expect": ["13 home", 0, true]
+  },
+  {
+    "key": "End",
+    "wait": 60,
+    "log": "['13 end', __sel()[0], __cx(), __ink()]"
+  },
+  {
+    "log": "['13 end', __sel()[0], Math.abs(__cx() - __ink()[1]) <= 1]",
+    "expect": ["13 end", 12, true]
+  },
+  {
+    "eval": "__area().setSelectionRange(3, 3); 1",
+    "wait": 100
+  },
+  { "key": "ArrowRight", "shift": true, "wait": 60 },
+  { "key": "ArrowRight", "shift": true, "wait": 60 },
+  { "key": "ArrowRight", "shift": true, "wait": 60 },
+  {
+    "log": "[...document.querySelectorAll('.tsel')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.left * 10) / 10, Math.round(r.right * 10) / 10]; })"
+  },
+  {
+    "log": "['14 shift', __sel(), document.querySelectorAll('.tsel').length]",
+    "expect": ["14 shift", [3, 6], 2]
+  },
+  { "key": "End", "wait": 60 },
+  { "key": "a", "code": "KeyA", "vk": 65, "ctrl": true, "wait": 100 },
+  {
+    "log": "['14 select all', __sel(), document.querySelectorAll('.tsel').length >= 1, !!document.querySelector('.tcaret')]",
+    "expect": ["14 select all", [0, 12], true, false]
+  },
+  {
+    "eval": "var a = __area(); var more = ''; while (more.length < __p.text.length * 5) more += ' the text goes on and on'; a.value = a.value + more; a.setSelectionRange(a.value.length, a.value.length); a.dispatchEvent(new Event('input')); 1",
+    "wait": 600,
+    "log": "['15 over', document.querySelectorAll('.tover').length, document.querySelector('.tover')?.title]"
+  },
+  {
+    "log": "['15 over', document.querySelectorAll('.tover').length >= 1]",
+    "expect": ["15 over", true],
+    "shot": "live-4-over"
+  },
+  {
+    "drag": "(async () => { window.__waited = 0; while (!document.querySelector('.tover') && __waited < 40) { __waited++; await new Promise((r) => setTimeout(r, 50)); } const r = document.querySelector('.tover').getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2; window.__hit = document.elementFromPoint(x, y)?.className; window.__before = __sel()[0]; return [x, y, x, y]; })()",
+    "wait": 300,
+    "log": "['15 tint press', __hit, __waited < 40, document.querySelectorAll('.tedit.live').length, __sel()[0] === __sel()[1] && __sel()[0] !== __before, !!document.querySelector('.tcaret')]",
+    "expect": ["15 tint press", "tover", true, 1, true, true]
+  },
+  {
+    "drag": "(() => { const e = __viewer.textEdits; const l = e.caret.lines[Math.min(e.caret.lines.length - 1, __p.lines.length + 1)]; const m = e.toFrac; const x = (l.clusters[0][2] + l.clusters[0][3]) / 2 + 0.01, y = (l.top + l.bottom) / 2; const [px, py] = __pp(0, m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]); window.__last = l; window.__at = [px, py, __viewer.scroller.getBoundingClientRect().bottom]; return [px, py, px, py]; })()",
+    "wait": 300,
+    "log": "__at"
+  },
+  {
+    "log": "(() => { const a = __area(); return ['15 click', document.querySelectorAll('.tedit.live').length, !!a && a.selectionStart === a.selectionEnd && a.selectionStart >= __last.start && a.selectionStart <= __last.end, !!document.querySelector('.tcaret')]; })()",
+    "expect": ["15 click", 1, true, true]
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['16 escaped', document.querySelectorAll('.tedit, .tcaret, .tsel, .tover').length, __viewer.textEdits.busy]",
+    "expect": ["16 escaped", 0, false]
+  },
+  {
+    "drag": "__open()",
+    "wait": 800
+  },
+  {
+    "eval": "__type(' s')",
+    "wait": 300
+  },
+  {
+    "key": "s",
+    "code": "KeyS",
+    "vk": 83,
+    "ctrl": true,
+    "wait": 2500,
+    "log": "['18 ctrl+s', !!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error', !!document.querySelector('.tab .dirty')]",
+    "expect": ["18 ctrl+s", false, "no error", false]
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__s = p); 1",
+    "wait": 600,
+    "log": "['18 saved text', __s.some(q => q.text.endsWith(' s'))]",
+    "expect": ["18 saved text", true]
+  },
+  {
+    "eval": "__viewer.rotate(1); __viewer.fitWidth(); __viewer.goToPage(0); window.__ppr = (fx, fy) => __pp(0, 1 - fy, fx); __viewer.textEdits.paragraphs(0).then(p => window.__pr = p.find(q => q.text.startsWith(__p.text.slice(0, 20)))); 1",
+    "wait": 1500
+  },
+  {
+    "drag": "(() => { const r = __pr.lines[0].rect; const [x, y] = __ppr(r[0] + 0.3 * (r[2] - r[0]), (r[1] + r[3]) / 2); return [x, y, x, y]; })()",
+    "wait": 800
+  },
+  {
+    "eval": "__type(' turned')",
+    "wait": 800,
+    "log": "(() => { const c = document.querySelector('.tsnip'); const s = c.getBoundingClientRect(); const r = __pr.rect; const [ax, ay] = __ppr(r[0], r[1]); const [bx, by] = __ppr(r[2], r[3]); return [[s.left, s.top, s.right, s.bottom].map(Math.round), [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)].map(Math.round)]; })()"
+  },
+  {
+    "log": "(() => { const c = document.querySelector('.tsnip'); const s = c.getBoundingClientRect(); const r = __pr.rect; const [ax, ay] = __ppr(r[0], r[1]); const [bx, by] = __ppr(r[2], r[3]); const p = [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)]; const ix = Math.max(0, Math.min(s.right, p[2]) - Math.max(s.left, p[0])), iy = Math.max(0, Math.min(s.bottom, p[3]) - Math.max(s.top, p[1])); return ['19 turned', !c.hidden, s.height > s.width, ix * iy / ((p[2] - p[0]) * (p[3] - p[1])) > 0.9, __area().value.endsWith(' turned')]; })()",
+    "expect": ["19 turned", true, true, true, true],
+    "shot": "live-7-turned"
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['19 escaped', document.querySelectorAll('.tedit, .tsnip').length, __viewer.textEdits.busy]",
+    "expect": ["19 escaped", 0, false]
+  },
+  {
+    "eval": "__viewer.rotate(-1); __viewer.fitWidth(); __viewer.goToPage(0); __viewer.textEdits.paragraphs(0).then(p => { window.__wide = p.filter(q => !q.refused && !q.mixed).reduce((a, q) => (q.rect[2] - q.rect[0] > a.rect[2] - a.rect[0] ? q : a)); }); 1",
+    "wait": 1500,
+    "log": "[__wide.text.slice(0, 30), __wide.rect]"
+  },
+  {
+    "eval": "__viewer.setZoom(4); 1",
+    "wait": 1200
+  },
+  {
+    "eval": "(() => { const v = __viewer; const b = v.boxes.get(0); const r = __wide.rect; v.scroller.scrollLeft = b.x + r[0] * b.pw / v.dpr - 20; v.scroller.scrollTop = b.y + r[1] * b.ph / v.dpr - 100; return 1; })()",
+    "wait": 1500
+  },
+  {
+    "drag": "(() => { const r = __wide.lines[0].rect; const [x, y] = __pp(0, r[0] + 0.02, (r[1] + r[3]) / 2); return [x, y, x, y]; })()",
+    "wait": 1000
+  },
+  {
+    "eval": "__type(' z')",
+    "wait": 1000,
+    "log": "(() => { const v = __viewer; const c = document.querySelector('.tsnip'); const s = c.getBoundingClientRect(); const b = v.boxes.get(0); return [__viewer.zoom, v.dpr, c.width, c.height, Math.round(s.width), Math.round((__wide.rect[2] - __wide.rect[0]) * b.pw / v.dpr)]; })()"
+  },
+  {
+    "log": "(() => { const v = __viewer; const c = document.querySelector('.tsnip'); const s = c.getBoundingClientRect(); const b = v.boxes.get(0); const w = (__wide.rect[2] - __wide.rect[0]) * b.pw / v.dpr; return ['20 zoomed', !c.hidden, c.width <= 4096, c.width < s.width * v.dpr * 0.9, s.width / w > 0.97 && s.width / w < 1.2]; })()",
+    "expect": ["20 zoomed", true, true, true, true],
+    "shot": "live-8-zoomed"
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['20 escaped', document.querySelectorAll('.tedit, .tsnip').length, __viewer.textEdits.busy]",
+    "expect": ["20 escaped", 0, false]
+  },
+  {
+    "eval": "__viewer.fitWidth(); __viewer.goToPage(0); 1",
+    "wait": 1500
+  },
+  {
+    "drag": "__open()",
+    "wait": 800
+  },
+  {
+    "eval": "__type(' q')",
+    "wait": 300
+  },
+  {
+    "eval": "document.querySelector('.tab.active .tab-close').click(); 1",
+    "wait": 1500,
+    "log": "['21 close tab', !!document.querySelector('[role=alertdialog]'), !!document.querySelector('.tedit')]",
+    "expect": ["21 close tab", true, false],
+    "shot": "live-9-close-prompt"
+  },
+  {
+    "eval": "[...document.querySelectorAll('[role=alertdialog] button')][1].click(); 1",
+    "wait": 1200,
+    "log": "['21 discarded', !!document.querySelector('[role=alertdialog]'), document.querySelectorAll('.tab').length]",
+    "expect": ["21 discarded", false, 0]
+  },
+  {
+    "mcp": [
+      {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "ui-test", "version": "1"}}},
+      {"jsonrpc": "2.0", "method": "notifications/initialized"},
+      {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "open", "arguments": {"path": "corpus/files/word/ar-report-arial.pdf"}}}
+    ],
+    "wait": 4000
+  },
+  {
+    "eval": "__viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => window.__p = p.find(q => !q.refused && !q.mixed && q.rtl && q.lines.length >= 2)); 1",
+    "wait": 1500,
+    "log": "['17 arabic', __p.rtl, __p.lines.length >= 2]",
+    "expect": ["17 arabic", true, true]
+  },
+  {
+    "drag": "(async () => { const v = __viewer; const frame = () => new Promise((r) => requestAnimationFrame(r)); const look = () => { const b = v.boxes.get(0); return JSON.stringify([b?.x, b?.y, b?.pw, b?.ph, v.scroller.scrollTop, v.scroller.scrollLeft]); }; const inside = (p) => { const r = v.scroller.getBoundingClientRect(); return p[0] > r.left && p[0] < r.right && p[1] > r.top && p[1] < r.bottom; }; for (let i = 0; i < 200; i++) { const a = look(); await frame(); await frame(); if (a === look() && v.boxes.get(0) && inside(__open())) break; } return __open(); })()",
+    "wait": 1500,
+    "log": "['17 open', !!__area(), document.querySelector('.toast')?.textContent ?? 'no error']",
+    "expect": ["17 open", true, "no error"]
+  },
+  {
+    "eval": "__area().setSelectionRange(3, 3); 1",
+    "wait": 100
+  },
+  {
+    "key": "Home",
+    "wait": 60,
+    "log": "['17 home', __sel()[0], __cx(), __ink(...__band())]"
+  },
+  {
+    "log": "['17 home', __sel()[0], Math.abs(__cx() - __ink(...__band())[1]) <= 1]",
+    "expect": ["17 home", 0, true],
+    "shot": "live-6-rtl"
+  },
+  {
+    "key": "Escape",
+    "wait": 1200,
+    "log": "['17 escaped', document.querySelectorAll('.tedit, .tcaret').length, __viewer.textEdits.busy]",
+    "expect": ["17 escaped", 0, false]
+  }
+]

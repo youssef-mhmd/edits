@@ -44,7 +44,17 @@ Click a form field to fill it. For forms without fields, type anywhere with a te
 
 ## Recognise scanned text (OCR)
 
-When a page has no text, edits offers to recognise it. Recognition runs in the background, visible pages first, and can be stopped. Afterwards you can search, select and copy the text. It reads Arabic, Persian and Urdu, and the Latin letters and digits the model knows.
+When a page has no text, edits offers to recognise it. Recognition runs in the background, visible pages first, and can be stopped. Afterwards you can search, select and copy the text.
+
+Choose the **Language** before you start:
+
+- **Auto** (the default) reads Arabic, Persian and Urdu, and reads the lines that are in English as English. Words of English inside an Arabic sentence are still read as Arabic. Auto reads every page in Arabic first and then reads the English lines again, so on English pages it is the slowest choice: about 7 seconds a page on a scan at 300 dpi.
+- **Arabic** reads Arabic, Persian and Urdu only. On Arabic pages it is a little faster than Auto.
+- **English** reads English and other text in Latin letters, with digits and punctuation. For a document that is all in English, choose **English**: it is about twice as fast as Auto (about 4 seconds a page).
+
+The dialog remembers the language you chose last. Choose English once and later reads use it too, until you choose another.
+
+If the English models are not installed, the dialog says so and Arabic still works.
 
 ## Create
 
@@ -54,7 +64,9 @@ When a page has no text, edits offers to recognise it. Recognition runs in the b
 
 ## Edit what is in the PDF (Home tab)
 
-- **Edit text:** click a paragraph and type. Arabic is shaped and written right to left. If the file's font cannot draw a letter you typed, edits uses the closest installed font and tells you.
+- **Edit text:** click a paragraph and type. Arabic is shaped and written right to left. The text stays in the file's own font where it can. If that font cannot draw a letter you typed, only that letter is set in another font: first the same family installed, then a font of the same width, then the nearest font for the script. A small note above the paragraph names each such font and its letters, for example "2 letters set in Calibri: ş ğ".
+- **While you type,** the page shows the text as it will be saved. Red marks where the text runs over other content. Escape puts the paragraph back as it was.
+- **Choose what to edit:** pointing at text outlines each line of the paragraph it belongs to. If two paragraphs were read as one, Alt+click the line where the second should start. If one paragraph was read as two, Alt+click the first line of the lower one to join it to the one above. Where edits is unsure that two lines belong together, a small scissors mark sits in the gap: click it to split there. Undo takes back a split or a join.
 - **Edit objects:** move, resize, replace or delete pictures and drawings.
 - **Links** (Insert tab) and **bookmarks** (side panel) can be added, changed and deleted.
 - On scanned pages, Edit text corrects a recognised line by writing it again over the scan.
@@ -71,6 +83,32 @@ Text does not flow from one page to the next.
 - **Export:** save pages as PNG or JPEG pictures at 72 to 600 dpi, or the text as a .txt file.
 
 Protect, apply redactions, remove hidden data and compress save the file straight away.
+
+## Let an AI agent use edits
+
+An AI agent, such as Claude Code or Claude Desktop, can use edits for you: open files, read them, comment, fill forms, organise pages, edit text, recognise scans, protect, redact and write documents. It works in the edits window you see. Its changes go into the same undo history as yours, so Ctrl Z takes back anything it did. Nothing is saved unless you or the agent saves.
+
+To connect Claude Code, run this once:
+
+```
+claude mcp add edits -- "C:\Program Files\edits\edits.exe" --mcp
+```
+
+For Claude Desktop, add this to its `claude_desktop_config.json` (Settings, Developer, Edit Config) and restart it:
+
+```json
+{
+  "mcpServers": {
+    "edits": { "command": "C:\\Program Files\\edits\\edits.exe", "args": ["--mcp"] }
+  }
+}
+```
+
+If edits is not running, the agent starts it. While an agent is connected, **Agent connected** shows in the title bar. Click it to see what the agent did last, or to disconnect it. To stop agents altogether, turn off **Let AI agents control edits** in Settings. Only programs on your own computer, signed in as you, can connect.
+
+An agent that only needs to read files, for example to summarise a folder of PDFs, can open them **silently**: no tab opens and your window stays as it is. It can read text, see pages and search them, but not change them. Silent files close when the agent disconnects.
+
+While you are typing in a paragraph or text box, the agent's text edits are turned away, and it tries again once you finish. Replacing a file, such as saving over one that exists, needs the agent to ask for it.
 
 ## Save and undo
 

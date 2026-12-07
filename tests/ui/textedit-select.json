@@ -1,0 +1,86 @@
+[
+  {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__mid = (r) => [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2]; window.__btn = (label) => [...document.querySelectorAll('header button')].find(b => b.getAttribute('aria-label') === label || b.title === label); __viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => window.__p = p); 1",
+    "wait": 1500,
+    "log": "[__p.length, __p.map(p => p.lines.length), __p.map(p => p.unsure)]"
+  },
+  {
+    "eval": "__viewer.textEdits.hover(0, ...__mid(__p[2].lines[1].rect)).then(() => window.__h1 = document.querySelectorAll('.tline').length); 1",
+    "wait": 300,
+    "log": "['1 hover a line', __h1, __p[2].lines.length, __h1 === __p[2].lines.length]",
+    "shot": "select-1-lines"
+  },
+  {
+    "eval": "(() => { const ls = __p.flatMap(p => p.lines.map(l => l.rect)); const free = (x, y) => !ls.some(r => x >= r[0] - 0.004 && x <= r[2] + 0.004 && y >= r[1] - 0.004 && y <= r[3] + 0.004); let pt = null; for (const p of __p.filter(p => p.lines.length > 1)) { const r = p.rect; for (let y = r[1]; y <= r[3] && !pt; y += 0.001) if (free((r[0] + r[2]) / 2, y)) pt = [(r[0] + r[2]) / 2, y]; if (pt) break; } if (!pt) { const a = __p[1].rect, b = __p[2].rect; pt = [(a[0] + a[2]) / 2, (a[3] + b[1]) / 2]; } window.__gap = pt; return __viewer.textEdits.hover(0, ...pt).then(() => window.__h2 = document.querySelectorAll('.tline').length); })(); 1",
+    "wait": 300,
+    "log": "['2 hover between lines', __gap.map(v => v.toFixed(3)), __h2, __h2 === 0]"
+  },
+  {
+    "drag": "(() => { const [x, y] = __pp(0, ...__mid(__p[2].lines[2].rect)); return [x, y, x, y]; })()",
+    "alt": true,
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__q = p); 1",
+    "wait": 800,
+    "log": "['3 alt+click splits', __q.length, __q.length === __p.length + 1, document.querySelector('.toast')?.textContent ?? 'no error']"
+  },
+  {
+    "eval": "__btn('Undo').click(); 1",
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__r = p); 1",
+    "wait": 800,
+    "log": "['3 undo', __r.length, __r.length === __p.length]"
+  },
+  {
+    "drag": "(() => { const [x, y] = __pp(0, ...__mid(__p[1].lines[0].rect)); return [x, y, x, y]; })()",
+    "alt": true,
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__s = p); 1",
+    "wait": 800,
+    "log": "['4 alt+click joins', __s.length, __s.length === __p.length - 1, __s[0].text.startsWith(__p[0].text), document.querySelector('.toast')?.textContent ?? 'no error']",
+    "shot": "select-2-joined"
+  },
+  {
+    "eval": "__btn('Undo').click(); 1",
+    "wait": 2000
+  },
+  {
+    "eval": "__viewer.textEdits.paragraphs(0).then(p => window.__u = p); 1",
+    "wait": 800,
+    "log": "['4 undo', __u.length, __u.length === __p.length]"
+  },
+  {
+    "eval": "(async () => { const e = __viewer.textEdits; await e.hover(0, 0.5, 0.5); const t0 = performance.now(); for (let i = 0; i < 200; i++) await e.hover(0, (i % 20) / 20 + 0.02, Math.floor(i / 20) / 10 + 0.05); window.__ms = performance.now() - t0; e.clearHover(); })(); 1",
+    "wait": 1000,
+    "log": "['5 200 hovers', __ms.toFixed(1) + ' ms', __ms < 20]"
+  },
+  {
+    "launch": "corpus/files/word/ar-report-arial.pdf",
+    "wait": 4000
+  },
+  {
+    "eval": "__viewer.fitWidth(); __viewer.goToPage(0); __btn('Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then(p => window.__a = p); 1",
+    "wait": 1500
+  },
+  {
+    "eval": "window.__al = __a.find(p => p.rtl && p.lines.length > 1) ?? __a.find(p => p.rtl); __viewer.textEdits.hover(0, ...__mid(__al.lines[0].rect)).then(() => window.__h6 = [...document.querySelectorAll('.tline')].map(b => b.style.left + ' ' + b.style.width)); 1",
+    "wait": 400,
+    "log": "['6 arabic line', __al.text.slice(0, 20), __al.lines.length, __h6.length === __al.lines.length, __h6[0]]",
+    "shot": "select-rtl"
+  },
+  {
+    "eval": "__viewer.rotate(1); 1",
+    "wait": 1500
+  },
+  {
+    "eval": "__viewer.textEdits.hover(0, ...__mid(__al.lines[0].rect)).then(() => window.__h7 = document.querySelectorAll('.tline').length); 1",
+    "wait": 400,
+    "log": "['7 rotated view', __h7, __h7 === __al.lines.length]",
+    "shot": "select-rotated"
+  }
+]

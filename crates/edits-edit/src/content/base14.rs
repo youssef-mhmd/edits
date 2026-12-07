@@ -1921,3 +1921,40 @@ pub const WIDTHS: &[(&str, &[(&str, u16)])] = &[
         ],
     ),
 ];
+
+/// The x-height of a standard font, as a share of the em (the AFM files'
+/// XHeight), by its name or one of the names PDF allows for it.
+pub fn x_height(name: &str) -> Option<f32> {
+    let h = match name {
+        "Helvetica" | "Helvetica-Oblique" | "Arial" | "Arial,Italic" | "ArialMT" | "Arial-ItalicMT" => 523,
+        "Helvetica-Bold"
+        | "Helvetica-BoldOblique"
+        | "Arial,Bold"
+        | "Arial,BoldItalic"
+        | "Arial-BoldMT"
+        | "Arial-BoldItalicMT" => 532,
+        "Times-Roman" | "TimesNewRoman" | "TimesNewRomanPSMT" => 450,
+        "Times-Bold" | "TimesNewRoman,Bold" | "TimesNewRomanPS-BoldMT" => 461,
+        "Times-Italic" | "TimesNewRoman,Italic" | "TimesNewRomanPS-ItalicMT" => 441,
+        "Times-BoldItalic" | "TimesNewRoman,BoldItalic" | "TimesNewRomanPS-BoldItalicMT" => 462,
+        "Courier" | "Courier-Oblique" | "CourierNew" | "CourierNew,Italic" | "CourierNewPSMT" => 426,
+        "Courier-Bold"
+        | "Courier-BoldOblique"
+        | "CourierNew,Bold"
+        | "CourierNew,BoldItalic"
+        | "CourierNewPS-BoldMT" => 439,
+        _ => return None,
+    };
+    Some(h as f32 / 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_x_heights() {
+        assert_eq!(x_height("Helvetica"), Some(0.523));
+        assert_eq!(x_height("Times-Roman"), Some(0.450));
+    }
+}
