@@ -1258,7 +1258,7 @@ dependencies = [
 
 [[package]]
 name = "edits"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "edits-core",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "edits-bench"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "edits-core",
  "edits-edit",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "edits-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "edits-edit",
  "log",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "edits-edit"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aes",
  "edits-text",
@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "edits-ocr"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "flate2",
  "ort",
@@ -1353,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "edits-text"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "rustybuzz",
  "subsetter",
@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "edits-writer"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "comemo",

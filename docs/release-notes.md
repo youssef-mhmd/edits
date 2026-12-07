@@ -1,5 +1,41 @@
 # Release notes
 
+## 1.1.0 (2026-12-07)
+
+A big update in three parts: Quill (editing text rebuilt), Courier (AI agents use edits) and Lantern (English OCR).
+
+### Quill: edit text that keeps the file's look
+
+- Edit text picks exactly the paragraph you point at. It outlines the paragraph's lines, keeps table cells, headings, captions, form labels and list items apart, and never runs a paragraph across columns. Alt+click splits a paragraph at a line, or joins it to the one above.
+- You see the real result while you type: the paragraph is drawn the way it will be saved, with the caret and selection over it, and a red tint where the text runs into other content. Escape puts the paragraph back as it was. The whole edit is one undo step.
+- New text stays in the file's own font. When the font in the file lacks a letter you type, only that letter comes from another font: first the same family if it is installed, then a font with the same widths, then the nearest font for the script. The editor tells you which fonts stood in.
+- Formatting inside a paragraph: bold, italic, font, size, colour, superscript and subscript on a selection. Each word keeps its own look when you rewrite a sentence, and colours keep the file's colour space.
+- Arabic in the file's own font: edits learns the letter shapes a document's Arabic font already draws on the page and writes your new Arabic words with them, joined and shaped right, from right to left. The caret moves right to left through those lines. A word whose shapes the page does not show is written in the closest installed Arabic font, still fully shaped.
+- An AI agent cannot throw away a paragraph you are typing: its changes wait until you leave the paragraph. If a paragraph is ever closed from outside, your typed text is put on the clipboard and a notice says so until you close it.
+- Faster: opening a paragraph to edit takes about a third of the time it did, and typing stays well under 50 ms per key on the test documents.
+- Still to come: more scripts (Hebrew, Greek, Cyrillic, then Devanagari and Bengali). Known limits: on many Arabic files only part of the new words can use the file's own font (the rest use an installed one); a letter followed by a diacritic in an installed font can read back wrongly when the text is copied out of the saved file; a justified paragraph whose last line is short may be read as right-aligned.
+
+### Courier: let an AI agent use edits
+
+- AI agents such as Claude Code and Claude Desktop can use edits for you, through MCP: open and read files, search, comment, fill forms and sign, organise pages, edit text, pictures, links and bookmarks, recognise scans, protect, redact, clean, compress, export and write documents. 69 tools in all.
+- It all happens in the window you see. The agent's changes go into the same undo history as yours, so Ctrl Z takes back anything it did. Nothing is saved unless you or the agent saves.
+- A marker in the title bar shows when an agent is connected, with its recent calls and a Disconnect button. Settings can turn agents off.
+- Agents can read files quietly, without opening tabs in your window.
+- Only your own Windows user can connect. Paths are relative to the agent's folder, and existing files are replaced only when the agent asks to.
+- To connect Claude Code, run once: `claude mcp add edits -- "C:\Program Files\edits\edits.exe" --mcp`. The user guide shows the Claude Desktop setup.
+
+### Lantern: recognise English text
+
+- OCR now reads English as well as Arabic. Choose Arabic, English or Auto (the default) in the OCR dialog. Auto reads Arabic, English and mixed pages, and puts English pages in left-to-right order.
+- English OCR also works for snipping text, correcting scanned lines with Edit text, PDFs made from pictures, and agents.
+- Choosing English is about twice as fast as Auto on all-English documents, and the dialog remembers the language you chose. Arabic results are the same as before.
+
+### Fixes
+
+- Search no longer finds words removed by redaction or another whole-file change.
+- A password or file name with a NUL character no longer stops page drawing.
+- Closing a document an agent only read no longer removes the crash-recovery copy of your own unsaved changes.
+
 ## 1.0.0 (2026-11-29)
 
 Protect, clean and export, and the first full release. Every feature planned for 1.0 is in.
