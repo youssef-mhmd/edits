@@ -2497,6 +2497,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_span_made_bold_before_punctuation_keeps_its_text() {
+        // Word draws a space after a paragraph's last letter. The line ends
+        // before it, but setting the line again must take it out too: the
+        // bold word is wider, and the space left behind would land before
+        // the period and read as a word gap.
+        let src = b"BT /F1 12 Tf 72 700 Td (A word underlined.) Tj ( ) Tj ET";
+        let path = temp("text-bold-period.pdf", &crate::content::tests::pdf_with_fonts(src, &[HELV, HELV_BOLD]));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert_eq!(p.text, "A word underlined.");
+        let a = p.text.find("underlined").unwrap() as u32;
+        let bold = StylePatch { bold: Some(true), ..Default::default() };
+        s.set_paragraph_range(0, &p.id, None, &bold, Some((a, a + 10))).unwrap();
+        let out = path.with_file_name("text-bold-period-saved.pdf");
+        s.save(&out).unwrap();
+        let q = read_back(&out).remove(0);
+        assert_eq!(q.text, "A word underlined.");
+        let spans = span_texts(&q);
+        assert!(spans.iter().any(|(t, l)| t == "underlined" && l.bold), "{spans:?}");
+        assert!(spans.iter().filter(|(t, _)| t.contains('.')).all(|(_, l)| !l.bold), "{spans:?}");
+    }
+
+    #[test]
     fn a_bold_word_survives_a_sentence_rewrite() {
         let src = b"BT /F1 12 Tf 72 700 Td (A ) Tj /F2 12 Tf (bold) Tj /F1 12 Tf ( word here. Plain end.) Tj ET";
         let path = temp("text-bold-rewrite.pdf", &crate::content::tests::pdf_with_fonts(src, &[HELV, HELV_BOLD]));

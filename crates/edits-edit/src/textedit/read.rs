@@ -602,7 +602,8 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
                 OrigLine {
                     text: l.logical.clone(),
                     baseline: l.baseline,
-                    glyphs: l.glyphs.iter().filter_map(|g| key(c, g)).collect(),
+                    // The space drawn after it goes with it when it is set again.
+                    glyphs: l.glyphs.iter().chain(&l.trail).filter_map(|g| key(c, g)).collect(),
                     forced: f,
                     bbox: l.bbox,
                     looks: line_looks,

@@ -51,6 +51,10 @@ pub struct Line {
     /// indexes into `glyphs`) behind each letter with its marks, and the
     /// spaces inserted for gaps (which have none).
     pub units: Vec<Unit>,
+    /// White space drawn after the line's last glyph (Word ends a
+    /// paragraph with a space): not part of the line, but whatever sets the
+    /// line again takes it out too, or it would land inside a longer line.
+    pub trail: Vec<GlyphRef>,
 }
 
 /// A bit of a line's `logical` text and the glyphs that drew it.
@@ -446,8 +450,9 @@ pub fn layout_with(content: &PageContent, fields: &[FieldBox]) -> Layout {
         let first = out.lines.len();
         for cluster in marks_join(baselines(glyphs)) {
             // Borders are in user space; they split horizontal text.
-            for line in split(cluster, if angle == 0 { &walls } else { &[] }) {
+            for (line, trail) in split(cluster, if angle == 0 { &walls } else { &[] }) {
                 let mut line = make_line(line, dir, invisible);
+                line.trail = trail;
                 line.font = main_font(content, &line);
                 out.lines.push(line);
             }
@@ -581,8 +586,9 @@ fn baselines(mut glyphs: Vec<G>) -> Vec<Vec<G>> {
     merged.into_iter().filter(|c| !c.is_empty()).collect()
 }
 
-/// A baseline's glyphs in order, split where a gap is too wide to be one line.
-fn split(mut c: Vec<G>, walls: &[[f32; 3]]) -> Vec<Vec<G>> {
+/// A baseline's glyphs in order, split where a gap is too wide to be one
+/// line; each line with the white space drawn after its last glyph.
+fn split(mut c: Vec<G>, walls: &[[f32; 3]]) -> Vec<(Vec<G>, Vec<GlyphRef>)> {
     c.sort_by(|a, b| a.t.total_cmp(&b.t));
     let mut out: Vec<Vec<G>> = Vec::new();
     let mut end = f32::NEG_INFINITY;
@@ -610,13 +616,17 @@ fn split(mut c: Vec<G>, walls: &[[f32; 3]]) -> Vec<Vec<G>> {
         }
     }
     // Spaces at the end are not part of the line, and spaces alone are no line.
-    for line in &mut out {
-        while line.len() > 1 && line.last().is_some_and(|g| blank(&g.text)) {
-            line.pop();
-        }
-    }
     out.retain(|line| line.iter().any(|g| !blank(&g.text)));
-    out
+    out.into_iter()
+        .map(|mut line| {
+            let mut trail = Vec::new();
+            while line.len() > 1 && line.last().is_some_and(|g| blank(&g.text)) {
+                trail.extend(line.pop().map(|g| g.r));
+            }
+            trail.reverse();
+            (line, trail)
+        })
+        .collect()
 }
 
 fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
@@ -817,6 +827,7 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
         invisible,
         rtl: rtl > ltr,
         font: String::new(),
+        trail: Vec::new(),
     }
 }
 
