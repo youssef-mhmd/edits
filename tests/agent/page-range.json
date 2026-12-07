@@ -1,0 +1,19 @@
+[
+  {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/latin-text-20p.pdf", "silent": true}, "save": "a"},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "page": 2}, "save": "one",
+   "expect": {"json": {"page": 2, "lines": {"0": {"box": {"$length": 4}}}}}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "pages": "1-3"},
+   "expect": {"json": {"$lacks": "\"next\"", "pages": {"$length": 3, "0": {"page": 1}, "2": {"page": 3}, "1": {"lines": {"0": {"text": "${one.lines.0.text}"}}}}}}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "pages": "3,5,7-8"},
+   "expect": {"json": {"pages": {"$length": 4, "0": {"page": 3}, "1": {"page": 5}, "3": {"page": 8}}}}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "pages": "1-99"}, "expect": {"error": "pages are 1 to 20"}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "pages": "9-2"}, "expect": {"error": "backwards"}},
+  {"call": "page_text", "args": {"tab": "${a.tab}"}, "expect": {"error": "give `pages`"}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "pages": "all"}, "save": "first",
+   "expect": {"json": {"next": {"$min": 2, "$max": 19}, "pages": {"0": {"page": 1}}}}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "pages": "${first.next}-20"},
+   "expect": {"json": {"pages": {"0": {"page": "${first.next}"}}}}},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/word/ar-report-arial.pdf", "silent": true}, "save": "b"},
+  {"call": "page_text", "args": {"tab": "${b.tab}", "pages": "all"},
+   "expect": {"json": {"$lacks": "\"next\"", "pages": {"0": {"page": 1, "lines": {"0": {"text": {"$contains": "تقرير الربع"}}}}}}}}
+]

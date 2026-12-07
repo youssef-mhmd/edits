@@ -156,8 +156,17 @@ static CATALOG: &[Tool] = &[
         "page_text",
         Rust,
         false,
-        "A page's text as lines in reading order, each with its box in points.",
-        [TAB, PAGE]
+        "Text as lines in reading order, each with its box in points: one page, or many (pages) in one call.",
+        [
+            TAB,
+            ("page", "integer", false, "Page number, from 1 (or give pages)."),
+            (
+                "pages",
+                "string",
+                false,
+                "Pages to read, e.g. \"1-14\", \"3,5,7-9\" or \"all\": {pages: [{page, lines}]}. An answer stops before 80 KB; then `next` is the first page left out."
+            ),
+        ]
     ),
     tool!(
         "search",

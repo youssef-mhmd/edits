@@ -14,6 +14,12 @@ const PRIORITY: edits_core::Priority = 2400;
 const MAX_IMAGE: u32 = 2400;
 /// Search answers this many matches at most.
 const MAX_MATCHES: usize = 500;
+/// `page_text` over many pages stops before its answer passes this many
+/// bytes of JSON (about 20,000 tokens; at least one page is always given);
+/// `next` says where to go on.
+const MAX_TEXT_BYTES: usize = 80_000;
+/// Pages a page list may name.
+const MAX_PAGE_LIST: usize = 100_000;
 
 pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx) -> Result<Content, String> {
     use tauri::Manager;
@@ -60,11 +66,18 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
             json!({"tab": tab, "page_count": n, "pages": pages, "properties": json_of(&props)?,
                    "security": json_of(&security)?, "form_fields": fields})
         }
-        "page_text" => {
-            let p = page("page")?;
-            let t = blocking(move || engine.page_text(doc, p, PRIORITY).map_err(|e| e.to_string())).await?;
-            json!({"page": p + 1, "lines": lines(&t.text, &t.boxes, sizes[p as usize])})
-        }
+        "page_text" => match args["pages"].as_str() {
+            // Many pages in one call (M14), up to a size cap.
+            Some(spec) => {
+                let list = parse_pages(spec, n)?;
+                blocking(move || text_of_pages(&engine, doc, &list, &sizes, MAX_TEXT_BYTES)).await?
+            }
+            None => {
+                let p = page("page").map_err(|e| format!("{e} (or give `pages`, e.g. \"1-14\" or \"all\")"))?;
+                let t = blocking(move || engine.page_text(doc, p, PRIORITY).map_err(|e| e.to_string())).await?;
+                json!({"page": p + 1, "lines": lines(&t.text, &t.boxes, sizes[p as usize])})
+            }
+        },
         "search" => {
             let query = args["query"].as_str().unwrap_or_default().to_owned();
             if query.trim().is_empty() {
@@ -215,6 +228,81 @@ fn json_of<T: serde::Serialize>(v: &T) -> Result<Value, String> {
 
 async fn blocking<R: Send + 'static>(f: impl FnOnce() -> Result<R, String> + Send + 'static) -> Result<R, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+/// Pages from a list such as "1-14", "3,5,7-9" or "all" (pages from 1), as
+/// indexes from 0, in the order given and each once.
+pub fn parse_pages(spec: &str, n: u32) -> Result<Vec<u32>, String> {
+    let bad = || format!("`pages` \"{spec}\" is not a page list: use e.g. \"1-14\", \"3,5,7-9\" or \"all\"");
+    let spec = spec.trim();
+    if spec.eq_ignore_ascii_case("all") {
+        return Ok((0..n).collect());
+    }
+    let num = |t: &str| -> Result<u32, String> {
+        let p: u32 = t.trim().parse().map_err(|_| bad())?;
+        if p == 0 || p > n {
+            return Err(format!("page {p} is out of range: pages are 1 to {n}"));
+        }
+        Ok(p - 1)
+    };
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for part in spec.split(',').map(str::trim) {
+        if part.is_empty() {
+            return Err(bad());
+        }
+        let (a, b) = match part.split_once('-') {
+            Some((a, b)) => (num(a)?, num(b)?),
+            None => (num(part)?, num(part)?),
+        };
+        if a > b {
+            return Err(format!("`pages`: {}-{} runs backwards", a + 1, b + 1));
+        }
+        for p in a..=b {
+            if seen.insert(p) {
+                out.push(p);
+                if out.len() > MAX_PAGE_LIST {
+                    return Err(bad());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The text of `pages` (indexes), each as `page_text` gives one page, until
+/// the answer would pass `cap` bytes of JSON: then `next` names the first
+/// page left out (from 1).
+fn text_of_pages(
+    engine: &edits_core::Engine,
+    doc: edits_core::DocId,
+    pages: &[u32],
+    sizes: &[PageSize],
+    cap: usize,
+) -> Result<Value, String> {
+    let mut out = Vec::new();
+    let mut bytes = 0;
+    let mut next = None;
+    for (i, &p) in pages.iter().enumerate() {
+        let t = engine.page_text(doc, p, PRIORITY).map_err(|e| e.to_string())?;
+        let one = json!({"page": p + 1, "lines": lines(&t.text, &t.boxes, sizes[p as usize])});
+        let len = one.to_string().len();
+        if i > 0 && bytes + len > cap {
+            next = Some(p + 1);
+            break;
+        }
+        bytes += len;
+        out.push(one);
+    }
+    let mut v = json!({"pages": out});
+    if let Some(p) = next {
+        v["next"] = Value::from(p);
+        v["note"] = Value::from(format!(
+            "stopped before the answer grew past {} KB: ask again from page {p} for the rest (`next`)",
+            cap / 1000
+        ));
+    }
+    Ok(v)
 }
 
 /// Every page searched, eight at a time so the render thread is never held long.
@@ -549,6 +637,20 @@ mod tests {
                             "boxes": [{"page": 1, "rect": [0, 0, 1, 1]}], "tooltip": ""}]);
         shorten("fields", &mut v);
         assert_eq!(v[0], json!({"name": "f", "value": {"State": null}, "boxes": [{"page": 1, "rect": [0, 0, 1, 1]}]}));
+    }
+
+    #[test]
+    fn page_lists() {
+        assert_eq!(parse_pages("all", 3).unwrap(), vec![0, 1, 2]);
+        assert_eq!(parse_pages("1-3", 5).unwrap(), vec![0, 1, 2]);
+        assert_eq!(parse_pages(" 3, 5,7-9 ", 9).unwrap(), vec![2, 4, 6, 7, 8]);
+        assert_eq!(parse_pages("2,1-3", 5).unwrap(), vec![1, 0, 2]);
+        assert!(parse_pages("0-2", 5).unwrap_err().contains("out of range"));
+        assert!(parse_pages("1-9", 5).unwrap_err().contains("pages are 1 to 5"));
+        assert!(parse_pages("3-1", 5).unwrap_err().contains("backwards"));
+        assert!(parse_pages("x", 5).unwrap_err().contains("not a page list"));
+        assert!(parse_pages("1,,2", 5).is_err());
+        assert!(parse_pages("", 5).is_err());
     }
 
     #[test]

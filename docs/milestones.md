@@ -388,7 +388,7 @@ Done when: English and mixed pages are recognised, Arabic results are unchanged 
 Agents' MCP tools made to fit the work agents did with them in real tasks: fewer calls, shorter answers, and reports of what was drawn. From the owner's feedback of six real tasks (2026-12-07). Old calls keep working; new arguments are optional. The one change agents see is that listings are short by default (`full: true` gives 1.1's answers).
 
 - [x] Short output by default: listings leave out rarely needed fields; `full: true` gives everything *(`tests/agent/short.json`; unit tests in `agent::direct`)*
-- [ ] Read many pages in one call: `page_text` takes a page range
+- [x] Read many pages in one call: `page_text` takes a page range *(`tests/agent/page-range.json`; unit tests in `agent::direct`)*
 - [ ] `open` gives each page's size
 - [ ] Report what was drawn: boxes after layout, line counts, wrapped and overflow warnings, fit modes
 - [ ] Move or change one item, or move a paragraph, without sending its contents again
