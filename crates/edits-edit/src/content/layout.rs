@@ -1362,7 +1362,9 @@ fn alignment_ltr(lines: &[&Line]) -> Align {
     let centres = close(lines.iter().map(|l| (l.start + l.end) / 2.0).collect());
     let starts_all = close(lines.iter().map(|l| l.start).collect());
     // Justified: lines start and end together, the last one perhaps short.
-    if starts && (ends && !ends_all || ends_all && lines.len() > 2) {
+    // Two lines flush on both sides are justified too (a full last line
+    // cannot be told from a short one: they read as the paragraph's start).
+    if starts && (ends && !ends_all || ends_all && lines.len() > 2) || starts_all && ends_all && lines.len() == 2 {
         Align::Justify
     } else if starts_all || starts {
         if centres && !starts_all { Align::Center } else { Align::Left }
@@ -1974,6 +1976,17 @@ mod tests {
         assert_eq!(l.paragraphs[0].align, Align::Center);
         // Left: ragged ends.
         let src = b"BT /F1 10 Tf 12 TL 72 700 Td (one line of text) Tj T* (longer second line) Tj T* (third) Tj ET";
+        assert_eq!(lay(src).paragraphs.len(), 1);
+        assert_eq!(lay(src).paragraphs[0].align, Align::Left);
+        // Two lines flush on both sides: justified (Word's two-line
+        // paragraphs stretched to the margins).
+        let src =
+            b"BT /F1 10 Tf 2.78 Tw 72 700 Td (aaaa aaaa aaaa) Tj ET BT /F1 10 Tf 0 Tw 72 688 Td (bbbbbbbbbbbbbb) Tj ET";
+        let l = lay(src);
+        assert_eq!(l.paragraphs.len(), 1);
+        assert_eq!(l.paragraphs[0].align, Align::Justify);
+        // Two lines with ragged ends stay left.
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (one line of text) Tj T* (longer second line) Tj ET";
         assert_eq!(lay(src).paragraphs.len(), 1);
         assert_eq!(lay(src).paragraphs[0].align, Align::Left);
     }
