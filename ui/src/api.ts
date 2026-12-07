@@ -664,7 +664,7 @@ export interface ParagraphView {
   bold: boolean;
   italic: boolean;
   /** Why it cannot be edited; null when it can. */
-  refused: "form" | "invisible" | "rtl" | "turned" | "unknown" | null;
+  refused: "form" | "invisible" | "rtl" | "turned" | "unknown" | "edited" | null;
   /** The font the file uses, and when it is not installed, what is used instead. */
   pdf_font: string;
   substitute: string | null;

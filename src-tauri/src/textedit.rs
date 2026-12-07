@@ -139,7 +139,7 @@ pub struct ParagraphView {
     pub bold: bool,
     pub italic: bool,
     /// Why it cannot be edited ("form", "invisible", "rtl", "turned",
-    /// "unknown"); None when it can.
+    /// "unknown", "edited": its glyphs are held by another paragraph's edit); None when it can.
     pub refused: Option<String>,
     /// The font the file uses, and when it is not installed, what is used instead.
     pub pdf_font: String,

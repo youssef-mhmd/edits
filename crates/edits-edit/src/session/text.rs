@@ -85,6 +85,24 @@ pub struct OrigLine {
     pub char_looks: Vec<u16>,
 }
 
+/// `Paragraph::refused` for a paragraph whose glyphs another paragraph's
+/// edit already took out: a 1.0 edit restored from recovery holds its 1.0
+/// block's lines, which the newer grouping may read as several paragraphs.
+/// The edit shows all their text; the others are not edited again.
+pub const HELD: &str = "edited";
+const HELD_MSG: &str = "this text is part of a paragraph edited above it: edit that paragraph";
+
+/// Whether paragraph `id`, with `lines`, has glyphs another paragraph's edit holds.
+fn held_by_edit(edits: &[TextEdit], id: &str, lines: &[OrigLine]) -> bool {
+    let mut others = edits.iter().filter(|e| e.id != id && e.scan.is_none()).peekable();
+    if others.peek().is_none() {
+        return false;
+    }
+    let held: std::collections::HashSet<[u32; 3]> =
+        others.flat_map(|e| e.lines.iter().flat_map(|l| l.glyphs.iter().copied())).collect();
+    lines.iter().any(|l| l.glyphs.iter().any(|g| held.contains(g)))
+}
+
 /// A paragraph's new text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextEdit {
@@ -636,7 +654,7 @@ impl Session {
         let mut fonts = self.own_fonts(&c, n);
         let mut out: Vec<Paragraph> = read_paragraphs(&c, &lay)
             .into_iter()
-            .map(|(mut p, _)| {
+            .map(|(mut p, lines)| {
                 let own = p.style.own.and_then(|k| fonts.get(&self.base, k));
                 // Right to left, the font sets words, not letters.
                 let by_words = p.style.rtl;
@@ -654,6 +672,8 @@ impl Session {
                     p.style = e.style.clone();
                     (p.spans, p.mixed) = span_views(&e.text, &e.spans_or_style());
                     p.edited = true;
+                } else if held_by_edit(&edits, &p.id, &lines) {
+                    p.refused = Some(HELD.into());
                 }
                 p
             })
@@ -789,6 +809,14 @@ impl Session {
         let (a, b) = (find(upper)?, find(lower)?);
         if edited.iter().any(|e| e == upper || e == lower) {
             return Err(EditError::Pages("Save or undo the edit to this paragraph first".into()));
+        }
+        let (_, list) = self.base_page_of(index)?;
+        let edits = self.text_list(list);
+        if read_paragraphs(&c, &lay)
+            .iter()
+            .any(|(p, l)| (p.id == upper || p.id == lower) && held_by_edit(&edits, &p.id, l))
+        {
+            return Err(EditError::Pages(HELD_MSG.into()));
         }
         let (u, l) = (*a.lines.last().unwrap_or(&0), b.lines[0]);
         if std::ptr::eq(a, b) || !group::can_join(&lay, u, l) {
@@ -946,6 +974,9 @@ impl Session {
                     .ok_or_else(|| EditError::Pages("that paragraph is not on the page".into()))?;
                 if let Some(why) = p.refused {
                     return Err(EditError::Pages(format!("this paragraph cannot be edited ({why})")));
+                }
+                if held_by_edit(&edits, id, &lines) {
+                    return Err(EditError::Pages(HELD_MSG.into()));
                 }
                 if p.scan {
                     return Err(EditError::Pages("recognised text on a scan is corrected with set_scan_text".into()));
@@ -2257,6 +2288,30 @@ pub(crate) mod tests {
         let e = s.split_paragraph(0, &p[0].lines[2].key).unwrap_err();
         assert_eq!(e.to_string(), "Save or undo the edit to this paragraph first");
         assert_eq!(texts(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_paragraph_split_from_an_older_edit_is_not_edited_twice() {
+        // A 1.0 edit held its whole block; the newer grouping reads the block
+        // as two paragraphs (a split the reader could not make on an edited one).
+        let mut s = session_of("held.pdf", FOUR);
+        let p = s.paragraphs(0).unwrap();
+        s.set_paragraph_text(0, &p[0].id, "new words").unwrap();
+        let k = parse_key(&p[0].lines[2].key).unwrap();
+        s.push_group(0, GroupOverride::Split { line: k }).unwrap();
+        let p = s.paragraphs(0).unwrap();
+        assert_eq!(p.len(), 2);
+        let (a, b) = if p[0].edited { (&p[0], &p[1]) } else { (&p[1], &p[0]) };
+        assert_eq!(a.text, "new words");
+        assert!(!b.edited);
+        assert_eq!(b.refused.as_deref(), Some(HELD));
+        let e = s.set_paragraph_text(0, &b.id, "drawn over the other").unwrap_err();
+        assert_eq!(e.to_string(), HELD_MSG);
+        assert!(s.open_live(0, &b.id).is_err());
+        assert!(s.join_paragraphs(0, &a.id, &b.id).is_err());
+        // The edit itself is still edited.
+        s.set_paragraph_text(0, &a.id, "newer words").unwrap();
+        assert_eq!(s.paragraphs(0).unwrap().iter().filter(|p| p.edited).count(), 1);
     }
 
     #[test]
