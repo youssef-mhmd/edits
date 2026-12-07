@@ -28,13 +28,13 @@ pub(crate) enum Coverage {
 
 /// What a source is asked about: the unit the character is in (a cluster,
 /// or a whole word of a joining script), its script and the style.
-// No source reads these yet: they are the trait's contract for the sources
-// that learn forms of joining scripts (stage 5).
-#[allow(dead_code)]
 pub(crate) struct Context<'a> {
     pub(crate) unit: &'a str,
     pub(crate) script: Script,
+    // No source reads the style yet: faces are chosen per style already.
+    #[allow(dead_code)]
     pub(crate) bold: bool,
+    #[allow(dead_code)]
     pub(crate) italic: bool,
 }
 
@@ -74,6 +74,12 @@ impl FaceRef {
 /// One link of the fallback chain.
 pub(crate) trait FontSource {
     fn covers(&self, ch: char, ctx: &Context) -> Coverage;
+    /// Whether the source sets `ctx.unit`, a word holding letters of a
+    /// joining script, as a whole (from the letter forms it knows). None
+    /// when it does not say: its characters are then asked one by one.
+    fn covers_word(&self, _ctx: &Context) -> Option<Coverage> {
+        None
+    }
     fn face(&self) -> FaceRef;
 }
 
@@ -118,7 +124,7 @@ type Pick = (usize, f32);
 
 /// The script a unit is in: its first letter's that is neither Common nor
 /// Inherited.
-fn script_of_unit(unit: &str) -> Script {
+pub(crate) fn script_of_unit(unit: &str) -> Script {
     unit.chars()
         .map(edits_text::script_of)
         .find(|s| !matches!(s, Script::Common | Script::Inherited))
@@ -137,12 +143,13 @@ impl FontResolver {
         FontResolver { sources, faces, heights, bold, italic }
     }
 
-    /// The chain for text in `look` (spec 5.3): the file's own font (not
-    /// in a right-to-left block), the look's family, families with the same
-    /// metrics, the nearest installed font for each script of `text`, then
-    /// Plex. Sources that are not installed or may not be embedded are left
-    /// out, and so is a face already in the chain.
-    pub(crate) fn for_look(own: Option<Arc<OwnFont>>, look: &RunLook, rtl: bool, text: &str) -> FontResolver {
+    /// The chain for text in `look` (spec 5.3): the file's own font, the
+    /// look's family, families with the same metrics, the nearest installed
+    /// font for each script of `text`, then Plex. Sources that are not
+    /// installed or may not be embedded are left out, and so is a face
+    /// already in the chain. `words`: the own font sets whole words of a
+    /// joining script from the forms the page shows (`OwnSource::words`).
+    pub(crate) fn for_look(own: Option<Arc<OwnFont>>, look: &RunLook, text: &str, words: bool) -> FontResolver {
         let (bold, italic) = (look.bold, look.italic);
         let mut sources: Vec<Box<dyn FontSource>> = Vec::new();
         let mut faces: Vec<FaceRef> = Vec::new();
@@ -153,8 +160,8 @@ impl FontResolver {
                 sources.push(source);
             }
         };
-        if let Some(own) = own.filter(|_| !rtl) {
-            add(Box::new(OwnSource(own)));
+        if let Some(own) = own {
+            add(Box::new(OwnSource { own, words }));
         }
         if let Some(s) = FamilySource::new(&look.family, bold, italic) {
             add(Box::new(s));
@@ -205,8 +212,14 @@ impl FontResolver {
                     return (u, None);
                 }
                 let ctx = Context { unit, script: script_of_unit(unit), bold: self.bold, italic: self.italic };
+                // A word of a joining script goes whole to a source that
+                // answers for it; one that does not say is asked per letter.
+                let word = unit.chars().any(edits_text::joins);
                 let source = (0..self.sources.len())
                     .find(|&i| {
+                        if word && let Some(c) = self.sources[i].covers_word(&ctx) {
+                            return c == Coverage::Covered;
+                        }
                         unit.chars()
                             .all(|c| edits_text::ignorable(c) || self.sources[i].covers(c, &ctx) == Coverage::Covered)
                     })
@@ -294,11 +307,16 @@ mod tests {
     struct Fake {
         name: &'static str,
         has: &'static str,
+        /// Whole words it answers for, and how.
+        words: &'static [(&'static str, Coverage)],
     }
 
     impl FontSource for Fake {
         fn covers(&self, ch: char, _ctx: &Context) -> Coverage {
             if self.has.contains(ch) { Coverage::Covered } else { Coverage::Missing }
+        }
+        fn covers_word(&self, ctx: &Context) -> Option<Coverage> {
+            self.words.iter().find(|(w, _)| *w == ctx.unit).map(|&(_, c)| c)
         }
         fn face(&self) -> FaceRef {
             FaceRef::Face { id: 0, family: self.name.into() }
@@ -306,8 +324,42 @@ mod tests {
     }
 
     fn fakes(list: &[(&'static str, &'static str)]) -> FontResolver {
-        let sources = list.iter().map(|&(name, has)| Box::new(Fake { name, has }) as Box<dyn FontSource>).collect();
+        let sources =
+            list.iter().map(|&(name, has)| Box::new(Fake { name, has, words: &[] }) as Box<dyn FontSource>).collect();
         FontResolver::new(sources, false, false)
+    }
+
+    /// Beh, yeh, teh ("bayt"), and teh then beh: two Arabic words.
+    const BAYT: &str = "\u{628}\u{64A}\u{62A}";
+    const TB: &str = "\u{62A}\u{628}";
+
+    #[test]
+    fn a_word_source_decides_the_whole_word() {
+        // A has no yeh, but its forms set "bayt"; it has teh and beh, but
+        // cannot set "tb" (a form the page never showed).
+        let a = Fake { name: "A", has: "\u{628}\u{62A}", words: &[(BAYT, Coverage::Covered), (TB, Coverage::Missing)] };
+        let b = Fake { name: "B", has: "\u{628}\u{64A}\u{62A}", words: &[] };
+        let r = FontResolver::new(vec![Box::new(a), Box::new(b)], false, false);
+        let text = format!("{BAYT} {TB} {BAYT}");
+        let (n, m) = (BAYT.len(), TB.len());
+        assert_eq!(cut(&r, &text), vec![(0..n + 1, 0), (n + 1..n + m + 2, 1), (n + m + 2..text.len(), 0)]);
+    }
+
+    #[test]
+    fn a_word_source_that_says_nothing_falls_through_to_chars() {
+        let a = Fake { name: "A", has: "\u{628}\u{62A}", words: &[(BAYT, Coverage::Covered)] };
+        let b = Fake { name: "B", has: "\u{628}\u{64A}\u{62A}", words: &[] };
+        let r = FontResolver::new(vec![Box::new(a), Box::new(b)], false, false);
+        // A says nothing of "tb": its letters, one by one, are A's.
+        assert_eq!(cut(&r, TB), vec![(0..TB.len(), 0)]);
+        // Nor of beh, yeh, teh, beh: A lacks the yeh, so B sets the word.
+        let bytb = "\u{628}\u{64A}\u{62A}\u{628}";
+        assert_eq!(cut(&r, bytb), vec![(0..bytb.len(), 1)]);
+        // A word with no joining letter is never asked as a word.
+        let c = Fake { name: "C", has: "ab", words: &[("ab", Coverage::Missing)] };
+        let d = Fake { name: "D", has: "ab", words: &[] };
+        let r = FontResolver::new(vec![Box::new(c), Box::new(d)], false, false);
+        assert_eq!(cut(&r, "ab"), vec![(0..2, 0)]);
     }
 
     fn cut(r: &FontResolver, text: &str) -> Vec<(std::ops::Range<usize>, usize)> {
@@ -419,7 +471,7 @@ mod tests {
         let pencil = char::from_u32(0x270E).unwrap();
         let text = format!("{pencil} ok");
         let style = style_with_family("Segoe UI");
-        let r = FontResolver::for_look(None, &crate::textedit::spans::look_of_style(&style), true, &text);
+        let r = FontResolver::for_look(None, &crate::textedit::spans::look_of_style(&style), &text, false);
         let runs = r.runs(&text);
         let face = r.face(runs[0].source);
         assert!(!matches!(face, FaceRef::Face { id, .. } if id == edits_text::DEFAULT_FONT), "not Plex's .notdef");
@@ -431,7 +483,7 @@ mod tests {
     fn a_source_that_cannot_load_is_left_out() {
         assert!(installed::FamilySource::new("No Such Font", false, false).is_none());
         let style = style_with_family("No Such Font");
-        let r = FontResolver::for_look(None, &crate::textedit::spans::look_of_style(&style), false, "abc");
+        let r = FontResolver::for_look(None, &crate::textedit::spans::look_of_style(&style), "abc", false);
         let last = r.sources.len() - 1;
         assert!(
             matches!(r.face(last), FaceRef::Face { id, .. } if id == edits_text::DEFAULT_FONT),

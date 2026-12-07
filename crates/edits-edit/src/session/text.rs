@@ -23,7 +23,7 @@ use crate::content::layout::{FieldBox, GlyphRef, Layout, layout_with};
 use crate::content::{Element, PageContent, StreamId, page_content, rewrite::rewrite_page_with};
 use crate::pdf::{Dict, Obj, Ref};
 use crate::textedit::breaks::{Looks, Styled, local_placed, orig_placed, own_layout};
-use crate::textedit::fonts::own::{OWN_SHARE, OwnFont, OwnFonts, own_share};
+use crate::textedit::fonts::own::{OWN_SHARE, OwnFont, OwnFonts, own_count, own_share};
 use crate::textedit::fonts::{FaceRef, FontResolver};
 use crate::textedit::group::{self, GroupOverride};
 use crate::textedit::read::read_paragraphs;
@@ -300,17 +300,24 @@ impl ParaStyle {
 const ASCENT: f32 = 0.75;
 
 /// Edit `e` may be set in the file's own font: the face is the one the file
-/// has, the block reads left to right and it is not a scan.
+/// has and it is not a scan. Right to left too: letters join by shaping,
+/// and a file's subset has no shaping rules (its map often names one letter
+/// for all its forms), so joining letters are set only as whole words in
+/// the forms the page shows (`OwnFont::covers_word`); other words fall
+/// back to an installed font, which shapes them.
 fn may_own(e: &TextEdit) -> bool {
     let same_face = e
         .orig_style
         .as_ref()
         .is_none_or(|o| o.family == e.style.family && o.bold == e.style.bold && o.italic == e.style.italic);
-    // Right to left, letters join by shaping: a file's subset has no
-    // shaping rules, and its map often names one letter for all its
-    // forms. The installed font is used.
-    same_face && !e.style.rtl && e.scan.is_none()
+    same_face && e.scan.is_none()
 }
+
+/// The own path does not lay out right-to-left lines or shaped words yet
+/// (task 5). Until it does, right-to-left blocks stay on the installed
+/// path and the own font answers for no word of a joining script, so
+/// nothing is written differently.
+const RTL_OWN_LAYOUT: bool = false;
 
 /// Look `look` of edit `e` may be set in the file's font it names: the
 /// block may take its own fonts (`may_own`) and the look has one (a look
@@ -323,33 +330,47 @@ fn may_own_look(e: &TextEdit, look: &RunLook) -> bool {
 /// their looks name (`RunLook::own`).
 pub(super) type OwnMap = HashMap<[u32; 3], Arc<OwnFont>>;
 
-/// The file's font edit `e` is set in, when the block takes the own path:
-/// the font of its style can be used, the face is the one the file has,
-/// the block reads left to right, it is not a scan, and the font sets at
-/// least `OWN_SHARE` of the new text; then each look is set in its own
-/// font, and only the letters it lacks fall back. Otherwise the installed
-/// path sets the whole block. The only place that chooses.
+/// The file's font edit `e` is set in, when the block takes the own path
+/// (`own_path`, with words of joining scripts once their lines can be
+/// laid out). The only place that chooses.
 fn main_own(owns: &OwnMap, e: &TextEdit) -> Option<Arc<OwnFont>> {
-    e.style.own.and_then(|k| owns.get(&k)).filter(|_| may_own(e) && looks_share(owns, e) >= OWN_SHARE).cloned()
+    own_path(owns, e, RTL_OWN_LAYOUT)
+}
+
+/// The file's font edit `e` is set in on the own path: the font of its
+/// style can be used, the face is the one the file has, it is not a scan,
+/// and the file's fonts set at least `OWN_SHARE` of the new text; then each
+/// look is set in its own font, and only the letters (or words of joining
+/// scripts) it lacks fall back. Otherwise the installed path sets the
+/// whole block. `words`: the own fonts set whole words of joining scripts
+/// from the forms the page shows; without, right-to-left blocks are not
+/// taken.
+fn own_path(owns: &OwnMap, e: &TextEdit, words: bool) -> Option<Arc<OwnFont>> {
+    if e.style.rtl && !words {
+        return None;
+    }
+    e.style.own.and_then(|k| owns.get(&k)).filter(|_| may_own(e) && looks_share(owns, e, words) >= OWN_SHARE).cloned()
 }
 
 /// The share of edit `e`'s new text (white space left out) that the file's
-/// fonts set, each character in its own look's font (`own_share` for an
-/// edit in one look).
-fn looks_share(owns: &OwnMap, e: &TextEdit) -> f32 {
+/// fonts set, each piece in its own look's font, a word of a joining script
+/// whole or not at all (`own_share` for an edit in one look).
+fn looks_share(owns: &OwnMap, e: &TextEdit, words: bool) -> f32 {
     let spans = e.spans_or_style();
     if let [one] = &spans[..] {
-        return one.look.own.and_then(|k| owns.get(&k)).map_or(0.0, |o| own_share(o, &e.text));
+        return one.look.own.and_then(|k| owns.get(&k)).map_or(0.0, |o| own_share(o, &e.text, words));
     }
     let (mut all, mut set) = (0usize, 0usize);
     let mut at = 0;
     for s in spans.iter() {
-        let own = s.look.own.and_then(|k| owns.get(&k));
-        for c in e.text.get(at..s.end).unwrap_or_default().chars().filter(|c| !c.is_whitespace()) {
-            all += 1;
-            if own.is_some_and(|o| o.covers(c)) {
-                set += 1;
+        let piece = e.text.get(at..s.end).unwrap_or_default();
+        match s.look.own.and_then(|k| owns.get(&k)) {
+            Some(o) => {
+                let (a, n) = own_count(o, piece, words);
+                all += a;
+                set += n;
             }
+            None => all += piece.chars().filter(|c| !c.is_whitespace()).count(),
         }
         at = s.end;
     }
@@ -456,8 +477,14 @@ pub struct Paragraph {
     /// text is set in instead.
     pub substitute: Option<String>,
     /// The characters the file's own font can draw. Text made only of these
-    /// (and spaces) is set in it; other text in `style.family`.
+    /// (and spaces) is set in it; other text in `style.family`. None for a
+    /// right-to-left paragraph set by words (`own_words`).
     pub own_chars: Option<String>,
+    /// Right to left: the file's own font learned letter forms from the
+    /// page, so it sets the words whose forms it shows; other words fall
+    /// back to an installed font.
+    #[serde(default)]
+    pub own_words: bool,
     /// Its spans hold more than one look.
     pub mixed: bool,
     /// Recognised text on a scanned page: corrected by covering the line
@@ -570,7 +597,12 @@ impl Session {
         let mut out: Vec<Paragraph> = read_paragraphs(&c, &lay)
             .into_iter()
             .map(|(mut p, _)| {
-                p.own_chars = p.style.own.and_then(|k| fonts.get(&self.base, k)).map(|o| {
+                let own = p.style.own.and_then(|k| fonts.get(&self.base, k));
+                // Right to left, the font sets words, not letters (until
+                // those lines are laid out, it sets nothing: `RTL_OWN_LAYOUT`).
+                let by_words = RTL_OWN_LAYOUT && p.style.rtl;
+                p.own_words = by_words && own.as_ref().is_some_and(|o| o.forms.is_some());
+                p.own_chars = own.filter(|_| !by_words).map(|o| {
                     let mut v: Vec<char> = o.chars.keys().copied().collect();
                     v.sort_unstable();
                     v.into_iter().collect()
@@ -600,6 +632,7 @@ impl Session {
                 refused: None,
                 substitute: None,
                 own_chars: None,
+                own_words: false,
                 mixed,
                 scan: true,
                 edited: true,
@@ -893,7 +926,7 @@ impl Session {
     /// The file's fonts edit `e`'s looks were drawn in, by their glyph keys,
     /// read only when the own path may take the block (`main_own` decides).
     pub(super) fn owns_of(&self, own_fonts: &mut OwnFonts, e: &TextEdit) -> OwnMap {
-        if may_own(e) { self.read_owns(own_fonts, e) } else { OwnMap::new() }
+        if may_own(e) && (RTL_OWN_LAYOUT || !e.style.rtl) { self.read_owns(own_fonts, e) } else { OwnMap::new() }
     }
 
     /// The file's fonts of edit `e`'s style and looks, whatever the style.
@@ -951,7 +984,7 @@ impl Session {
             .iter()
             .map(|l| {
                 let own_l = own.as_ref().and(l.own.filter(|_| may_own_look(e, l))).and_then(|k| owns.get(&k).cloned());
-                FontResolver::for_look(own_l, l, e.style.rtl, &e.text)
+                FontResolver::for_look(own_l, l, &e.text, RTL_OWN_LAYOUT)
             })
             .collect();
         // An edit from before spans has one look, the style's, with no
@@ -2910,6 +2943,137 @@ pub(crate) mod tests {
         // Set again, the line reads as it did.
         let (_, set) = s.block_for(0, &p.id, &p.text, None, |e| e.force = true);
         assert_eq!(set.texts, vec![p.text.clone()]);
+    }
+
+    /// Text from code points.
+    fn ar(cs: &[u32]) -> String {
+        cs.iter().map(|&c| char::from_u32(c).unwrap()).collect()
+    }
+
+    /// Kitab, madrasa, bayt: the page's words. Teh is never initial in
+    /// them, nor beh final.
+    fn page_words() -> String {
+        [ar(&[0x643, 0x62A, 0x627, 0x628]), ar(&[0x645, 0x62F, 0x631, 0x633, 0x629]), ar(&[0x64A, 0x628, 0x64A, 0x62A])]
+            .join(" ")
+    }
+
+    /// Teh then beh: forms the page never shows.
+    fn unseen_word() -> String {
+        ar(&[0x62A, 0x628])
+    }
+
+    /// A session on a one-line right-to-left paragraph of `text` set in
+    /// Plex (embedded, its map naming the letters), with the paragraph.
+    fn arabic_session(name: &str, text: &str) -> (crate::Session, Paragraph) {
+        let style = edits_text::Style {
+            font: edits_text::DEFAULT_FONT,
+            size: 12.0,
+            line_height: 1.5,
+            align: edits_text::Align::Right,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let lay = edits_text::layout_runs(text, &[], &style, 0.0);
+        let paints = [edits_text::paint([0.0; 3])];
+        let blocks = [(&lay, 400.0, 712.0, lay.width, &paints[..])];
+        let (ops, fonts) = edits_text::pdf_text_fonts(&[&blocks[..]], "F");
+        let path = temp(name, &pdf_of(&ops[0], &fonts));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert!(p.style.rtl && p.refused.is_none(), "{p:?}");
+        (s, p)
+    }
+
+    /// Paragraph `p` given `text`, and the file's fonts it may take.
+    fn own_edit(s: &crate::Session, p: &Paragraph, text: &str) -> (TextEdit, OwnMap) {
+        let (edits, at, _) = s.edit_of(0, &p.id, Some(text), None).unwrap();
+        let e = edits[at].clone();
+        let c = page_content(&s.base, 0).unwrap();
+        let owns = s.read_owns(&mut OwnFonts::new(&c), &e);
+        (e, owns)
+    }
+
+    #[test]
+    fn an_arabic_paragraph_whose_forms_are_all_on_the_page_takes_the_own_path() {
+        let (s, p) = arabic_session("text-own-arabic.pdf", &page_words());
+        assert_eq!(p.own_words, RTL_OWN_LAYOUT, "the font learned forms");
+        let (e, owns) = own_edit(&s, &p, &format!("{} {}", p.text, page_words()));
+        let own = own_path(&owns, &e, true).expect("set in the file's font");
+        assert!(own.forms.is_some());
+        // Until right-to-left own lines are laid out, the block is installed.
+        assert_eq!(main_own(&owns, &e).is_some(), RTL_OWN_LAYOUT);
+    }
+
+    #[test]
+    fn a_word_with_an_unseen_form_falls_back_whole() {
+        let (s, p) = arabic_session("text-own-arabic-unseen.pdf", &page_words());
+        let words: Vec<String> = page_words().split(' ').map(String::from).collect();
+        let text = format!("{} {} {}", words[0], unseen_word(), words[2]);
+        let (e, owns) = own_edit(&s, &p, &text);
+        let own = own_path(&owns, &e, true).expect("two of three words are the page's");
+        // The subset's heights are not known: give it a tall alef and a
+        // short x, so the fallback's scale says which it matched.
+        let own = Arc::new(OwnFont {
+            key: own.key.clone(),
+            font: own.font.clone(),
+            chars: own.chars.clone(),
+            h_scale: own.h_scale,
+            kerns: own.kerns.clone(),
+            ligatures: own.ligatures.clone(),
+            x_height: Some(0.3),
+            alef_height: Some(0.9),
+            forms: own.forms.clone(),
+        });
+        let r = FontResolver::for_look(Some(own.clone()), &look_of_style(&e.style), &text, true);
+        let runs = r.runs(&text);
+        let at = words[0].len() + 1;
+        let unseen = at..at + unseen_word().len();
+        let fall = runs.iter().find(|run| run.range.start == unseen.start).expect("the word is a run of its own");
+        assert_eq!(fall.range.end, unseen.end + 1, "the whole word and its space: {runs:?}");
+        let FaceRef::Face { id, .. } = r.face(fall.source) else { panic!("an installed face") };
+        let by_alef = crate::textedit::fonts::match_scale(Some(0.9), edits_text::alef_height(id));
+        assert_ne!(by_alef, 1.0);
+        assert_eq!(fall.scale, by_alef, "sized by the alef");
+        for run in runs.iter().filter(|run| run.range.start != unseen.start) {
+            assert!(matches!(r.face(run.source), FaceRef::Own(_)), "{runs:?}");
+        }
+        assert_eq!(runs.len(), 3, "{runs:?}");
+    }
+
+    #[test]
+    fn an_arabic_paragraph_with_few_known_words_stays_installed() {
+        let (s, p) = arabic_session("text-own-arabic-few.pdf", &page_words());
+        let kitab = page_words().split(' ').next().unwrap().to_string();
+        // Six letters in unseen words, four in a known one.
+        let text = format!("{0} {0} {0} {kitab}", unseen_word());
+        let (e, owns) = own_edit(&s, &p, &text);
+        assert!(!owns.is_empty(), "the font is read");
+        assert!(own_path(&owns, &e, true).is_none());
+        // With the known word twice, half is enough.
+        let text = format!("{0} {0} {kitab} {kitab}", unseen_word());
+        let (e, owns) = own_edit(&s, &p, &text);
+        assert!(own_path(&owns, &e, true).is_some());
+    }
+
+    #[test]
+    fn a_programless_arabic_font_stays_installed() {
+        // Beh initial, yeh medial, teh final drawn in a Type3 font, which
+        // has no program to take glyphs from.
+        let type3 = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
+            /CharProcs << >> /Encoding << /Type /Encoding /Differences [97 /a 98 /b 99 /c] >> /FirstChar 97 /LastChar 99 /Widths [500 500 500] >>";
+        let hex = |c: u32| format!("{c:04X}");
+        let span = |x: f32, code: &str, c: u32| {
+            format!("BT /F1 10 Tf {x} 700 Td /Span <</ActualText <FEFF{}>>> BDC ({code}) Tj EMC ET ", hex(c))
+        };
+        let src = span(300.0, "a", 0x628) + &span(295.0, "b", 0x64A) + &span(290.0, "c", 0x62A);
+        let path = temp("text-own-arabic-type3.pdf", &pdf_with(src.as_bytes(), type3));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert!(!p.own_words);
+        assert!(p.refused.is_none() && p.style.rtl, "{p:?}");
+        let (e, owns) = own_edit(&s, &p, &p.text.clone());
+        assert!(owns.values().all(|o| o.forms.is_none()));
+        assert!(own_path(&owns, &e, true).is_none());
     }
 
     #[test]

@@ -340,7 +340,6 @@ impl FormTable {
     /// their code in `chars` (brackets mirrored at right-to-left levels).
     /// `widths` gives a code's width as a share of the size. None when any
     /// piece is missing: the word then falls back whole.
-    #[allow(dead_code)] // called by the own path's layout (task 5)
     pub fn shape(
         &self,
         word: &str,

@@ -670,6 +670,8 @@ export interface ParagraphView {
   substitute: string | null;
   /** The characters the file's own font can draw (text made only of these is set in it). */
   own_chars: string | null;
+  /** Right to left: the file's own font sets the words whose letter forms the page shows. */
+  own_words: boolean;
   /** Its spans hold more than one look. */
   mixed: boolean;
   /** The paragraph reads right to left. */

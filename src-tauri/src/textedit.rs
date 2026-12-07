@@ -147,6 +147,9 @@ pub struct ParagraphView {
     /// The characters the file's own font can draw (text made only of these
     /// is set in it); None when it cannot be used.
     pub own_chars: Option<String>,
+    /// Right to left: the file's own font sets the words whose letter forms
+    /// the page shows (other words fall back).
+    pub own_words: bool,
     /// Its spans hold more than one look.
     pub mixed: bool,
     /// The paragraph reads right to left.
@@ -196,6 +199,7 @@ pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Re
                 pdf_font: p.style.pdf_font,
                 substitute: p.substitute,
                 own_chars: p.own_chars,
+                own_words: p.own_words,
                 mixed: p.mixed,
                 rtl: p.style.rtl,
                 scan: p.scan,

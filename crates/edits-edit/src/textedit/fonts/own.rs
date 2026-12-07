@@ -27,7 +27,6 @@ pub(crate) struct OwnFont {
     pub(crate) alef_height: Option<f32>,
     /// The Arabic letter forms the page draws in this font (None when it
     /// draws none).
-    #[allow(dead_code)] // read by the own path's shaping (next task)
     pub forms: Option<Arc<FormTable>>,
 }
 
@@ -36,29 +35,55 @@ pub(crate) struct OwnFont {
 /// installed family, so a rewrite does not become a patchwork of faces.
 pub(crate) const OWN_SHARE: f32 = 0.5;
 
-/// The share of `text`'s characters other than whitespace that the own
-/// font can set (`OwnSource`); 1.0 for text with none.
-pub(crate) fn own_share(own: &OwnFont, text: &str) -> f32 {
+/// Of `text`'s characters other than whitespace: how many there are, and
+/// how many the own font sets (as `OwnSource` with `words` would: each
+/// word of a joining script whole or not at all, when the font's forms
+/// answer for it).
+pub(crate) fn own_count(own: &OwnFont, text: &str, words: bool) -> (usize, usize) {
     let (mut all, mut set) = (0usize, 0usize);
-    for c in text.chars().filter(|c| !c.is_whitespace()) {
-        all += 1;
-        if own.covers(c) {
-            set += 1;
+    for u in edits_text::units(text) {
+        let unit = &text[u];
+        let n = unit.chars().filter(|c| !c.is_whitespace()).count();
+        all += n;
+        match if words { own.covers_word(unit, super::script_of_unit(unit)) } else { None } {
+            Some(true) => set += n,
+            Some(false) => {}
+            None => set += unit.chars().filter(|&c| !c.is_whitespace() && own.covers(c)).count(),
         }
     }
+    (all, set)
+}
+
+/// The share of `text`'s characters other than whitespace that the own
+/// font can set (`own_count`); 1.0 for text with none.
+pub(crate) fn own_share(own: &OwnFont, text: &str, words: bool) -> f32 {
+    let (all, set) = own_count(own, text, words);
     if all == 0 { 1.0 } else { set as f32 / all as f32 }
 }
 
-/// The file's own font as the first source of the fallback chain.
-pub(crate) struct OwnSource(pub(crate) Arc<OwnFont>);
+/// The file's own font as the first source of the fallback chain. With
+/// `words`, it answers for whole Arabic words from the forms the page
+/// shows (`OwnFont::covers_word`).
+pub(crate) struct OwnSource {
+    pub(crate) own: Arc<OwnFont>,
+    pub(crate) words: bool,
+}
 
 impl super::FontSource for OwnSource {
     fn covers(&self, ch: char, _ctx: &super::Context) -> super::Coverage {
-        if self.0.covers(ch) { super::Coverage::Covered } else { super::Coverage::Missing }
+        if self.own.covers(ch) { super::Coverage::Covered } else { super::Coverage::Missing }
+    }
+
+    fn covers_word(&self, ctx: &super::Context) -> Option<super::Coverage> {
+        if !self.words {
+            return None;
+        }
+        let covered = self.own.covers_word(ctx.unit, ctx.script)?;
+        Some(if covered { super::Coverage::Covered } else { super::Coverage::Missing })
     }
 
     fn face(&self) -> super::FaceRef {
-        super::FaceRef::Own(self.0.clone())
+        super::FaceRef::Own(self.own.clone())
     }
 }
 
@@ -181,10 +206,37 @@ pub(crate) fn learn_spacing(c: &PageContent, r: Ref) -> (Kerns, Ligatures) {
 }
 
 impl OwnFont {
-    /// The own font draws `ch`. Letters of joining scripts are not taken
-    /// until their forms are learned (stage 5).
+    /// The own font draws `ch`. Letters of joining scripts are never taken
+    /// one by one: they take their forms from their word
+    /// (`covers_word`).
     pub(crate) fn covers(&self, ch: char) -> bool {
         self.chars.contains_key(&ch) && !edits_text::joins(ch)
+    }
+
+    /// Whether the forms the page shows set `word`, a word of joining
+    /// letters in `script` (its first script, `script_of_unit`), whole
+    /// (`FormTable::shape`). None when the font learned no forms, or the
+    /// word is not Arabic: it has no joining letter, or one of another
+    /// script (the forms say nothing of those).
+    pub(crate) fn covers_word(&self, word: &str, script: edits_text::Script) -> Option<bool> {
+        if self.forms.is_none() || script != edits_text::Script::Arabic {
+            return None;
+        }
+        let mut joining = word.chars().filter(|&c| edits_text::joins(c)).peekable();
+        joining.peek()?;
+        if !joining.all(|c| edits_text::script_of(c) == edits_text::Script::Arabic) {
+            return None;
+        }
+        Some(self.shape(word).is_some())
+    }
+
+    /// `word` as the forms the page shows draw it in this font
+    /// (`FormTable::shape`): None when the font learned no forms or one
+    /// piece is missing.
+    pub(crate) fn shape(&self, word: &str) -> Option<forms::Shaped> {
+        let widths = |code: u32| self.font.width(code) as f32;
+        let ink = |code: u32| self.font.mark_ink.get(&code).copied();
+        self.forms.as_ref()?.shape(word, &self.chars, &widths, &ink)
     }
 
     pub(crate) fn advance(&self, code: u32, size: f32) -> f32 {

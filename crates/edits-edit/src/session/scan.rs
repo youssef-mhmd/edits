@@ -278,6 +278,7 @@ impl Session {
                     refused: None,
                     substitute: None,
                     own_chars: None,
+                    own_words: false,
                     mixed: false,
                     scan: true,
                     edited: false,

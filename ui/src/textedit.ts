@@ -1225,13 +1225,20 @@ export class TextEdits {
       (s.family ?? p.family) === ed.para.family &&
       (s.bold ?? ed.para.bold) === ed.para.bold &&
       (s.italic ?? ed.para.italic) === ed.para.italic;
-    // Right to left, text is always set in an installed font (shaping).
-    const own = sameFace && !ed.para.rtl ? ed.para.own_chars : null;
+    // Right to left, the file's font sets whole words in the forms its page
+    // shows (`own_words`); the engine's answer names the words that fall
+    // back. Otherwise it sets letters one by one.
+    const own = sameFace && (ed.para.rtl ? ed.para.own_words : true);
+    const chars = ed.para.own_chars;
     // As the engine: the file's font is used when it sets half the letters
-    // (it never sets letters of joining scripts, which need shaping).
+    // (it never sets letters of joining scripts one by one).
     const letters = [...ed.area.value].filter((c) => !/\s/.test(c));
-    const set = own === null ? 0 : letters.filter((c) => own.includes(c) && !JOINING.test(c)).length;
-    const ownPath = own !== null && (letters.length === 0 || set / letters.length >= 0.5);
+    let ownPath = false;
+    if (own && ed.para.rtl) ownPath = true;
+    else if (own && chars !== null) {
+      const set = letters.filter((c) => chars.includes(c) && !JOINING.test(c)).length;
+      ownPath = letters.length === 0 || set / letters.length >= 0.5;
+    }
     const parts: string[] = [];
     if (!ownPath && p.substitute)
       parts.push(t("etext.substitute", { font: p.pdf_font, family: p.substitute }));
