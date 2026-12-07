@@ -219,6 +219,10 @@ pub struct FormTable {
     /// A mark's origin from its letter's first glyph, by the letter, its
     /// form and the mark.
     mark_offsets: HashMap<(char, Form, char), (f32, f32)>,
+    /// Lam forms the page drew directly followed by an alef as two glyphs
+    /// of their own, by the lam's form and the alef: only then may a
+    /// lam-alef with no learned ligature be drawn as two letters.
+    lam_alef_apart: std::collections::HashSet<(Form, char)>,
 }
 
 const LAM: char = '\u{644}';
@@ -237,6 +241,7 @@ impl FormTable {
         let mut lam_alef = Tally::new();
         let mut marks = Tally::new();
         let mut offsets = Tally::new();
+        let mut apart = std::collections::HashSet::new();
         // A mark's offset is compared more tightly than an entry's (0.1% of
         // the size): it is one number per letter and mark, and the most
         // common one is the producer's own placement.
@@ -248,6 +253,8 @@ impl FormTable {
             let chars: Vec<(usize, char)> = line.logical.char_indices().collect();
             let word: Vec<char> = chars.iter().map(|c| c.1).collect();
             let forms = forms(&word);
+            // Letters learned from units of their own: (index, form).
+            let mut alone: Vec<(usize, Form)> = Vec::new();
             for unit in &line.units {
                 let Some(u) = read_unit(c, line, &unit.glyphs, font) else { continue };
                 let first = chars.partition_point(|&(b, _)| b < unit.range.start);
@@ -265,6 +272,7 @@ impl FormTable {
                             offsets.add((letter, form, m), off, near);
                         }
                         letters_t.add((letter, form), u.entry, FormEntry::same);
+                        alone.push((i, form));
                     }
                     [i, j] if chars[i].1 == LAM && is_alef(chars[j].1) => {
                         // A ligature form (U+FEF5-FEFC) says it; a map that
@@ -284,12 +292,24 @@ impl FormTable {
                     _ => {}
                 }
             }
+            // A lam drawn alone and directly followed (marks aside) by an
+            // alef drawn alone: the page sets that lam-alef as two letters.
+            for &(i, form) in &alone {
+                if chars[i].1 != LAM {
+                    continue;
+                }
+                let Some(j) = (i + 1..chars.len()).find(|&j| !is_mark(chars[j].1)) else { continue };
+                if is_alef(chars[j].1) && alone.iter().any(|&(k, _)| k == j) {
+                    apart.insert((form, chars[j].1));
+                }
+            }
         }
         let t = FormTable {
             letters: letters_t.best(),
             lam_alef: lam_alef.best(),
             marks: marks.best(),
             mark_offsets: offsets.best(),
+            lam_alef_apart: apart,
         };
         let empty = t.letters.is_empty() && t.lam_alef.is_empty() && t.marks.is_empty();
         (!empty).then_some(t)
@@ -359,23 +379,30 @@ impl FormTable {
             let (i, ref marks) = clusters[k];
             let (start, ch) = cs[i];
             let level = level_at(start);
-            // Lam then an alef: the ligature, when the page drew one.
+            // Lam then an alef (no ZWNJ between): the ligature, when the
+            // page drew one; else two letters only when the page drew this
+            // lam form before this alef as two glyphs. Otherwise the word
+            // falls back rather than guess.
             if ch == LAM
+                && !marks.contains(&'\u{200C}')
                 && let Some(&(j, ref alef_marks)) = clusters.get(k + 1)
                 && is_alef(cs[j].1)
-                && let Some(lig) = self.lam_alef(
-                    cs[j].1,
-                    if matches!(fs[i], Some(Form::Medial | Form::Final)) { Form::Final } else { Form::Isolated },
-                )
             {
-                let mut p = Piece::of(lig, level);
-                // Right to left, the lam is the right half, the alef the left.
-                p.clusters = vec![(start, 0.5, 1.0), (cs[j].0, 0.0, 0.5)];
-                p.add_marks(self, marks, None, (0.5, 1.0), mark_ink)?;
-                p.add_marks(self, alef_marks, None, (0.0, 0.5), mark_ink)?;
-                pieces.push(p);
-                k += 2;
-                continue;
+                let alef = cs[j].1;
+                let form = if matches!(fs[i], Some(Form::Medial | Form::Final)) { Form::Final } else { Form::Isolated };
+                if let Some(lig) = self.lam_alef(alef, form) {
+                    let mut p = Piece::of(lig, level);
+                    // Right to left, the lam is the right half, the alef the left.
+                    p.clusters = vec![(start, 0.5, 1.0), (cs[j].0, 0.0, 0.5)];
+                    p.add_marks(self, marks, None, (0.5, 1.0), mark_ink)?;
+                    p.add_marks(self, alef_marks, None, (0.0, 0.5), mark_ink)?;
+                    pieces.push(p);
+                    k += 2;
+                    continue;
+                }
+                if !self.lam_alef_apart.contains(&(fs[i]?, alef)) {
+                    return None;
+                }
             }
             let entry = match fs[i] {
                 Some(form) => self.entry(ch, form).map(|e| (Some(form), e.clone())),
@@ -424,8 +451,8 @@ impl FormTable {
         let mut x = 0.0f32;
         for &n in &order {
             let p = &pieces[n];
-            for g in &p.glyphs {
-                out.glyphs.push(ShapedGlyph { code: g.code, x: x + g.dx, y: g.dy });
+            for (gi, g) in p.glyphs.iter().enumerate() {
+                out.glyphs.push(ShapedGlyph { code: g.code, x: x + g.dx, y: g.dy, body: gi == 0 });
             }
             let mut cl = p.clusters.clone();
             cl.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -452,12 +479,16 @@ pub struct Shaped {
     pub edges: Vec<(usize, f32, f32)>,
 }
 
-/// One glyph of a shaped word: its code and its origin.
+/// One glyph of a shaped word: its code and its origin. `body` is true
+/// for each piece's body (a letter's or ligature's widest glyph, or a
+/// character's one glyph), the first of its piece; false for dots drawn
+/// apart and marks. Kerns go between bodies.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapedGlyph {
     pub code: u32,
     pub x: f32,
     pub y: f32,
+    pub body: bool,
 }
 
 /// One drawn piece of a word while it is shaped: a letter (or lam-alef,
@@ -750,16 +781,63 @@ mod tests {
 
     #[test]
     fn lam_alef_without_a_ligature_uses_two_forms() {
+        // The page drew lam (b, initial) then alef (d, final) as two glyphs.
+        let t = learn(&line(&[&[("b", &s(LAM)), ("d", &s(ALEF))]]));
+        assert!(t.lam_alef_apart.contains(&(Form::Initial, ALEF)), "{t:?}");
+        assert!(t.lam_alef(ALEF, Form::Isolated).is_none());
+        let word: String = [LAM, ALEF].iter().collect();
+        let sh = shape_with(&t, &word, &no_chars()).expect("shaped");
+        assert_eq!(codes(&sh), vec!['d' as u32, 'b' as u32]);
+        assert!(near(sh.glyphs[1].x, 0.556) && near(sh.advance, 1.112), "{sh:?}");
+        // Without the alef's final form, nothing.
+        let mut t = t;
+        t.letters.remove(&(ALEF, Form::Final));
+        assert!(shape_with(&t, &word, &no_chars()).is_none());
+    }
+
+    #[test]
+    fn lam_alef_with_no_ligature_and_no_evidence_falls_back() {
         let mut t = FormTable::default();
         t.letters.insert((LAM, Form::Initial), one(5, 0.3));
         t.letters.insert((ALEF, Form::Final), one(6, 0.2));
         let word: String = [LAM, ALEF].iter().collect();
-        let s = shape_with(&t, &word, &no_chars()).expect("shaped");
-        assert_eq!(codes(&s), vec![6, 5]);
-        assert!(near(s.glyphs[1].x, 0.2) && near(s.advance, 0.5), "{s:?}");
-        // Without the alef's final form, nothing.
-        t.letters.remove(&(ALEF, Form::Final));
+        assert!(shape_with(&t, &word, &no_chars()).is_none(), "both forms known, but never seen apart");
+        // Seen apart after a different lam form: still no.
+        t.lam_alef_apart.insert((Form::Medial, ALEF));
         assert!(shape_with(&t, &word, &no_chars()).is_none());
+        t.lam_alef_apart.insert((Form::Initial, ALEF));
+        assert_eq!(codes(&shape_with(&t, &word, &no_chars()).unwrap()), vec![6, 5]);
+    }
+
+    #[test]
+    fn a_zwnj_between_lam_and_alef_stops_the_ligature() {
+        let mut t = FormTable::default();
+        t.lam_alef.insert((ALEF, Form::Isolated), one(10, 0.6));
+        t.letters.insert((LAM, Form::Isolated), one(11, 0.3));
+        t.letters.insert((ALEF, Form::Isolated), one(12, 0.2));
+        let word: String = [LAM, '\u{200C}', ALEF].iter().collect();
+        let sh = shape_with(&t, &word, &no_chars()).expect("shaped");
+        assert_eq!(codes(&sh), vec![12, 11], "two isolated letters, no ligature");
+        assert_eq!(sh.edges.len(), 2);
+    }
+
+    #[test]
+    fn body_glyphs_are_marked() {
+        let mut t = bayt_table();
+        // Yeh medial as a body (2) with its dots drawn apart (30).
+        t.letters.insert(
+            (YEH, Form::Medial),
+            FormEntry {
+                glyphs: vec![FormGlyph { code: 2, dx: 0.0, dy: 0.0 }, FormGlyph { code: 30, dx: 0.05, dy: -0.1 }],
+                advance: 0.2,
+            },
+        );
+        t.marks.insert(FATHA, 21);
+        let word: String = ['(', BEH, FATHA, YEH, TEH].iter().collect();
+        let chars = HashMap::from([('(', 40), (')', 41)]);
+        let sh = t.shape(&word, &chars, &|_| 0.5, &|_| Some((0.0, 0.1))).expect("shaped");
+        let flags: Vec<(u32, bool)> = sh.glyphs.iter().map(|g| (g.code, g.body)).collect();
+        assert_eq!(flags, vec![(3, true), (2, true), (30, false), (1, true), (21, false), (41, true)]);
     }
 
     #[test]
