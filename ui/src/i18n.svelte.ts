@@ -398,7 +398,6 @@ const en = {
   "etext.substitute": "{font} is not installed: the text is set in {family}",
   "etext.fallback.one": "1 letter set in {family}: {chars}",
   "etext.fallback.many": "{n} letters set in {family}: {chars}",
-  "etext.mixed": "Words in other fonts or sizes take the paragraph's main style in the lines you change",
   "etext.noText":
     "This page has no text to edit. It may be a scan: recognise its text first (Home > Recognise text).",
   "etext.recognising": "Recognising the text of page {page}. When it is done, click a line to correct it.",
@@ -442,6 +441,8 @@ const en = {
   "item.size": "Size",
   "item.bold": "Bold",
   "item.italic": "Italic",
+  "para.super": "Superscript",
+  "para.sub": "Subscript",
   "item.textColor": "Text colour",
   "item.align": "Alignment",
   "item.alignStart": "Start",
@@ -1128,7 +1129,6 @@ const ar: Record<Key, string> = {
   "etext.substitute": "الخط {font} غير مثبّت: كُتب النص بخط {family}",
   "etext.fallback.one": "حرف واحد كُتب بخط {family}: {chars}",
   "etext.fallback.many": "{n} حروف كُتبت بخط {family}: {chars}",
-  "etext.mixed": "الكلمات المكتوبة بخط أو حجم آخر تأخذ نمط الفقرة الرئيسي في الأسطر التي تغيّرها",
   "etext.noText":
     "لا نص في هذه الصفحة لتعديله. قد تكون صورة ممسوحة: تعرّف على نصها أولاً (الرئيسية > التعرف على النص).",
   "etext.recognising": "جارٍ التعرف على نص الصفحة {page}. عند الانتهاء، انقر سطراً لتصحيحه.",
@@ -1172,6 +1172,8 @@ const ar: Record<Key, string> = {
   "item.size": "الحجم",
   "item.bold": "عريض",
   "item.italic": "مائل",
+  "para.super": "مرتفع",
+  "para.sub": "منخفض",
   "item.textColor": "لون النص",
   "item.align": "المحاذاة",
   "item.alignStart": "البداية",

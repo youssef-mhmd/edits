@@ -5,8 +5,13 @@
 // engine as a small snippet over the hole, one request at a time, only the
 // newest state sent. Ctrl+Enter or leaving the editor gives the paragraph
 // its new text (one undo step); Escape puts it back as it was. While a
-// paragraph is open, the Format tab (ParaBar) changes its font, size, style,
-// colour and alignment, and the snippet shows the new look. Recognised text
+// paragraph is open, the Format tab (ParaBar) changes the look of the
+// selected text (font, size, style, colour, superscript and subscript), or
+// of text typed at the caret when nothing is selected, and the paragraph's
+// alignment; the snippet shows the new look. Changes go to the engine as
+// steps (text, then a format of a range of it), which owns the looks; the
+// front end follows them too, so ParaBar shows the selection's look at
+// once. Recognised text
 // on scans keeps a visible textarea and is written by `scanSet`. Paragraph
 // geometry is in page fractions, sizes in points.
 
@@ -26,6 +31,8 @@ import {
   type LiveView,
   type ParaStylePatch,
   type ParagraphView,
+  type RunLook,
+  type SpanView,
   type Substitution,
   type TileData,
 } from "./api";
@@ -74,11 +81,142 @@ const JOINING =
 /** The answer `para_live` gives when the block was closed by something else. */
 const NOT_OPEN = "no paragraph is open";
 
-/** A live step with `text`, and `style` (when there is one) over the whole
- * block. */
-function step(text: string, style: ParaStylePatch | null): LiveStep {
-  return style ? { text, format: { start: 0, end: text.length, patch: style } } : { text };
+/** The look of the selected text: the fields all of it shares, and the
+ * names of those that differ (`mixed`). */
+export type SelectionLook = Partial<RunLook> & { mixed: string[] };
+
+/** A look set at the caret with nothing selected: text typed there takes it. */
+interface Typing {
+  at: number;
+  look: RunLook;
 }
+
+/** The looks of a text of `n` UTF-16 units, one per unit. */
+function unitLooks(spans: SpanView[], n: number): RunLook[] {
+  const out: RunLook[] = new Array(n);
+  for (const s of spans) for (let i = s.start; i < s.end && i < n; i++) out[i] = s.look;
+  // Spans always cover the text; a gap would take the look before it.
+  for (let i = 0; i < n; i++) out[i] ??= out[i - 1] ?? spans[0].look;
+  return out;
+}
+
+const sameLook = (a: RunLook, b: RunLook) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/** Spans from per-unit looks, equal neighbours merged; an empty text keeps
+ * one empty span with `first`. */
+function toSpans(looks: RunLook[], first: RunLook): SpanView[] {
+  if (looks.length === 0) return [{ start: 0, end: 0, look: first }];
+  const spans: SpanView[] = [];
+  looks.forEach((look, i) => {
+    const last = spans[spans.length - 1];
+    if (last && sameLook(last.look, look)) last.end = i + 1;
+    else spans.push({ start: i, end: i + 1, look });
+  });
+  return spans;
+}
+
+/** `spans` of `old` carried over to `now`, as the engine does: the common
+ * start and end keep their looks, inserted text takes the look before it
+ * (at the start, the first one's), or `typing` when it was set there. The
+ * change ends at `caret` when that fits. */
+export function followSpans(
+  old: string,
+  now: string,
+  spans: SpanView[],
+  caret: number | null,
+  typing: Typing | null,
+): SpanView[] {
+  if (spans.length === 0 || old === now) return spans;
+  const looks = unitLooks(spans, old.length);
+  const first = looks[0] ?? spans[0].look;
+  const max = Math.min(old.length, now.length);
+  let pre = 0;
+  while (pre < max && old[pre] === now[pre]) pre++;
+  let suf = 0;
+  while (suf < max - pre && old[old.length - 1 - suf] === now[now.length - 1 - suf]) suf++;
+  // Repeated letters: the change ends at the caret.
+  if (caret !== null && caret >= 0 && caret <= now.length) {
+    const s = now.length - caret;
+    if (s <= old.length && old.endsWith(now.slice(caret))) {
+      pre = Math.min(pre, caret, old.length - s);
+      suf = s;
+    }
+  }
+  const ins = now.length - pre - suf;
+  const look = typing && typing.at === pre && ins > 0 ? typing.look : pre > 0 ? looks[pre - 1] : first;
+  const out = looks.slice(0, pre).concat(new Array<RunLook>(ins).fill(look), looks.slice(old.length - suf));
+  return toSpans(out, first);
+}
+
+/** `look` with `patch` applied, as the engine does (`patch_look`): a script
+ * sets size and rise from the block's main size. */
+function patchLook(look: RunLook, patch: ParaStylePatch, main: number): RunLook {
+  const l = { ...look };
+  const family = patch.family?.trim();
+  if (family && family !== l.family) {
+    l.family = family;
+    l.own = null;
+  }
+  if (patch.bold !== undefined && patch.bold !== l.bold) {
+    l.bold = patch.bold;
+    l.own = null;
+  }
+  if (patch.italic !== undefined && patch.italic !== l.italic) {
+    l.italic = patch.italic;
+    l.own = null;
+  }
+  if (patch.color) {
+    const c = patch.color.map((v) => Math.min(1, Math.max(0, v))) as [number, number, number];
+    if (c.some((v, k) => Math.abs(v - l.color[k]) > 1e-3)) {
+      l.color = c;
+      l.paint = null;
+    }
+  }
+  if (patch.size !== undefined && Number.isFinite(patch.size))
+    l.size = Math.min(400, Math.max(1, patch.size));
+  if (patch.script === "super") [l.size, l.rise] = [0.65 * main, 0.35 * main];
+  else if (patch.script === "sub") [l.size, l.rise] = [0.65 * main, -0.15 * main];
+  else if (patch.script === "none") [l.size, l.rise] = [main, 0];
+  return l;
+}
+
+/** `spans` with `patch` applied to the units in [start, end). */
+function formatSpans(
+  spans: SpanView[],
+  n: number,
+  start: number,
+  end: number,
+  patch: (l: RunLook) => RunLook,
+): SpanView[] {
+  if (spans.length === 0) return spans;
+  if (n === 0) return spans.map((s) => ({ ...s, look: patch(s.look) }));
+  const looks = unitLooks(spans, n);
+  // One new look per old one, so equal neighbours merge.
+  const done = new Map<RunLook, RunLook>();
+  for (let i = start; i < end && i < n; i++) {
+    const l = looks[i];
+    let p = done.get(l);
+    if (!p) done.set(l, (p = patch(l)));
+    looks[i] = p;
+  }
+  return toSpans(looks, looks[0]);
+}
+
+/** The fields ParaBar shows, and how near two values must be to count as the same. */
+const LOOK_FIELDS: [keyof RunLook, number][] = [
+  ["family", 0],
+  ["bold", 0],
+  ["italic", 0],
+  ["size", 0.01],
+  ["color", 1e-3],
+  ["rise", 0.01],
+];
+const sameField = (a: unknown, b: unknown, tol: number): boolean =>
+  Array.isArray(a) && Array.isArray(b)
+    ? a.length === b.length && a.every((v, k) => sameField(v, b[k], tol))
+    : typeof a === "number" && typeof b === "number"
+      ? Math.abs(a - b) <= tol
+      : a === b;
 /** `para_open` is refused for a while when the page is being read (OCR): tries and the wait between. */
 const OPEN_TRIES = 8;
 const OPEN_WAIT = 400;
@@ -155,6 +293,18 @@ interface Live {
   seq: number;
   drawnSeq: number;
   out: Out | null;
+  /** The request out, settled once it is answered (a commit waits for it). */
+  flight: Promise<void> | null;
+  /** Steps not yet sent: text-only steps collapse, formats never do. */
+  queue: LiveStep[];
+  /** The text's looks as the engine keeps them, followed here for each
+   * change (the newest answer puts them right), and the text they are for. */
+  spans: SpanView[];
+  spansText: string;
+  /** The look set at the caret with nothing selected. */
+  typing: Typing | null;
+  /** The newest answer's spans (a test hook). */
+  answered: SpanView[] | null;
   /** Changed since the request out was sent. */
   dirty: boolean;
   /** Changes so far, and those not yet drawn (number, time). */
@@ -210,6 +360,8 @@ export class TextEdits {
   private drawnText: string | null = null;
   /** A paragraph being opened: no outlines meanwhile, and a close waits for it. */
   private opening: Promise<void> | null = null;
+  /** Told when the selection's look may have changed (ParaBar). */
+  private watchers = new Set<() => void>();
 
   constructor(private host: TextEditHost) {}
 
@@ -443,7 +595,28 @@ export class TextEdits {
     area.setSelectionRange(Math.min(a, f), Math.max(a, f), f < a ? "backward" : "forward");
     live.place = { ...to, offset: f };
     live.goal = goal;
+    this.moved(ed);
     this.drawMarks(ed);
+  }
+
+  /** The caret moved: a look set at the caret no longer holds, and the
+   * engine is told (a format with an empty patch). */
+  private moved(ed: Editing) {
+    const live = ed.live;
+    const a = ed.area;
+    if (!live?.typing) return;
+    if (a.selectionStart === a.selectionEnd && a.selectionStart === live.typing.at) return;
+    live.typing = null;
+    const c = focusOf(a);
+    this.push(live, { text: a.value, caret: c, format: { start: c, end: c, patch: {} } });
+    this.send(ed);
+  }
+
+  /** Queues a step: one with only text takes the place of a text-only step before it. */
+  private push(live: Live, step: LiveStep) {
+    const last = live.queue[live.queue.length - 1];
+    if (!step.format && last && !last.format) live.queue[live.queue.length - 1] = step;
+    else live.queue.push(step);
   }
 
   /** The arrow keys, Home and End (Shift extends, Ctrl moves by word):
@@ -559,6 +732,18 @@ export class TextEdits {
     // Under the textarea: it stays last.
     for (const el of marks) layer.insertBefore(el, area);
     live.marks = marks;
+    this.notify();
+  }
+
+  /** Calls `fn` whenever the selection or its look may have changed; returns
+   * the call that stops it. */
+  watch(fn: () => void): () => void {
+    this.watchers.add(fn);
+    return () => this.watchers.delete(fn);
+  }
+
+  private notify() {
+    for (const fn of this.watchers) fn();
   }
 
   /** Waits until no paragraph is being opened. */
@@ -655,6 +840,12 @@ export class TextEdits {
       seq: 0,
       drawnSeq: 0,
       out: null,
+      flight: null,
+      queue: [],
+      spans: open.text === p.text ? p.spans : [],
+      spansText: open.text,
+      typing: null,
+      answered: null,
       dirty: false,
       change: 0,
       waiting: [],
@@ -677,6 +868,15 @@ export class TextEdits {
     this.drawnText = null;
     const change = () => {
       if (this.editing !== ed) return;
+      const text = area.value;
+      const caret = focusOf(area);
+      if (text !== live.spansText) {
+        live.spans = followSpans(live.spansText, text, live.spans, caret, live.typing);
+        live.spansText = text;
+        // The engine takes a look set at the caret with the next change.
+        live.typing = null;
+      }
+      this.push(live, { text, caret });
       live.change++;
       live.waiting.push({ n: live.change, t: performance.now() });
       this.fontNote();
@@ -705,6 +905,7 @@ export class TextEdits {
       )
         return;
       if (live.place?.offset !== focusOf(area)) live.goal = null;
+      this.moved(ed);
       this.drawMarks(ed);
     };
     area.addEventListener("keyup", sync);
@@ -735,8 +936,9 @@ export class TextEdits {
     live.out = out;
     live.size = size;
     this.stats.sent++;
-    const style = Object.keys(ed.style).length ? { ...ed.style } : null;
-    paraLive(this.host.doc(), [step(out.text, style)], out.w, out.h, out.seq)
+    // No steps: laid out as it is (a new size).
+    const steps = live.queue.splice(0);
+    live.flight = paraLive(this.host.doc(), steps, out.w, out.h, out.seq)
       .then(async ({ view, tile }) => {
         const data = tile ? await tile : null;
         if (this.editing !== ed) {
@@ -771,6 +973,12 @@ export class TextEdits {
     live.caret = view.caret;
     live.over = view.over;
     live.subs = view.subs;
+    live.answered = view.spans;
+    // The engine's looks, when nothing was changed since this was sent.
+    if (view.seq === live.seq && live.queue.length === 0 && out.text === ed.area.value) {
+      live.spans = view.spans;
+      live.spansText = out.text;
+    }
     this.fontNote();
     const pending = live.pending;
     if (pending) {
@@ -874,16 +1082,113 @@ export class TextEdits {
     return p;
   }
 
-  /** Changes the open paragraph's look (kept until it is closed). */
+  /** The block's main size: superscript and subscript are set from it. */
+  private mainSize(ed: Editing): number {
+    return ed.style.size ?? ed.para.size;
+  }
+
+  /**
+   * Changes the look of the selection ([selectionStart, selectionEnd)), or
+   * sets the look of text typed at the caret when nothing is selected.
+   * Alignment, and any change while the block is empty or all selected, is
+   * the whole block's. The selection and the focus stay.
+   */
   restyle(patch: ParaStylePatch) {
     const ed = this.editing;
     if (!ed) return;
-    ed.style = { ...ed.style, ...patch };
+    const live = ed.live;
+    const area = ed.area;
+    const { align, ...rest } = patch;
+    // The block's own look takes all but a script.
+    const plain: ParaStylePatch = { ...rest };
+    delete plain.script;
+    if (!live) {
+      // Recognised text on a scan: one look for all of it.
+      ed.style = { ...ed.style, ...patch };
+    } else {
+      const text = area.value;
+      const n = text.length;
+      const caret = focusOf(area);
+      const [start, end] = [area.selectionStart, area.selectionEnd];
+      if (align !== undefined) {
+        ed.style = { ...ed.style, align };
+        this.push(live, { text, caret, format: { start: 0, end: n, patch: { align } } });
+      }
+      if (Object.keys(rest).length > 0) {
+        const main = this.mainSize(ed);
+        if (start === end && n > 0) {
+          // Nothing selected: text typed here takes the look.
+          const base = live.typing?.at === start ? live.typing.look : this.lookBefore(live, start);
+          if (base) live.typing = { at: start, look: patchLook(base, rest, main) };
+        } else {
+          const whole = start === 0 && end === n;
+          let each = rest;
+          if (whole && plain.size !== undefined) {
+            // As the engine: every span's size and rise scale with the block's.
+            const k = plain.size / main;
+            live.spans = formatSpans(live.spans, n, 0, n, (l) => ({
+              ...l,
+              size: l.size * k,
+              rise: l.rise * k,
+            }));
+            each = { ...rest, size: undefined };
+          }
+          live.spans = formatSpans(live.spans, n, start, end, (l) => patchLook(l, each, main));
+          if (whole) ed.style = { ...ed.style, ...plain };
+          live.typing = null;
+        }
+        this.push(live, { text, caret, format: { start, end, patch: rest } });
+      }
+      live.change++;
+      live.waiting.push({ n: live.change, t: performance.now() });
+      this.send(ed);
+    }
     const p = this.shown()!;
-    this.look(ed.area, p);
-    ed.area.dispatchEvent(new Event("input"));
-    ed.area.focus();
+    this.look(area, p);
+    this.fontNote();
+    area.focus();
     this.host.editing(p);
+    this.notify();
+  }
+
+  /** The look of text typed at `at`: the character's before it, at the start the first one's. */
+  private lookBefore(live: Live, at: number): RunLook | null {
+    const s = live.spans;
+    return (at > 0 ? s.find((x) => x.start < at && at <= x.end) : null)?.look ?? s[0]?.look ?? null;
+  }
+
+  /** The look of the selection: the fields all of it shares, and the names
+   * of those that differ. With nothing selected, the look text typed at
+   * the caret takes. */
+  selectionLook(): SelectionLook {
+    const ed = this.editing;
+    if (!ed) return { mixed: [] };
+    const p = this.shown()!;
+    const live = ed.live;
+    const para: Partial<RunLook> = {
+      family: p.family,
+      bold: p.bold,
+      italic: p.italic,
+      size: p.size,
+      color: p.color as [number, number, number],
+      rise: 0,
+    };
+    if (!live || live.spans.length === 0) return { ...para, mixed: [] };
+    const a = ed.area;
+    const [start, end] = [a.selectionStart, a.selectionEnd];
+    let looks: RunLook[];
+    if (start === end) {
+      const l = live.typing?.at === start ? live.typing.look : this.lookBefore(live, start);
+      looks = l ? [l] : [];
+    } else looks = live.spans.filter((s) => s.start < end && s.end > start).map((s) => s.look);
+    if (looks.length === 0) return { ...para, mixed: [] };
+    const out: SelectionLook = { mixed: [] };
+    const first = looks[0];
+    for (const [f, tol] of LOOK_FIELDS) {
+      if (looks.every((l) => sameField(l[f], first[f], tol))) Object.assign(out, { [f]: first[f] });
+      else out.mixed.push(f);
+    }
+    return out;
   }
 
   /**
@@ -922,7 +1227,6 @@ export class TextEdits {
         }),
       );
     }
-    if (ed.para.mixed) parts.push(t("etext.mixed"));
     let text = parts.join(" · ");
     if (ed.para.scan) text = t("etext.scan");
     ed.note.textContent = text;
@@ -933,20 +1237,6 @@ export class TextEdits {
   barBlur(to: EventTarget | null) {
     const ed = this.editing;
     if (ed && to !== ed.area && !inBar(to)) void this.finish();
-  }
-
-  /** The look changes the reader made, against the paragraph's own. */
-  private styleChange(ed: Editing): ParaStylePatch | null {
-    const p = ed.para;
-    const s = ed.style;
-    const style: ParaStylePatch = {};
-    if (s.family !== undefined && s.family !== p.family) style.family = s.family;
-    if (s.bold !== undefined && s.bold !== p.bold) style.bold = s.bold;
-    if (s.italic !== undefined && s.italic !== p.italic) style.italic = s.italic;
-    if (s.size !== undefined && Math.abs(s.size - p.size) > 1e-3) style.size = s.size;
-    if (s.align !== undefined && s.align !== p.align) style.align = s.align;
-    if (s.color && s.color.some((v, k) => Math.abs(v - p.color[k]) > 1e-3)) style.color = s.color;
-    return Object.keys(style).length > 0 ? style : null;
   }
 
   /** Runs `close` as the editor's close: `busy` until it settles, and
@@ -977,7 +1267,6 @@ export class TextEdits {
     const live = ed.live;
     const base = live ? live.base : ed.para.text;
     const sameText = text === base.replace(/\s+$/, "");
-    const style = this.styleChange(ed);
     const doc = this.host.doc();
     if (!live) {
       // Recognised text on a scan: covered and written again.
@@ -991,8 +1280,12 @@ export class TextEdits {
     }
     return this.closeWith(async () => {
       try {
+        // The steps sent before go first.
+        await live.flight;
+        const final = sameText ? base : text;
+        const steps = [...live.queue, { text: final, caret: Math.min(focusOf(ed.area), final.length) }];
         // Always sent: the block is closed either way (no undo step when nothing changed).
-        const c = await paraCommit(doc, [step(sameText ? base : text, style)], (c) => this.host.changed(c));
+        const c = await paraCommit(doc, steps, (c) => this.host.changed(c));
         this.forget([ed.page]);
         this.host.changed(c);
         // The page is drawn again under it meanwhile.
@@ -1072,6 +1365,11 @@ export class TextEdits {
   /** User space to page fractions for the open paragraph. */
   get toFrac(): number[] | null {
     return this.editing?.live?.toFrac ?? null;
+  }
+
+  /** The newest answer's looks (a test hook). */
+  get answerSpans(): SpanView[] | null {
+    return this.editing?.live?.answered ?? null;
   }
 
   /** The text of the snippet drawn last (a test hook). */

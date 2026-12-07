@@ -1,10 +1,13 @@
 <script lang="ts">
-  // The look of the paragraph open in "Edit text": font, size, bold,
-  // italic, colour and alignment. Changes show in the editor at once and
-  // are saved with its text when it closes (one undo step). Focus in these
-  // controls keeps the paragraph open; buttons never take it.
+  // The look of the text chosen in the paragraph open in "Edit text": font,
+  // size, bold, italic, colour, superscript and subscript (of the text typed
+  // at the caret when nothing is chosen), and the paragraph's alignment.
+  // Each control shows the look all the chosen text shares, and nothing
+  // pressed (or an empty field) when it differs. Changes show in the editor
+  // at once and are saved with its text when it closes (one undo step).
+  // Focus in these controls keeps the paragraph open; buttons never take it.
   import type { ParagraphView, ParaStylePatch } from "./api";
-  import type { TextEdits } from "./textedit";
+  import type { SelectionLook, TextEdits } from "./textedit";
   import { t } from "./i18n.svelte";
 
   interface Props {
@@ -25,11 +28,30 @@
     [0.15, 0.4, 0.8],
     [0.45, 0.2, 0.65],
   ];
+  // Built in code: the characters themselves could be lost in a file.
+  const SUPER = "x" + String.fromCharCode(0xb2);
+  const SUB = "x" + String.fromCharCode(0x2082);
+  // The selection's look, read again whenever the selection or its look changes.
+  let look: SelectionLook = $state.raw({ mixed: [] });
+  $effect(() => {
+    // The paragraph as last restyled counts too.
+    void para;
+    look = edits.selectionLook();
+    return edits.watch(() => (look = edits.selectionLook()));
+  });
+  const has = (f: string) => !look.mixed.includes(f);
+  const bold = $derived(has("bold") && look.bold === true);
+  const italic = $derived(has("italic") && look.italic === true);
+  const rise = $derived(has("rise") ? (look.rise ?? 0) : 0);
+  const family = $derived(has("family") ? (look.family ?? "") : "");
+  const size = $derived(
+    has("size") && look.size !== undefined ? String(Math.round(look.size * 10) / 10) : "",
+  );
   const css = (c: number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(" ")})`;
   const same = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]) < 0.01);
-  // The paragraph's family is offered even when it is not in the list.
+  // The selection's family is offered even when it is not in the list.
   const families = $derived(
-    fonts.some(([f]) => f === para.family) ? fonts : [[para.family, false], ...fonts],
+    family === "" || fonts.some(([f]) => f === family) ? fonts : [[family, false], ...fonts],
   );
   const set = (s: ParaStylePatch) => edits.restyle(s);
   const keep = (e: MouseEvent) => e.preventDefault();
@@ -43,7 +65,7 @@
 >
   <select
     class="font"
-    value={para.family}
+    value={family}
     title={t("item.font")}
     aria-label={t("item.font")}
     onchange={(e) => set({ family: e.currentTarget.value })}
@@ -58,7 +80,7 @@
     min="4"
     max="400"
     step="0.5"
-    value={Math.round(para.size * 10) / 10}
+    value={size}
     title={t("item.size")}
     aria-label={t("item.size")}
     onchange={(e) => {
@@ -67,28 +89,46 @@
     }}
   />
   <button
-    class:active={para.bold}
-    aria-pressed={para.bold}
+    class:active={bold}
+    aria-pressed={bold}
     title={t("item.bold")}
     onmousedown={keep}
-    onclick={() => set({ bold: !para.bold })}
+    onclick={() => set({ bold: !bold })}
   >
     <b>B</b>
   </button>
   <button
-    class:active={para.italic}
-    aria-pressed={para.italic}
+    class:active={italic}
+    aria-pressed={italic}
     title={t("item.italic")}
     onmousedown={keep}
-    onclick={() => set({ italic: !para.italic })}
+    onclick={() => set({ italic: !italic })}
   >
     <i>I</i>
+  </button>
+  <button
+    class:active={rise > 0}
+    aria-pressed={rise > 0}
+    title={t("para.super")}
+    onmousedown={keep}
+    onclick={() => set({ script: rise > 0 ? "none" : "super" })}
+  >
+    {SUPER}
+  </button>
+  <button
+    class:active={rise < 0}
+    aria-pressed={rise < 0}
+    title={t("para.sub")}
+    onmousedown={keep}
+    onclick={() => set({ script: rise < 0 ? "none" : "sub" })}
+  >
+    {SUB}
   </button>
   <span class="swatches" role="group" aria-label={t("item.textColor")}>
     {#each COLORS as c (c.join())}
       <button
         class="swatch"
-        class:active={same(para.color, c)}
+        class:active={has("color") && !!look.color && same(look.color, c)}
         style:background={css(c)}
         title={t("item.textColor")}
         aria-label={css(c)}
