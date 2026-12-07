@@ -318,6 +318,10 @@ pub(crate) fn own_ops(
             }
         }
     }
+    // Tz outlives ET: the next text object on the page assumes 100.
+    if (state.h_scale - 1.0).abs() > 1e-3 {
+        ops.push_str("100 Tz\n");
+    }
     ops.push_str("ET\n");
     (ops, blocks)
 }

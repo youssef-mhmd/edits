@@ -2667,6 +2667,39 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_narrow_end_does_not_squeeze_the_next_edit() {
+        // Two paragraphs that each end narrow; whichever is written second
+        // starts at full width.
+        let src = b"BT /F1 10 Tf 72 700 Td (Wide words first ) Tj 80 Tz (narrow end) Tj 100 Tz ET \
+            BT /F1 10 Tf 72 600 Td (Second words here ) Tj 80 Tz (narrow too) Tj 100 Tz ET";
+        let path = temp("text-tz-two.pdf", &pdf_with(src, HELV));
+        let before: Vec<(String, f32, f32)> = glyphs_of(&path).into_iter().filter(|g| !g.0.trim().is_empty()).collect();
+        let mut s = crate::Session::open(&path).unwrap();
+        let paras = s.paragraphs(0).unwrap();
+        assert_eq!(paras.len(), 2, "{:?}", paras.iter().map(|p| &p.text).collect::<Vec<_>>());
+        let mut edits = Vec::new();
+        for p in &paras {
+            let (e, set) = s.block_for(0, &p.id, &p.text, None, |e| e.force = true);
+            assert!(set.own.is_some());
+            edits.push(e);
+        }
+        s.text_lists.push(Arc::new(edits));
+        let mut order = s.order().to_vec();
+        order[0].text = Some(s.text_lists.len() as u32 - 1);
+        s.set_order(order).unwrap();
+        let out = path.with_file_name("text-tz-two-saved.pdf");
+        s.save(&out).unwrap();
+        let after: Vec<(String, f32, f32)> = glyphs_of(&out).into_iter().filter(|g| !g.0.trim().is_empty()).collect();
+        assert_eq!(after.len(), before.len());
+        for b in &before {
+            assert!(
+                after.iter().any(|a| a.0 == b.0 && (a.1 - b.1).abs() < 0.01 && (a.2 - b.2).abs() < 0.01),
+                "{b:?} not drawn in place"
+            );
+        }
+    }
+
     /// Helvetica-Bold with l-slash at code 128 (Helvetica has none).
     const HELV_BOLD_L: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding << /Type /Encoding \
         /BaseEncoding /WinAnsiEncoding /Differences [128 /lslash] >> >>";
