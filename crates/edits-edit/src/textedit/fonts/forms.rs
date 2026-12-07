@@ -218,7 +218,6 @@ pub struct FormTable {
     marks: HashMap<char, u32>,
     /// A mark's origin from its letter's first glyph, by the letter, its
     /// form and the mark.
-    #[allow(dead_code)] // read by `shape` (next task)
     mark_offsets: HashMap<(char, Form, char), (f32, f32)>,
 }
 
@@ -296,25 +295,214 @@ impl FormTable {
         (!empty).then_some(t)
     }
 
-    // The lookups below are read by the own path's shaping (next task).
-    #[allow(dead_code)]
     pub fn entry(&self, letter: char, form: Form) -> Option<&FormEntry> {
         self.letters.get(&(letter, form))
     }
 
-    #[allow(dead_code)]
     pub fn lam_alef(&self, alef: char, form: Form) -> Option<&FormEntry> {
         self.lam_alef.get(&(alef, form))
     }
 
-    #[allow(dead_code)]
     pub fn mark(&self, mark: char) -> Option<u32> {
         self.marks.get(&mark).copied()
     }
 
-    #[allow(dead_code)]
     pub fn mark_offset(&self, letter: char, form: Form, mark: char) -> Option<(f32, f32)> {
         self.mark_offsets.get(&(letter, form, mark)).copied()
+    }
+
+    /// `word` (logical order) as this font draws it: glyphs in visual
+    /// order with their places, the advance, and each cluster's edges for
+    /// the caret. Joining letters take the forms the page showed (lam-alef
+    /// as the ligature when learned, else as two letters), marks their
+    /// learned offsets or the centre of their ink (`mark_ink`, a share of
+    /// the size from the origin) over their letter, and other characters
+    /// their code in `chars` (brackets mirrored at right-to-left levels).
+    /// `widths` gives a code's width as a share of the size. None when any
+    /// piece is missing: the word then falls back whole.
+    #[allow(dead_code)] // called by the own path's layout (task 5)
+    pub fn shape(
+        &self,
+        word: &str,
+        chars: &HashMap<char, u32>,
+        widths: &dyn Fn(u32) -> f32,
+        mark_ink: &dyn Fn(u32) -> Option<(f32, f32)>,
+    ) -> Option<Shaped> {
+        use unicode_bidi::{BidiInfo, Level};
+        let cs: Vec<(usize, char)> = word.char_indices().collect();
+        if cs.is_empty() {
+            return None;
+        }
+        let all: Vec<char> = cs.iter().map(|c| c.1).collect();
+        let fs = forms(&all);
+        let info = BidiInfo::new(word, Some(Level::rtl()));
+        let level_at = |b: usize| info.levels.get(b).map_or(1, |l| l.number());
+        // Clusters in logical order: a base character's index into `cs`,
+        // with the marks (and zero-width joiners) that follow it.
+        let mut clusters: Vec<(usize, Vec<char>)> = Vec::new();
+        for (i, &(_, ch)) in cs.iter().enumerate() {
+            let rides = joining(ch) == Joining::Transparent || matches!(ch, '\u{200C}' | '\u{200D}');
+            if rides {
+                match clusters.last_mut() {
+                    Some(c) => c.1.push(ch),
+                    None if is_mark(ch) || joining(ch) == Joining::Transparent => return None,
+                    None => {}
+                }
+            } else {
+                clusters.push((i, Vec::new()));
+            }
+        }
+        // Drawn pieces in logical order.
+        let mut pieces: Vec<Piece> = Vec::with_capacity(clusters.len());
+        let mut k = 0;
+        while k < clusters.len() {
+            let (i, ref marks) = clusters[k];
+            let (start, ch) = cs[i];
+            let level = level_at(start);
+            // Lam then an alef: the ligature, when the page drew one.
+            if ch == LAM
+                && let Some(&(j, ref alef_marks)) = clusters.get(k + 1)
+                && is_alef(cs[j].1)
+                && let Some(lig) = self.lam_alef(
+                    cs[j].1,
+                    if matches!(fs[i], Some(Form::Medial | Form::Final)) { Form::Final } else { Form::Isolated },
+                )
+            {
+                let mut p = Piece::of(lig, level);
+                // Right to left, the lam is the right half, the alef the left.
+                p.clusters = vec![(start, 0.5, 1.0), (cs[j].0, 0.0, 0.5)];
+                p.add_marks(self, marks, None, (0.5, 1.0), mark_ink)?;
+                p.add_marks(self, alef_marks, None, (0.0, 0.5), mark_ink)?;
+                pieces.push(p);
+                k += 2;
+                continue;
+            }
+            let entry = match fs[i] {
+                Some(form) => self.entry(ch, form).map(|e| (Some(form), e.clone())),
+                None => None,
+            };
+            let (form, entry) = match entry {
+                Some(e) => e,
+                // Not a joining letter (or tatweel the page did not show in
+                // this form): the font's code for it.
+                None if fs[i].is_none() || ch == '\u{640}' => {
+                    let c = if level % 2 == 1 { crate::content::layout::mirror(ch) } else { ch };
+                    let code = *chars.get(&c)?;
+                    (None, FormEntry { glyphs: vec![FormGlyph { code, dx: 0.0, dy: 0.0 }], advance: widths(code) })
+                }
+                None => return None,
+            };
+            let mut p = Piece::of(&entry, level);
+            p.clusters = vec![(start, 0.0, 1.0)];
+            p.add_marks(self, marks, form.map(|f| (ch, f)), (0.0, 1.0), mark_ink)?;
+            pieces.push(p);
+            k += 1;
+        }
+        // Visual order (rule L2): from the highest level down to the lowest
+        // odd one, each run at that level or above is reversed.
+        let mut order: Vec<usize> = (0..pieces.len()).collect();
+        let top = pieces.iter().map(|p| p.level).max().unwrap_or(0);
+        let low = pieces.iter().map(|p| p.level).min().unwrap_or(0) | 1;
+        let mut l = top;
+        while l >= low {
+            let mut a = 0;
+            while a < order.len() {
+                if pieces[order[a]].level < l {
+                    a += 1;
+                    continue;
+                }
+                let mut b = a;
+                while b < order.len() && pieces[order[b]].level >= l {
+                    b += 1;
+                }
+                order[a..b].reverse();
+                a = b;
+            }
+            l -= 1;
+        }
+        let mut out = Shaped { glyphs: Vec::new(), advance: 0.0, edges: Vec::new() };
+        let mut x = 0.0f32;
+        for &n in &order {
+            let p = &pieces[n];
+            for g in &p.glyphs {
+                out.glyphs.push(ShapedGlyph { code: g.code, x: x + g.dx, y: g.dy });
+            }
+            let mut cl = p.clusters.clone();
+            cl.sort_by(|a, b| a.1.total_cmp(&b.1));
+            for (s, f0, f1) in cl {
+                out.edges.push((s, x + f0 * p.advance, x + f1 * p.advance));
+            }
+            x += p.advance;
+        }
+        out.advance = x;
+        let finite = x.is_finite() && out.glyphs.iter().all(|g| g.x.is_finite() && g.y.is_finite());
+        finite.then_some(out)
+    }
+}
+
+/// A word set by `FormTable::shape`: glyphs in visual order, left to
+/// right, and per cluster (a base letter with its marks; a lam-alef
+/// ligature is two) its byte start in the word and its left and right
+/// edges. Places and widths are shares of the size, from the word's left
+/// edge on its baseline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shaped {
+    pub glyphs: Vec<ShapedGlyph>,
+    pub advance: f32,
+    pub edges: Vec<(usize, f32, f32)>,
+}
+
+/// One glyph of a shaped word: its code and its origin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapedGlyph {
+    pub code: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// One drawn piece of a word while it is shaped: a letter (or lam-alef,
+/// or other character) with its marks, glyphs placed from its origin.
+struct Piece {
+    glyphs: Vec<FormGlyph>,
+    advance: f32,
+    level: u8,
+    /// Byte start and the share of the advance each cluster spans.
+    clusters: Vec<(usize, f32, f32)>,
+}
+
+impl Piece {
+    fn of(e: &FormEntry, level: u8) -> Piece {
+        Piece { glyphs: e.glyphs.clone(), advance: e.advance, level, clusters: Vec::new() }
+    }
+
+    /// Adds `marks` over the piece: at the offset learned for `base` (its
+    /// letter and form) when there is one, else with their ink centred
+    /// over the share `span` of the advance, on the baseline. None when a
+    /// mark has no code, or neither offset nor ink. Joiners draw nothing.
+    fn add_marks(
+        &mut self,
+        t: &FormTable,
+        marks: &[char],
+        base: Option<(char, Form)>,
+        span: (f32, f32),
+        mark_ink: &dyn Fn(u32) -> Option<(f32, f32)>,
+    ) -> Option<()> {
+        for &m in marks {
+            if matches!(m, '\u{200C}' | '\u{200D}') {
+                continue;
+            }
+            let code = t.mark(m)?;
+            let (dx, dy) = match base.and_then(|(l, f)| t.mark_offset(l, f, m)) {
+                Some(o) => o,
+                None => {
+                    let (x0, x1) = mark_ink(code)?;
+                    let centre = self.advance * (span.0 + span.1) / 2.0;
+                    (centre - (x0 + x1) / 2.0, 0.0)
+                }
+            };
+            self.glyphs.push(FormGlyph { code, dx, dy });
+        }
+        Some(())
     }
 }
 
@@ -485,6 +673,182 @@ mod tests {
 
     fn code(t: &FormTable, letter: char, form: Form) -> Option<u32> {
         t.entry(letter, form).map(|e| e.glyphs[0].code)
+    }
+
+    const KAF: char = '\u{643}';
+
+    fn one(code: u32, advance: f32) -> FormEntry {
+        FormEntry { glyphs: vec![FormGlyph { code, dx: 0.0, dy: 0.0 }], advance }
+    }
+
+    /// Beh initial (1, 0.3), yeh medial (2, 0.2), teh final (3, 0.4).
+    fn bayt_table() -> FormTable {
+        let mut t = FormTable::default();
+        t.letters.insert((BEH, Form::Initial), one(1, 0.3));
+        t.letters.insert((YEH, Form::Medial), one(2, 0.2));
+        t.letters.insert((TEH, Form::Final), one(3, 0.4));
+        t
+    }
+
+    fn no_chars() -> HashMap<char, u32> {
+        HashMap::new()
+    }
+
+    /// Codes from 40 up are 0.5 wide; no mark has ink.
+    fn shape_with(t: &FormTable, word: &str, chars: &HashMap<char, u32>) -> Option<Shaped> {
+        t.shape(word, chars, &|c| if c >= 40 { 0.5 } else { 0.0 }, &|_| None)
+    }
+
+    fn codes(s: &Shaped) -> Vec<u32> {
+        s.glyphs.iter().map(|g| g.code).collect()
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn a_learned_word_shapes_right_to_left() {
+        let word: String = [BEH, YEH, TEH].iter().collect();
+        let s = shape_with(&bayt_table(), &word, &no_chars()).expect("shaped");
+        assert_eq!(codes(&s), vec![3, 2, 1], "teh leftmost, beh rightmost");
+        let xs: Vec<f32> = s.glyphs.iter().map(|g| g.x).collect();
+        assert!(near(xs[0], 0.0) && near(xs[1], 0.4) && near(xs[2], 0.6), "{xs:?}");
+        assert!(s.glyphs.iter().all(|g| g.y == 0.0));
+        assert!(near(s.advance, 0.9), "{}", s.advance);
+    }
+
+    #[test]
+    fn an_unseen_form_returns_none() {
+        let mut t = bayt_table();
+        t.letters.insert((KAF, Form::Initial), one(4, 0.3));
+        t.letters.insert((TEH, Form::Medial), one(5, 0.3));
+        let word: String = [KAF, TEH, BEH].iter().collect();
+        assert!(shape_with(&t, &word, &no_chars()).is_none(), "beh final is unknown");
+    }
+
+    #[test]
+    fn lam_alef_uses_the_learned_ligature() {
+        let mut t = bayt_table();
+        t.lam_alef.insert((ALEF, Form::Final), one(9, 0.5));
+        t.lam_alef.insert((ALEF, Form::Isolated), one(10, 0.6));
+        // Beh then lam-alef: the lam joins the beh, so the ligature is final.
+        let word: String = [BEH, LAM, ALEF].iter().collect();
+        let s = shape_with(&t, &word, &no_chars()).expect("shaped");
+        assert_eq!(codes(&s), vec![9, 1]);
+        assert!(near(s.glyphs[1].x, 0.5) && near(s.advance, 0.8), "{s:?}");
+        // Two clusters split the ligature: the alef on the left, the lam on
+        // the right; then the beh.
+        assert_eq!(s.edges.len(), 3, "{s:?}");
+        let (a, l, b) = (s.edges[0], s.edges[1], s.edges[2]);
+        assert_eq!((a.0, l.0, b.0), (4, 2, 0));
+        assert!(near(a.1, 0.0) && near(a.2, 0.25) && near(l.1, 0.25) && near(l.2, 0.5), "{s:?}");
+        assert!(near(b.1, 0.5) && near(b.2, 0.8), "{s:?}");
+        let word: String = [LAM, ALEF].iter().collect();
+        assert_eq!(codes(&shape_with(&t, &word, &no_chars()).unwrap()), vec![10]);
+    }
+
+    #[test]
+    fn lam_alef_without_a_ligature_uses_two_forms() {
+        let mut t = FormTable::default();
+        t.letters.insert((LAM, Form::Initial), one(5, 0.3));
+        t.letters.insert((ALEF, Form::Final), one(6, 0.2));
+        let word: String = [LAM, ALEF].iter().collect();
+        let s = shape_with(&t, &word, &no_chars()).expect("shaped");
+        assert_eq!(codes(&s), vec![6, 5]);
+        assert!(near(s.glyphs[1].x, 0.2) && near(s.advance, 0.5), "{s:?}");
+        // Without the alef's final form, nothing.
+        t.letters.remove(&(ALEF, Form::Final));
+        assert!(shape_with(&t, &word, &no_chars()).is_none());
+    }
+
+    #[test]
+    fn stacked_marks_keep_their_learned_offsets() {
+        let mut t = bayt_table();
+        t.letters.insert((SEEN, Form::Medial), one(7, 0.5));
+        t.marks.insert(SHADDA, 20);
+        t.marks.insert(FATHA, 21);
+        t.mark_offsets.insert((SEEN, Form::Medial, SHADDA), (0.1, 0.3));
+        t.mark_offsets.insert((SEEN, Form::Medial, FATHA), (0.15, 0.5));
+        let word: String = [BEH, SEEN, SHADDA, FATHA, TEH].iter().collect();
+        let ink = |c: u32| if c == 21 { Some((0.0, 0.1)) } else { None };
+        let s = t.shape(&word, &no_chars(), &|_| 0.0, &ink).expect("shaped");
+        assert_eq!(codes(&s), vec![3, 7, 20, 21, 1]);
+        let at: Vec<(f32, f32)> = s.glyphs.iter().map(|g| (g.x, g.y)).collect();
+        assert!(near(at[1].0, 0.4) && near(at[2].0, 0.5) && near(at[2].1, 0.3), "{at:?}");
+        assert!(near(at[3].0, 0.55) && near(at[3].1, 0.5), "{at:?}");
+        assert!(near(at[4].0, 0.9) && near(s.advance, 1.2), "{at:?}");
+        assert_eq!(s.edges.len(), 3, "the marks are in the seen's cluster");
+        // A fatha with no learned offset: its ink's centre (0.05) over the
+        // seen's (0.4 + 0.25), on the baseline.
+        t.mark_offsets.remove(&(SEEN, Form::Medial, FATHA));
+        let s = t.shape(&word, &no_chars(), &|_| 0.0, &ink).expect("shaped");
+        assert!(near(s.glyphs[3].x, 0.6) && s.glyphs[3].y == 0.0, "{s:?}");
+        // With no ink either, the word falls back.
+        t.mark_offsets.remove(&(SEEN, Form::Medial, SHADDA));
+        assert!(t.shape(&word, &no_chars(), &|_| 0.0, &ink).is_none());
+        // A mark the table has no code for.
+        let word: String = [BEH, SEEN, '\u{650}', TEH].iter().collect();
+        assert!(t.shape(&word, &no_chars(), &|_| 0.0, &ink).is_none());
+    }
+
+    #[test]
+    fn a_digit_inside_an_arabic_word_uses_the_fonts_code() {
+        let mut t = FormTable::default();
+        t.letters.insert((BEH, Form::Isolated), one(8, 0.3));
+        let two = '\u{662}';
+        let word: String = [BEH, two].iter().collect();
+        assert!(shape_with(&t, &word, &no_chars()).is_none(), "no code for the digit");
+        let chars = HashMap::from([(two, 50)]);
+        let s = shape_with(&t, &word, &chars).expect("shaped");
+        // The digit follows the beh in reading order, so it is on its left.
+        assert_eq!(codes(&s), vec![50, 8]);
+        assert!(near(s.glyphs[1].x, 0.5) && near(s.advance, 0.8), "{s:?}");
+    }
+
+    #[test]
+    fn brackets_in_an_arabic_word_are_mirrored() {
+        let word: String = ['(', BEH, YEH, TEH, ')'].iter().collect();
+        let chars = HashMap::from([('(', 40), (')', 41)]);
+        let s = shape_with(&bayt_table(), &word, &chars).expect("shaped");
+        // The opening bracket is read first, at the right end, drawn with
+        // the code of ")" (which, read right to left, opens).
+        assert_eq!(codes(&s), vec![40, 3, 2, 1, 41]);
+        assert!(near(s.advance, 1.9), "{s:?}");
+    }
+
+    #[test]
+    fn edges_cover_each_cluster_once() {
+        let mut t = bayt_table();
+        t.marks.insert(FATHA, 21);
+        let word: String = [BEH, FATHA, YEH, TEH].iter().collect();
+        let s = t.shape(&word, &no_chars(), &|_| 0.0, &|_| Some((0.0, 0.1))).expect("shaped");
+        let mut starts: Vec<usize> = s.edges.iter().map(|e| e.0).collect();
+        assert_eq!(starts, vec![6, 4, 0], "visual order");
+        starts.sort();
+        assert_eq!(starts, vec![0, 4, 6]);
+        // Side by side, from 0 to the advance.
+        let mut x = 0.0;
+        for &(_, x0, x1) in &s.edges {
+            assert!(near(x0, x) && x1 > x0, "{s:?}");
+            x = x1;
+        }
+        assert!(near(x, s.advance));
+    }
+
+    #[test]
+    fn shaping_odd_words_does_not_panic() {
+        let t = bayt_table();
+        let chars = HashMap::from([(' ', 40)]);
+        for w in ["", "\u{64E}", "\u{64E}\u{628}", "\u{200D}", "\u{628}\u{200C}", "\u{FFFD}", "\u{644}"] {
+            let _ = shape_with(&t, w, &chars);
+        }
+        assert!(shape_with(&t, "", &chars).is_none());
+        let word: String = [BEH, YEH, TEH].iter().collect();
+        assert!(t.shape(&word, &chars, &|_| f32::NAN, &|_| None).is_some(), "entries carry their own advance");
+        let mut t = bayt_table();
+        t.letters.insert((BEH, Form::Initial), one(1, f32::NAN));
+        assert!(shape_with(&t, &word, &chars).is_none(), "a NaN advance");
     }
 
     #[test]
