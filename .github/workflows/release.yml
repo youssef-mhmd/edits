@@ -1,8 +1,10 @@
 name: Release
 
 # Pushing a tag such as v0.1.0 builds the signed installer and the updater
-# manifest (latest.json) and publishes them as a GitHub release. Installed
-# copies see the update straight away (the updater reads releases/latest).
+# manifest (latest.json) as a draft GitHub release, checks the installer's
+# size (PRD 7: at most 60,000,000 bytes), then publishes the release.
+# Installed copies see the update straight away (the updater reads
+# releases/latest). An installer over the cap leaves the release a draft.
 #
 # Repository secrets: TAURI_SIGNING_PRIVATE_KEY (the contents of the
 # updater private key) and, if the key has one, TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
@@ -42,6 +44,13 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: edits ${{ github.ref_name }}
           releaseBody: See docs/release-notes.md for what changed.
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
+      - name: Installer size (PRD 7, at most 60 MB)
+        shell: pwsh
+        run: ./scripts/check-installer-size.ps1
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ github.ref_name }}" --draft=false --latest
