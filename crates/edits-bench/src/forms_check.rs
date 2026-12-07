@@ -1,4 +1,4 @@
-//! `edits-bench forms-check [FILE|DIR...]`: Arabic edited text set in the
+//! `edits-bench arabic-forms-check [FILE|DIR...]`: Arabic edited text set in the
 //! file's own font (M11 stage 5, spec 6). Defaults: the six
 //! `word/ar-report-*.pdf` files and `generated/arabic-mixed.pdf` (the gate),
 //! and the Arabic files in `real` (for information, not gated).
@@ -17,7 +17,8 @@
 //!    visual order, as the file did (marks and dots by their codes only).
 //!    Gate: at least 95% of those words.
 //! 3. **Round trip.** The read-back text of the edited paragraph equals the
-//!    text set, and PDFium's text of the page (the engine's) holds every
+//!    text set exactly (presentation forms as letters, runs of white space
+//!    as one space; nothing else folded), and PDFium's text of the page (the engine's) holds every
 //!    inserted word. Gate: at least 99% of paragraphs, for each.
 //!
 //! One line per paragraph (`file page id words own/total fidelity same/own
@@ -45,6 +46,9 @@ const FIDELITY_GATE: f64 = 0.95;
 const ROUNDTRIP_GATE: f64 = 0.99;
 /// Fewer gated paragraphs than this and the corpus is too small to trust.
 const MIN_PARAGRAPHS: usize = 40;
+/// Of the Arabic words of the paragraphs set again, at least this share must
+/// have reached the own path, or fidelity is measured on too few words.
+const FIDELITY_FLOOR: f64 = 0.80;
 
 /// The files read when none is given, under the corpus: (path, gated).
 const DEFAULTS: [(&str, bool); 8] = [
@@ -89,12 +93,22 @@ fn is_own_word(own: Option<Ref>, w: &[WordGlyph]) -> bool {
     own.is_some() && !w.is_empty() && w.iter().all(|g| !g.edit && g.font == own)
 }
 
-/// What a word draws: its letters' codes left to right, then its marks' codes
-/// in order of code.
-fn signature(w: &[WordGlyph]) -> (Vec<u32>, Vec<u32>) {
+/// What a word draws: its letters' codes left to right, then each mark's
+/// code with the place of the letter nearest to it (an index into the
+/// letters), in order.
+fn signature(w: &[WordGlyph]) -> (Vec<u32>, Vec<(u32, usize)>) {
     let mut bodies: Vec<&WordGlyph> = w.iter().filter(|g| !g.mark).collect();
     bodies.sort_by(|a, b| a.x.total_cmp(&b.x));
-    let mut marks: Vec<u32> = w.iter().filter(|g| g.mark).map(|g| g.code).collect();
+    let mut marks: Vec<(u32, usize)> = w
+        .iter()
+        .filter(|g| g.mark)
+        .map(|m| {
+            let near = (0..bodies.len())
+                .min_by(|&i, &j| (bodies[i].x - m.x).abs().total_cmp(&(bodies[j].x - m.x).abs()))
+                .unwrap_or(0);
+            (m.code, near)
+        })
+        .collect();
     marks.sort_unstable();
     (bodies.iter().map(|g| g.code).collect(), marks)
 }
@@ -159,7 +173,7 @@ fn paragraph_at(lay: &Layout, bbox: [f32; 4]) -> Option<Vec<usize>> {
         .map(|(_, p)| p.lines.clone())
 }
 
-/// Where `got` first differs from `want` (both squashed), as a short note.
+/// Where `got` first differs from `want` (both as `exact` gives them), as a short note.
 fn first_diff(got: &str, want: &str) -> String {
     let (g, w): (Vec<char>, Vec<char>) = (got.chars().collect(), want.chars().collect());
     let at = g.iter().zip(&w).take_while(|(a, b)| a == b).count();
@@ -177,7 +191,14 @@ fn insertion(text: &str, typed: &str) -> (String, usize) {
     (new, text[..at].split_whitespace().count())
 }
 
-/// Text as compared: presentation forms as letters, no white space.
+/// Text as the edits round trip compares it: presentation forms as letters,
+/// runs of white space as one space. Nothing else is folded: marks keep their
+/// order and words keep their spaces.
+fn exact(s: &str) -> String {
+    letters(s).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Text as PDFium's is compared: presentation forms as letters, no white space.
 fn squash(s: &str) -> String {
     letters(s).nfkc().filter(|c| !c.is_whitespace()).collect()
 }
@@ -191,6 +212,9 @@ struct Row {
     /// many of them draw what the file did.
     fid_own: usize,
     fid_same: usize,
+    /// Arabic words in the paragraph set again (all of them, when it was not
+    /// found: they then count as own words that missed).
+    fid_all: usize,
     fid_diffs: Vec<String>,
     /// Why fidelity was not measured.
     fid_note: Option<String>,
@@ -241,12 +265,12 @@ fn measure(cx: &Ctx, page: u32, p: &Paragraph) -> Res<Row> {
         Some(lines) => {
             let toks = tokens(&c, &lay, &lines);
             let got: String = toks.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ");
-            if squash(&got) != squash(&new) {
-                row.rt_text = Some(first_diff(&squash(&got), &squash(&new)));
+            if exact(&got) != exact(&new) {
+                row.rt_text = Some(first_diff(&exact(&got), &exact(&new)));
             }
             for (i, w) in inserted.iter().enumerate() {
                 if let Some(t) = toks.get(first + i)
-                    && squash(&t.text) == squash(w)
+                    && exact(&t.text) == exact(w)
                     && is_own_word(own, &t.glyphs)
                 {
                     row.own += 1;
@@ -274,12 +298,20 @@ fn measure(cx: &Ctx, page: u32, p: &Paragraph) -> Res<Row> {
     let lay = layout(&c);
     let was = layout(&before);
     let (Some(now_lines), Some(was_lines)) = (paragraph_at(&lay, p.bbox), paragraph_at(&was, p.bbox)) else {
-        row.fid_note = Some("paragraph not found".into());
+        // Not found: every Arabic word of it counts as a miss.
+        let n = arabic_words(&p.text).len();
+        row.fid_note = Some(format!("paragraph not found, {n} words count as misses"));
+        row.fid_own = n;
+        row.fid_all = n;
         return Ok(row);
     };
     let (now, was) = (tokens(&c, &lay, &now_lines), tokens(&before, &was, &was_lines));
     for (i, t) in now.iter().enumerate() {
-        if arabic_words(&t.text).is_empty() || !is_own_word(own, &t.glyphs) {
+        if arabic_words(&t.text).is_empty() {
+            continue;
+        }
+        row.fid_all += 1;
+        if !is_own_word(own, &t.glyphs) {
             continue;
         }
         row.fid_own += 1;
@@ -305,6 +337,7 @@ struct Total {
     own: usize,
     fid_own: usize,
     fid_same: usize,
+    fid_all: usize,
     rt_text: usize,
     rt_pdfium: usize,
     errors: usize,
@@ -317,8 +350,10 @@ impl Total {
         self.own += r.own;
         self.fid_own += r.fid_own;
         self.fid_same += r.fid_same;
-        self.rt_text += r.rt_text.is_none() as usize;
-        self.rt_pdfium += r.rt_pdfium.is_none() as usize;
+        self.fid_all += r.fid_all;
+        // A paragraph that could not be measured is not a round trip that passed.
+        self.rt_text += (r.error.is_none() && r.rt_text.is_none()) as usize;
+        self.rt_pdfium += (r.error.is_none() && r.rt_pdfium.is_none()) as usize;
         self.errors += r.error.is_some() as usize;
     }
 
@@ -328,6 +363,7 @@ impl Total {
         self.own += o.own;
         self.fid_own += o.fid_own;
         self.fid_same += o.fid_same;
+        self.fid_all += o.fid_all;
         self.rt_text += o.rt_text;
         self.rt_pdfium += o.rt_pdfium;
         self.errors += o.errors;
@@ -338,7 +374,7 @@ impl Total {
             if b == 0 { "n/a".to_string() } else { format!("{:.1}%", 100.0 * a as f64 / b as f64) }
         };
         format!(
-            "{} paragraphs; own words {}/{} ({}); fidelity {}/{} ({}); round trip text {}/{} ({}), PDFium {}/{} ({}); {} errors",
+            "{} paragraphs; own words {}/{} ({}); fidelity {}/{} ({}), {}/{} Arabic words reached the own path ({}); round trip text {}/{} ({}), PDFium {}/{} ({}); {} errors",
             self.paras,
             self.own,
             self.words,
@@ -346,6 +382,9 @@ impl Total {
             self.fid_same,
             self.fid_own,
             pc(self.fid_same, self.fid_own),
+            self.fid_own,
+            self.fid_all,
+            pc(self.fid_own, self.fid_all),
             self.rt_text,
             self.paras,
             pc(self.rt_text, self.paras),
@@ -371,10 +410,17 @@ impl Total {
         };
         gate("coverage", share(self.own, self.words), COVERAGE_GATE);
         gate("fidelity", share(self.fid_same, self.fid_own), FIDELITY_GATE);
+        gate("fidelity floor (words on the own path)", share(self.fid_own, self.fid_all), FIDELITY_FLOOR);
         gate("round trip (text)", share(self.rt_text, self.paras), ROUNDTRIP_GATE);
         gate("round trip (PDFium)", share(self.rt_pdfium, self.paras), ROUNDTRIP_GATE);
         if self.errors > 0 {
-            out.push(format!("{} paragraphs could not be measured", self.errors));
+            out.push(format!("{} paragraphs or files could not be measured", self.errors));
+        }
+        if self.paras < MIN_PARAGRAPHS {
+            out.push(format!(
+                "only {} gated paragraphs, fewer than {MIN_PARAGRAPHS}: the gate needs a larger Arabic corpus",
+                self.paras
+            ));
         }
         out
     }
@@ -421,24 +467,15 @@ pub fn run(args: &[PathBuf]) -> Res<bool> {
     let _ = std::fs::remove_file(&tmp);
     println!("\ncorpus/files/real, for information (not gated): {}", info.line());
     println!("\nall gated files: {}", gated.line());
-    if gated.paras < MIN_PARAGRAPHS {
-        println!(
-            "NOTE: only {} gated paragraphs, fewer than {MIN_PARAGRAPHS}: the gate needs a larger Arabic corpus",
-            gated.paras
-        );
-    }
     let fails = gated.failures();
-    if fails.is_empty() && gated.paras > 0 {
-        println!("forms-check: PASS");
+    if fails.is_empty() {
+        println!("arabic-forms-check: PASS");
         Ok(true)
     } else {
         for f in &fails {
             println!("FAIL gate: {f}");
         }
-        if gated.paras == 0 {
-            println!("FAIL gate: no paragraphs measured");
-        }
-        println!("forms-check: FAIL");
+        println!("arabic-forms-check: FAIL");
         Ok(false)
     }
 }
@@ -446,7 +483,10 @@ pub fn run(args: &[PathBuf]) -> Res<bool> {
 /// Measures every gated paragraph of one file, printing a line each.
 fn file(engine: &Engine, path: &Path, name: &str, tmp: &Path, total: &mut Total) -> Res<()> {
     let pw = password_for(path).unwrap_or_default();
-    let Ok(s) = Session::open_with_password(path, &pw) else { return Ok(()) };
+    if !path.is_file() {
+        return Err(format!("{} is not a file", path.display()).into());
+    }
+    let s = Session::open_with_password(path, &pw).map_err(|e| format!("the session cannot open it: {e}"))?;
     let before = read(path, &pw)?;
     let n = s.page_count().unwrap_or(0);
     let step = n.div_ceil(MAX_PAGES).max(1);
@@ -547,8 +587,69 @@ mod tests {
         mark.mark = true;
         let a = [glyph(own, false, 3, 30.0), mark.clone(), glyph(own, false, 1, 10.0)];
         let b = [glyph(own, false, 1, 11.0), glyph(own, false, 3, 29.0), mark];
-        assert_eq!(signature(&a), (vec![1, 3], vec![9]));
+        assert_eq!(signature(&a), (vec![1, 3], vec![(9, 0)]));
         assert_eq!(signature(&a), signature(&b));
+    }
+
+    #[test]
+    fn a_mark_moved_to_another_letter_changes_the_signature() {
+        let own = (12, 0);
+        let word = |mark_x: f32| {
+            let mut m = glyph(own, false, 9, mark_x);
+            m.mark = true;
+            vec![glyph(own, false, 1, 10.0), glyph(own, false, 3, 30.0), m]
+        };
+        assert_eq!(signature(&word(11.0)), signature(&word(9.0)));
+        assert_ne!(signature(&word(11.0)), signature(&word(29.0)));
+    }
+
+    #[test]
+    fn the_text_round_trip_is_exact_apart_from_runs_of_white_space() {
+        let (a, b) = ("\u{643}\u{62A}\u{628}", "\u{642}\u{644}\u{645}");
+        assert_eq!(exact(&format!("{a}  {b}\n")), exact(&format!("{a} {b}")));
+        assert_ne!(exact(&format!("{a}{b}")), exact(&format!("{a} {b}")));
+        // Marks keep their order: shadda then fatha is not fatha then shadda.
+        let (x, y) = (format!("{a}\u{651}\u{64E}"), format!("{a}\u{64E}\u{651}"));
+        assert_ne!(exact(&x), exact(&y));
+        // Presentation forms read as the letters they show.
+        assert_eq!(exact("\u{FEDF}\u{FE8E}"), exact("\u{644}\u{627}"));
+    }
+
+    fn passing() -> Total {
+        Total {
+            paras: 50,
+            words: 300,
+            own: 290,
+            fid_own: 280,
+            fid_same: 280,
+            fid_all: 290,
+            rt_text: 50,
+            rt_pdfium: 50,
+            errors: 0,
+        }
+    }
+
+    #[test]
+    fn the_gates_fail_on_small_corpora_errors_and_a_thin_fidelity_sample() {
+        assert!(passing().failures().is_empty());
+        let few = Total { paras: 39, rt_text: 39, rt_pdfium: 39, ..passing() };
+        assert!(few.failures().iter().any(|f| f.contains("fewer than 40")));
+        let err = Total { errors: 1, ..passing() };
+        assert!(!err.failures().is_empty());
+        // 5 of 100 Arabic words on the own path: fidelity 5/5 is not enough.
+        let thin = Total { fid_own: 5, fid_same: 5, fid_all: 100, ..passing() };
+        assert!(thin.failures().iter().any(|f| f.contains("floor")));
+        // Words of a paragraph not found count as misses.
+        let lost = Total { fid_own: 290, fid_same: 200, ..passing() };
+        assert!(lost.failures().iter().any(|f| f.starts_with("fidelity ")));
+    }
+
+    #[test]
+    fn an_errored_paragraph_is_not_a_passed_round_trip() {
+        let mut t = Total::default();
+        t.add(&Row { error: Some("x".into()), ..Default::default() });
+        t.add(&Row::default());
+        assert_eq!((t.paras, t.rt_text, t.rt_pdfium, t.errors), (2, 1, 1, 1));
     }
 
     #[test]
