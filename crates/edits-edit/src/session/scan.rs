@@ -351,6 +351,7 @@ impl Session {
                 orig_style: None,
                 scan: Some(ScanCover { rects: ink_cover(look), background }),
                 spans: Vec::new(),
+                rtl_own: true,
                 hole: false,
                 force: false,
             });
@@ -372,6 +373,7 @@ impl Session {
                     background,
                 }),
                 spans: Vec::new(),
+                rtl_own: true,
                 hole: false,
                 force: false,
             });

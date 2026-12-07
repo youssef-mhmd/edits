@@ -106,6 +106,12 @@ pub struct TextEdit {
     /// from before spans: one look, the style's (`spans_or_style`).
     #[serde(default)]
     pub spans: Vec<Span>,
+    /// Made or changed since right-to-left text may be set in the file's
+    /// font (stage 5). Recovery files from before have none: such a
+    /// right-to-left edit stays on the installed path it was saved with
+    /// until it is changed, so loading it redraws it as it was.
+    #[serde(default)]
+    pub rtl_own: bool,
     /// The block is open for typing (`Session::open_live`): its lines are
     /// taken off the page and nothing is drawn in their place.
     #[serde(skip)]
@@ -200,7 +206,15 @@ impl TextEdit {
             }
         }
         e.spans = if spans.is_empty() { spans } else { spans::merge(spans) };
+        e.changed_from(self);
         e
+    }
+
+    /// Marks this edit as made now (`rtl_own`) when it differs from `old`.
+    fn changed_from(&mut self, old: &TextEdit) {
+        if self.text != old.text || self.style != old.style || self.spans != old.spans {
+            self.rtl_own = true;
+        }
     }
 
     /// This edit given `text`, typed with the caret ending at byte `end` of
@@ -220,6 +234,7 @@ impl TextEdit {
         };
         let end = end.filter(|_| e.text.len() == text.len());
         e.spans = spans::follow_at(&self.text, &spans, &e.text, typing, end);
+        e.changed_from(self);
         e
     }
 
@@ -232,6 +247,7 @@ impl TextEdit {
             return e;
         }
         e.spans = spans::format(&e.text, &self.spans_or_style(), a..b, &f.patch, e.style.size);
+        e.changed_from(self);
         e
     }
 }
@@ -310,7 +326,8 @@ fn may_own(e: &TextEdit) -> bool {
         .orig_style
         .as_ref()
         .is_none_or(|o| o.family == e.style.family && o.bold == e.style.bold && o.italic == e.style.italic);
-    same_face && e.scan.is_none()
+    // A right-to-left edit from before stage 5 keeps the installed path.
+    same_face && e.scan.is_none() && (!e.style.rtl || e.rtl_own)
 }
 
 /// Look `look` of edit `e` may be set in the file's font it names: the
@@ -332,7 +349,22 @@ pub(super) type OwnMap = HashMap<[u32; 3], Arc<OwnFont>>;
 /// Otherwise the installed path sets the whole block. The only place that
 /// chooses.
 fn main_own(owns: &OwnMap, e: &TextEdit) -> Option<Arc<OwnFont>> {
-    e.style.own.and_then(|k| owns.get(&k)).filter(|_| may_own(e) && looks_share(owns, e) >= OWN_SHARE).cloned()
+    e.style
+        .own
+        .and_then(|k| owns.get(&k))
+        .filter(|_| {
+            may_own(e) && looks_share(owns, e) >= OWN_SHARE && (!e.style.rtl || page_words_shape(owns, &e.text))
+        })
+        .cloned()
+}
+
+/// Every word of `text` that the page drew in one of `owns` is set again
+/// by that font's forms. A right-to-left block whose own words the forms
+/// cannot set stays installed, as the file drew it; new words still count
+/// toward `OWN_SHARE` and may fall back.
+fn page_words_shape(owns: &OwnMap, text: &str) -> bool {
+    text.split_whitespace()
+        .all(|w| owns.values().all(|o| !o.forms.as_ref().is_some_and(|t| t.drew(w)) || o.shape(w).is_some()))
 }
 
 /// The share of edit `e`'s new text (white space left out) that the file's
@@ -568,6 +600,32 @@ impl Session {
             PageSrc::Base(n) => Ok((n, slot.text)),
             _ => Err(EditError::Pages("only pages of the file itself have text to edit".into())),
         }
+    }
+
+    /// Each word of a joining script the page at `index` drew wholly in
+    /// one of the file's fonts, with the font's name and whether the forms
+    /// learned from the page set it again (they should set every one).
+    pub fn page_word_shapes(&self, index: u32) -> Result<Vec<(String, String, bool)>, EditError> {
+        let (n, _) = self.base_page_of(index)?;
+        let c = page_content(&self.base, n)?;
+        let lay = self.grouped(index, &c);
+        let mut fonts = OwnFonts::with_lines(&c, &lay.lines);
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for run in c.runs() {
+            let (&StreamId::Page(st), Some(r)) = (&run.src.stream, run.font.dict) else { continue };
+            if !seen.insert(r) {
+                continue;
+            }
+            let Some(own) = fonts.get(&self.base, [st as u32, run.src.ops.start as u32, 0]) else { continue };
+            let Some(t) = own.forms.clone() else { continue };
+            let mut words: Vec<&str> = t.page_words().collect();
+            words.sort_unstable();
+            for w in words {
+                out.push((own.font.name.clone(), w.to_string(), own.shape(w).is_some()));
+            }
+        }
+        Ok(out)
     }
 
     /// The paragraphs on the page at `index`, with the text edited so far.
@@ -894,6 +952,7 @@ impl Session {
                     style: p.style,
                     orig_style: None,
                     scan: None,
+                    rtl_own: true,
                     hole: false,
                     force: false,
                 });
@@ -2031,6 +2090,7 @@ pub(crate) mod tests {
                 orig_style: None,
                 scan: None,
                 spans: vec![],
+                rtl_own: true,
                 hole: false,
                 force: false,
             })
@@ -2326,6 +2386,7 @@ pub(crate) mod tests {
             orig_style: None,
             scan: None,
             spans: vec![Span { end: 3, look: l }, Span { end: 5, look: sup }],
+            rtl_own: true,
             hole: false,
             force: false,
         };
@@ -3012,6 +3073,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_right_to_left_block_whose_page_words_do_not_shape_stays_installed() {
+        use crate::textedit::fonts::forms::Form;
+        let (s, p) = arabic_session("text-own-page-words.pdf", &page_words());
+        // Every page word shapes; a new word the page never drew may fall back.
+        let text = format!("{} {}", page_words(), unseen_word());
+        let (e, owns) = own_edit(&s, &p, &text);
+        assert!(main_own(&owns, &e).is_some(), "new words count toward the share");
+        // The forms forget meem initial: the page's second word no longer shapes.
+        let k = e.style.own.unwrap();
+        let forgot = own_with(&owns[&k], |o| {
+            o.forms = o.forms.as_ref().map(|t| Arc::new(t.without(char::from_u32(0x645).unwrap(), Form::Initial)));
+        });
+        assert!(forgot.shape(&page_word(1)).is_none());
+        let owns: OwnMap = [(k, forgot)].into_iter().collect();
+        assert!(main_own(&owns, &e).is_none(), "a page word that does not shape keeps the block installed");
+    }
+
+    #[test]
     fn a_word_with_an_unseen_form_falls_back_whole() {
         let (s, p) = arabic_session("text-own-arabic-unseen.pdf", &page_words());
         let words: Vec<String> = page_words().split(' ').map(String::from).collect();
@@ -3383,6 +3462,32 @@ pub(crate) mod tests {
         assert_eq!(q.text, new, "in logical order");
         let after = drawn(&out);
         assert!(!after.is_empty() && after.iter().all(|g| !g.2), "in the file's font: {after:?}");
+    }
+
+    #[test]
+    fn a_right_to_left_edit_from_an_older_recovery_file_redraws_as_saved() {
+        let path = plex_page("text-own-recovery.pdf", &format!("{} {}", page_words(), bayt()), 0.0, "", |_, _| {});
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        let new = format!("{} {} {}", page_word(1), page_word(0), bayt());
+        s.set_paragraph_text(0, &p.id, &new).unwrap();
+        let json = serde_json::to_string(&s.recovery().unwrap()).unwrap();
+        assert!(json.contains("\"rtl_own\":true"));
+        let drawn_after = |json: &str, name: &str| {
+            let mut t = crate::Session::open(&path).unwrap();
+            t.restore(serde_json::from_str(json).unwrap()).unwrap();
+            let out = path.with_file_name(name);
+            t.save(&out).unwrap();
+            assert_eq!(para(&crate::Session::open(&out).unwrap(), true).text, new);
+            drawn(&out)
+        };
+        let now = drawn_after(&json, "text-own-recovery-now.pdf");
+        assert!(!now.is_empty() && now.iter().all(|g| !g.2), "made now: in the file's font {now:?}");
+        // Stage 3 and 4 files have no marker: the edit was set installed.
+        let old = json.replace("\"rtl_own\":true,", "").replace(",\"rtl_own\":true", "");
+        assert!(!old.contains("rtl_own"));
+        let then = drawn_after(&old, "text-own-recovery-old.pdf");
+        assert!(!then.is_empty() && then.iter().all(|g| g.2), "as saved: installed {then:?}");
     }
 
     #[test]
