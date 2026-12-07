@@ -383,6 +383,40 @@ Done when: English and mixed pages are recognised, Arabic results are unchanged 
 
 ---
 
+## M14 "Relay": Agent tools from real tasks
+
+Agents' MCP tools made to fit the work agents did with them in real tasks: fewer calls, shorter answers, and reports of what was drawn. From the owner's feedback of six real tasks (2026-12-07). Old calls keep working; new arguments are optional. The one change agents see is that listings are short by default (`full: true` gives 1.1's answers).
+
+- [x] Short output by default: listings leave out rarely needed fields; `full: true` gives everything *(`tests/agent/short.json`; unit tests in `agent::direct`)*
+- [ ] Read many pages in one call: `page_text` takes a page range
+- [ ] `open` gives each page's size
+- [ ] Report what was drawn: boxes after layout, line counts, wrapped and overflow warnings, fit modes
+- [ ] Move or change one item, or move a paragraph, without sending its contents again
+- [ ] Several edits in one call, as one undo step
+- [ ] Find paragraphs and items by their text, since paragraph ids change on saving
+- [ ] Delete actions for text and items
+- [ ] Centre text boxes, items and paragraphs on the page or between the margins
+- [ ] Highlights: one annotation per box
+- [ ] Writer: the allowed node and mark names in the descriptions and errors
+- [ ] Tool descriptions say text is taken literally
+- [ ] Save a copy: the tab stays on its own file
+- [ ] `open` takes PNG and JPEG pictures
+
+Later (not in M14):
+- Open, fill and export Word (.docx) files.
+- Math layout (fractions, subscripts), and math text read in order.
+- Tables on the page: find columns, add or remove one.
+- Fill along lines: spread text over the dotted lines under a heading.
+- Fill a form from a template: one copy per set of values.
+- Find blanks on forms with no fields ("Name: ....").
+- Writer: code blocks, cell backgrounds, keep together and keep with next, edits of one part of a document.
+- OCR on silent documents.
+- `page_text` falls back to OCR on scanned pages.
+- Group questions with their options.
+- Flatten annotations on saving.
+
+---
+
 ## After 1.0
 
 See PRD section 6. First in line: macOS (Apple Silicon) and Linux builds.

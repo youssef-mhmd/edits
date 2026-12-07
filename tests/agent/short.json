@@ -1,0 +1,12 @@
+[
+  {"call": "open", "args": {"path": "${repo}/corpus/files/word/report-calibri.pdf", "silent": true}, "save": "a"},
+  {"call": "paragraphs", "args": {"tab": "${a.tab}", "page": 1}, "save": "p",
+   "expect": {"json": {"page": 1, "paragraphs": {"$lacks": "own_chars", "0": {"id": {"$contains": "."}, "text": {"$contains": " "}}}}}},
+  {"call": "paragraphs", "args": {"tab": "${a.tab}", "page": 1},
+   "expect": {"json": {"paragraphs": {"$lacks": "pdf_font", "8": {"id": "0.464.0", "spans": {"1": {"start": 35, "bold": true}}}}}}},
+  {"call": "paragraphs", "args": {"tab": "${a.tab}", "page": 1, "full": true},
+   "expect": {"json": {"paragraphs": {"$contains": "own_chars", "8": {"mixed": true, "spans": {"1": {"look": {"bold": true}}}}}}}},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/forms/fw4.pdf", "silent": true}, "save": "f"},
+  {"call": "fields", "args": {"tab": "${f.tab}"}, "expect": {"json": {"$lacks": "widgets", "0": {"boxes": {"0": {"page": 1}}}}}},
+  {"call": "fields", "args": {"tab": "${f.tab}", "full": true}, "expect": {"json": {"$contains": "widgets"}}}
+]

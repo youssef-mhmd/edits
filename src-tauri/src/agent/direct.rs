@@ -47,7 +47,7 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
         }
     };
     let a = app.clone();
-    let out = match tool.name {
+    let mut out = match tool.name {
         "info" => {
             let props = crate::document::doc_properties(a.clone(), doc).await?;
             let security = crate::document::security_info(a.clone(), doc).await?;
@@ -132,7 +132,81 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
         "security" => json_of(&crate::document::security_info(a, doc).await?)?,
         other => return Err(format!("`{other}` is not a Rust tool")),
     };
+    if args["full"].as_bool() != Some(true) {
+        shorten(tool.name, &mut out);
+    }
     Ok(Content::Json(out))
+}
+
+/// Listings are short unless the agent asks for `full`: rarely needed fields
+/// go, and so do fields that are null, false or empty (M14).
+fn shorten(tool: &str, v: &mut Value) {
+    let list = match tool {
+        "paragraphs" => v.get_mut("paragraphs"),
+        "objects" => v.get_mut("objects"),
+        "annotations" | "fields" | "links" => Some(v),
+        _ => None,
+    };
+    let Some(Value::Array(list)) = list else { return };
+    for e in list.iter_mut() {
+        let Value::Object(o) = e else { continue };
+        match tool {
+            "paragraphs" => {
+                for k in ["own_chars", "own_words", "pdf_font", "substitute", "spacing", "indent"] {
+                    o.remove(k);
+                }
+                // One look: the paragraph's own fields say it.
+                if o.remove("mixed") != Some(Value::Bool(true)) {
+                    o.remove("spans");
+                } else if let Some(Value::Array(spans)) = o.get_mut("spans") {
+                    spans.iter_mut().for_each(short_span);
+                }
+                // One line: its key is the paragraph's id, its box the paragraph's.
+                if o.get("lines").and_then(Value::as_array).is_some_and(|l| l.len() <= 1) {
+                    o.remove("lines");
+                }
+            }
+            "fields" => {
+                for k in ["obj", "widgets", "font_size", "color", "align"] {
+                    o.remove(k);
+                }
+            }
+            "annotations" => {
+                for k in ["subtype", "modified"] {
+                    o.remove(k);
+                }
+            }
+            _ => {}
+        }
+        compact(o);
+    }
+}
+
+/// A span as `{start, end, family, bold, italic, size, color, rise}`, rise only when raised or lowered.
+fn short_span(s: &mut Value) {
+    let look = s.get("look").cloned().unwrap_or(Value::Null);
+    let mut o = serde_json::Map::new();
+    for k in ["start", "end"] {
+        o.insert(k.into(), s[k].clone());
+    }
+    for k in ["family", "bold", "italic", "size", "color"] {
+        o.insert(k.into(), look[k].clone());
+    }
+    if look["rise"].as_f64().is_some_and(|r| r != 0.0) {
+        o.insert("rise".into(), look["rise"].clone());
+    }
+    compact(&mut o);
+    *s = Value::Object(o);
+}
+
+/// Drops the keys whose value is null, false, an empty string or an empty list.
+fn compact(o: &mut serde_json::Map<String, Value>) {
+    o.retain(|_, v| match v {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        _ => true,
+    });
 }
 
 fn json_of<T: serde::Serialize>(v: &T) -> Result<Value, String> {
@@ -437,6 +511,44 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert!((r[0][0] - 10.0).abs() < 1e-3 && (r[0][2] - 20.0).abs() < 1e-3);
         assert!((r[1][1] - 50.0).abs() < 1e-3 && (r[1][2] - 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn short_paragraphs_leave_out_what_is_rarely_needed() {
+        let look = json!({"pdf_font": "F1", "own": [1, 2, 3], "family": "Arial", "bold": true, "italic": false,
+                          "size": 12.0, "color": [0, 0, 0], "rise": 0.0, "h_scale": 1.0});
+        let mut v = json!({"page": 1, "paragraphs": [
+            {"id": "0.1.0", "text": "a", "rect": [0, 0, 1, 1], "own_chars": "abcdefg", "pdf_font": "F1",
+             "substitute": null, "refused": null, "mixed": false, "edited": false, "bold": false,
+             "spans": [{"start": 0, "end": 1, "look": look}], "lines": [{"key": "0.1.0", "rect": [0, 0, 1, 1]}],
+             "unsure": []},
+            {"id": "0.2.0", "text": "ab", "mixed": true, "refused": "form",
+             "spans": [{"start": 0, "end": 1, "look": look}, {"start": 1, "end": 2, "look": look}],
+             "lines": [{"key": "0.2.0"}, {"key": "0.3.0"}]},
+        ]});
+        let mut full = v.clone();
+        shorten("paragraphs", &mut v);
+        let p = &v["paragraphs"][0];
+        assert_eq!(p, &json!({"id": "0.1.0", "text": "a", "rect": [0, 0, 1, 1]}));
+        let q = &v["paragraphs"][1];
+        assert_eq!(q["refused"], "form");
+        assert_eq!(q["lines"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            q["spans"][1],
+            json!({"start": 1, "end": 2, "family": "Arial", "bold": true, "size": 12.0,
+                                          "color": [0, 0, 0]})
+        );
+        // Other tools' answers are left alone.
+        shorten("items", &mut full);
+        assert_eq!(full["paragraphs"][0]["own_chars"], "abcdefg");
+    }
+
+    #[test]
+    fn short_fields_keep_their_value_and_boxes() {
+        let mut v = json!([{"name": "f", "value": {"State": null}, "obj": [3, 0], "widgets": [{}], "required": false,
+                            "boxes": [{"page": 1, "rect": [0, 0, 1, 1]}], "tooltip": ""}]);
+        shorten("fields", &mut v);
+        assert_eq!(v[0], json!({"name": "f", "value": {"State": null}, "boxes": [{"page": 1, "rect": [0, 0, 1, 1]}]}));
     }
 
     #[test]

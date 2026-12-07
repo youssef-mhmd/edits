@@ -6,6 +6,7 @@
 //
 // steps:
 //   {call: "tool", args: {...}, expect: {ok?: bool, error?: "text", json?: {...subset}, image?: {maxWidth}},
+//    (in json: {$length: n}, {$min: n}, {$max: n}, {$contains: "text"}, {$lacks: "text"} test the value there)
 //    save?: "name", progress?: n (at least n progress notifications), shot?: "file" (page_image saved)}
 //   {ui: {eval | click | log: "js"}}   acts on the window over DevTools
 //   {wait: ms}
@@ -192,6 +193,10 @@ function subset(want, got, path = "") {
       if (!(got >= w)) throw new Error(`${path}: want at least ${w}`);
     } else if (k === "$contains") {
       if (!JSON.stringify(got).includes(w)) throw new Error(`${path}: does not contain ${JSON.stringify(w)}`);
+    } else if (k === "$lacks") {
+      if (JSON.stringify(got).includes(w)) throw new Error(`${path}: contains ${JSON.stringify(w)}`);
+    } else if (k === "$max") {
+      if (!(got <= w)) throw new Error(`${path}: want at most ${w}, got ${JSON.stringify(got)}`);
     } else subset(w, got[k], `${path}.${k}`);
   }
 }

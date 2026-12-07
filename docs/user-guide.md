@@ -108,6 +108,8 @@ If edits is not running, the agent starts it. While an agent is connected, **Age
 
 An agent that only needs to read files, for example to summarise a folder of PDFs, can open them **silently**: no tab opens and your window stays as it is. It can read text, see pages and search them, but not change them. Silent files close when the agent disconnects.
 
+Lists the agent reads, such as a page's paragraphs or a form's fields, are short: they leave out details an agent rarely needs, and fields that are empty or off. The agent can ask for everything with `full`. Agents made for edits 1.1 that read those details need `full`.
+
 While you are typing in a paragraph or text box, the agent's text edits are turned away, and it tries again once you finish. Replacing a file, such as saving over one that exists, needs the agent to ask for it.
 
 ## Save and undo

@@ -59,6 +59,12 @@ const PAGES: Arg = ("pages", "array<integer>", true, "Page numbers, from 1.");
 const AT: Arg =
     ("at", "integer", false, "Where they go: 1 before the first page, page count + 1 (default) after the last.");
 const OVERWRITE: Arg = ("overwrite", "boolean", false, "Allow replacing existing files.");
+const FULL: Arg = (
+    "full",
+    "boolean",
+    false,
+    "Every field, as edits 1.1 gave it. By default rarely needed fields, and fields that are null, false or empty, are left out.",
+);
 
 macro_rules! tool {
     ($name:literal, $route:ident, $long:literal, $desc:literal, [$($arg:expr),* $(,)?]) => {
@@ -166,7 +172,7 @@ static CATALOG: &[Tool] = &[
         ]
     ),
     tool!("outline", Rust, false, "The document's bookmarks, as a tree.", [TAB]),
-    tool!("links", Rust, false, "Links on a page: id, box in points, and where each goes.", [TAB, PAGE]),
+    tool!("links", Rust, false, "Links on a page: id, box in points, and where each goes.", [TAB, PAGE, FULL]),
     tool!(
         "page_image",
         Rust,
@@ -184,22 +190,22 @@ static CATALOG: &[Tool] = &[
         Rust,
         false,
         "Comments and markup: on one page, or the whole document. Ids are for annotation_update.",
-        [TAB, ("page", "integer", false, "Only this page (from 1)."),]
+        [TAB, ("page", "integer", false, "Only this page (from 1)."), FULL]
     ),
-    tool!("fields", Rust, false, "Form fields: name, kind, value, choices and boxes, in tab order.", [TAB]),
+    tool!("fields", Rust, false, "Form fields: name, kind, value, choices and boxes, in tab order.", [TAB, FULL]),
     tool!(
         "paragraphs",
         Rust,
         false,
-        "A page's paragraphs: id, text, box, lines, style and spans (the looks of parts of the text, UTF-16 ranges). Ids are for paragraph_set.",
-        [TAB, PAGE]
+        "A page's paragraphs: id, text, box, lines, style, and spans (looks of parts of the text, UTF-16 ranges) when it has several. Ids are for paragraph_set.",
+        [TAB, PAGE, FULL]
     ),
     tool!(
         "objects",
         Rust,
         false,
         "A page's pictures, drawings and form objects: id, kind, box. Ids are for object_set.",
-        [TAB, PAGE]
+        [TAB, PAGE, FULL]
     ),
     tool!(
         "items",
