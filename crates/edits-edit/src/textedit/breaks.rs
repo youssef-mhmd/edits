@@ -502,10 +502,12 @@ pub(crate) struct OwnWord {
     pub(crate) looks: Vec<u16>,
     pub(crate) pieces: Vec<(f32, Piece)>,
     pub(crate) width: f32,
-    /// (byte offset in `text`, x from the word's start) at each cluster
-    /// boundary, the word's end included; in logical order. In a piece
-    /// set right to left a cluster starts at its right edge.
-    pub(crate) edges: Vec<(usize, f32)>,
+    /// (byte offset in `text`, x from the word's start, whether the
+    /// cluster starting there reads right to left) at each cluster
+    /// boundary, each piece's end and the word's end included; in logical
+    /// order. A cluster read right to left starts at its right edge. Where
+    /// a piece ends and the next starts at one byte, the start comes last.
+    pub(crate) edges: Vec<(usize, f32, bool)>,
     /// The look of the space after the word in the text, when one follows.
     pub(crate) space: Option<u16>,
 }
@@ -533,7 +535,7 @@ impl OwnWord {
         let mut widths: Vec<f32> = Vec::new();
         // Each piece's first byte and its first edge in `edges`.
         let mut starts: Vec<(usize, usize)> = Vec::new();
-        let mut edges: Vec<(usize, f32)> = Vec::new();
+        let mut edges: Vec<(usize, f32, bool)> = Vec::new();
         // Grapheme starts: the caret stops at no other place in own codes.
         let graphemes: Vec<usize> = edits_text::clusters(text).into_iter().map(|r| r.start).collect();
         let look_at = |b: usize| looks.get(b).copied().unwrap_or(0);
@@ -597,19 +599,20 @@ impl OwnWord {
                         let back = if set.rtl { visual_codes(part, &mut placed, &own) } else { Vec::new() };
                         let mut at = x;
                         let first = edges.len();
-                        edges.push((base, x));
+                        edges.push((base, x, false));
                         let mut glyphs = Vec::with_capacity(placed.len());
                         for (i, &(code, kern, start)) in placed.iter().enumerate() {
                             let adv = set.advance(look, &own, code);
-                            let edge = if back.get(i) == Some(&true) { at + adv } else { at };
+                            let rtl = back.get(i) == Some(&true);
+                            let edge = if rtl { at + adv } else { at };
                             if (start > 0 || !back.is_empty()) && graphemes.binary_search(&(base + start)).is_ok() {
-                                edges.push((base + start, edge));
+                                edges.push((base + start, edge, rtl));
                             }
                             glyphs.push(OwnGlyph { code, x: at - x, y: 0.0, kern });
                             at += adv + kern * size;
                         }
                         if back.is_empty() {
-                            edges.push((base + part.len(), at));
+                            edges.push((base + part.len(), at, false));
                         } else {
                             // In logical order: the start is its first code's edge.
                             edges.remove(first);
@@ -618,7 +621,7 @@ impl OwnWord {
                             let last = (0..placed.len()).max_by_key(|&i| placed[i].2).unwrap_or(0);
                             let g = &glyphs[last];
                             let end = if back[last] { x + g.x } else { x + g.x + set.advance(look, &own, g.code) };
-                            edges.push((base + part.len(), end));
+                            edges.push((base + part.len(), end, false));
                         }
                         (Piece::Own { glyphs, actual: None, look }, at - x)
                     }
@@ -665,7 +668,7 @@ fn face_piece(
     part: &str,
     (id, size, h_scale, look): (edits_text::FontId, f32, f32, u16),
     (x, base): (f32, usize),
-    edges: &mut Vec<(usize, f32)>,
+    edges: &mut Vec<(usize, f32, bool)>,
 ) -> (Piece, f32) {
     let rtl = right_to_left(part);
     let (mut glyphs, width) = edits_text::shape_text(part, rtl, size, id);
@@ -682,11 +685,11 @@ fn face_piece(
         e.0 = e.0.min(g.x);
         e.1 = e.1.max(g.x + adv);
     }
-    edges.push((base, x + if rtl { width } else { 0.0 }));
+    edges.push((base, x + if rtl { width } else { 0.0 }, rtl));
     for (&c, &(x0, x1)) in spans.iter().filter(|&(&c, _)| c > 0) {
-        edges.push((base + c, x + if rtl { x1 } else { x0 }));
+        edges.push((base + c, x + if rtl { x1 } else { x0 }, rtl));
     }
-    edges.push((base + part.len(), x + if rtl { 0.0 } else { width }));
+    edges.push((base + part.len(), x + if rtl { 0.0 } else { width }, false));
     (Piece::Face { font: id, size, glyphs, width, rtl, look }, width)
 }
 
@@ -705,7 +708,7 @@ pub(crate) fn shaped_piece(
     set: &Looks,
     look: u16,
     (x, base): (f32, usize),
-    edges: &mut Vec<(usize, f32)>,
+    edges: &mut Vec<(usize, f32, bool)>,
 ) -> (Piece, f32) {
     use unicode_bidi::{BidiClass, bidi_class};
     let size = set.size(look);
@@ -741,18 +744,19 @@ pub(crate) fn shaped_piece(
     };
     let mut end = x;
     for &(b, x0, x1) in &clusters {
-        let (from, to) = if ltr(b) { (x0, x1) } else { (x1, x0) };
-        edges.push((base + at(b), place(from)));
+        let rtl = !ltr(b);
+        let (from, to) = if rtl { (x1, x0) } else { (x0, x1) };
+        edges.push((base + at(b), place(from), rtl));
         end = place(to);
     }
     if clusters.is_empty() {
-        edges.push((base, x));
+        edges.push((base, x, false));
     }
     let width = sh.shaped.advance * sx + off;
     if clusters.is_empty() {
         end = x + width;
     }
-    edges.push((base + part.len(), end));
+    edges.push((base + part.len(), end, false));
     let actual = (!sh.reads_back).then(|| part.to_string());
     (Piece::Own { glyphs, actual, look }, width)
 }
@@ -766,7 +770,7 @@ fn visual_pieces(
     pieces: &mut [(f32, Piece)],
     widths: &[f32],
     starts: &[(usize, usize)],
-    edges: &mut [(usize, f32)],
+    edges: &mut [(usize, f32, bool)],
 ) {
     use unicode_bidi::{BidiInfo, Level};
     let info = BidiInfo::new(text, Some(Level::rtl()));

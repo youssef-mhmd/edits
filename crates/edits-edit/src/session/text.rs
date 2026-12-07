@@ -2995,13 +2995,13 @@ pub(crate) mod tests {
     }
 
     /// Text from code points.
-    fn ar(cs: &[u32]) -> String {
+    pub(crate) fn ar(cs: &[u32]) -> String {
         cs.iter().map(|&c| char::from_u32(c).unwrap()).collect()
     }
 
     /// Kitab, madrasa, bayt: the page's words. Teh is never initial in
     /// them, nor beh final.
-    fn page_words() -> String {
+    pub(crate) fn page_words() -> String {
         [ar(&[0x643, 0x62A, 0x627, 0x628]), ar(&[0x645, 0x62F, 0x631, 0x633, 0x629]), ar(&[0x64A, 0x628, 0x64A, 0x62A])]
             .join(" ")
     }
@@ -3348,7 +3348,7 @@ pub(crate) mod tests {
     }
 
     /// Beh, yeh, teh ("bayt"): beh initial, yeh medial, teh final.
-    fn bayt() -> String {
+    pub(crate) fn bayt() -> String {
         ar(&[0x628, 0x64A, 0x62A])
     }
 
@@ -3356,7 +3356,7 @@ pub(crate) mod tests {
     /// (0: one line), and below it the left-to-right line `ltr` (empty:
     /// none). `fix` may change the content and the fonts before they are
     /// written.
-    fn plex_page(
+    pub(crate) fn plex_page(
         name: &str,
         text: &str,
         width: f32,
@@ -3386,7 +3386,7 @@ pub(crate) mod tests {
     }
 
     /// The page's paragraph that reads right to left (`rtl`) or not.
-    fn para(s: &crate::Session, rtl: bool) -> Paragraph {
+    pub(crate) fn para(s: &crate::Session, rtl: bool) -> Paragraph {
         s.paragraphs(0).unwrap().into_iter().find(|p| p.style.rtl == rtl).expect("the paragraph")
     }
 
@@ -3407,7 +3407,7 @@ pub(crate) mod tests {
     }
 
     /// The own-font lines of `set`.
-    fn own_lines(set: &SetBlock) -> &[crate::textedit::breaks::OwnLine] {
+    pub(crate) fn own_lines(set: &SetBlock) -> &[crate::textedit::breaks::OwnLine] {
         match &set.lines {
             SetLines::Own(lines) => lines,
             SetLines::Installed(_) => panic!("set in installed faces"),

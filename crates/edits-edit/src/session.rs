@@ -53,6 +53,8 @@ pub use protect::{Protection, SecurityInfo};
 pub use redact::Redacted;
 pub use scan::ScanLook;
 pub(crate) use scan::scan_style;
+#[cfg(test)]
+pub(crate) use text::tests::{ar, bayt, own_lines, page_words, para, plex_page};
 pub(crate) use text::{OrigLine, span_views};
 pub use text::{ParaLine, ParaStyle, Paragraph, SpanFormat, SpanView, StylePatch, Substitution, TextEdit};
 

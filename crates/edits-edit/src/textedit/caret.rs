@@ -7,7 +7,7 @@
 use serde::Serialize;
 use unicode_bidi::{BidiInfo, Level};
 
-use super::breaks::OwnLine;
+use super::breaks::{OwnLine, OwnWord};
 use super::write::{SetBlock, SetLines};
 use crate::session::TextEdit;
 
@@ -342,19 +342,23 @@ fn own_stops(line: &OwnLine, k: usize, set: &SetBlock, e: &TextEdit) -> (String,
     let mut at = 0;
     for (j, (wx, word)) in line.words.iter().enumerate() {
         if j > 0 {
-            // The space before the word.
+            // The space before the word: where the line put it in visual
+            // order, else between the two words, whichever side each is on.
             let (px, prev) = &line.words[j - 1];
-            // Between the two words, whichever side each is on.
-            let (x0, x1) = if px <= wx { (px + prev.width, *wx) } else { (wx + word.width, *px) };
+            let (x0, x1) = match line.spaces.get(j - 1).copied().flatten() {
+                Some((sx, w)) => (sx, sx + w),
+                None if px <= wx => (px + prev.width, *wx),
+                None => (wx + word.width, *px),
+            };
             stops.push(Stop { start: at, end: at + 1, x0, x1 });
             at += 1;
         }
-        for pair in word.edges.windows(2) {
-            let ((b0, x0), (b1, x1)) = (pair[0], pair[1]);
-            if b1 > b0 {
-                stops.push(Stop { start: at + b0, end: at + b1, x0: wx + x0.min(x1), x1: wx + x0.max(x1) });
-            }
-        }
+        stops.extend(word_stops(word).into_iter().map(|(b0, b1, x0, x1)| Stop {
+            start: at + b0,
+            end: at + b1,
+            x0: wx + x0,
+            x1: wx + x1,
+        }));
         at += word.text.len();
     }
     // Where the line starts: its first word's left edge, or right edge
@@ -373,6 +377,30 @@ fn own_stops(line: &OwnLine, k: usize, set: &SetBlock, e: &TextEdit) -> (String,
         }
     };
     (line.text.clone(), stops, x)
+}
+
+/// The clusters of own word `word`, in logical order: byte range and left
+/// and right edges from the word's start. A cluster starts at an edge (its
+/// left, or its right when it reads right to left) and ends at the nearest
+/// boundary of the word on its reading side, so a cluster beside a change
+/// of direction (a number before an Arabic comma, a bracket) keeps its own
+/// width.
+fn word_stops(word: &OwnWord) -> Vec<(usize, usize, f32, f32)> {
+    const EPS: f32 = 1e-3;
+    let edges = &word.edges;
+    let bounds: Vec<f32> = edges.iter().map(|e| e.1).chain([0.0, word.width]).collect();
+    let mut out = Vec::with_capacity(edges.len());
+    for (k, &(b0, x, rtl)) in edges.iter().enumerate() {
+        // A start is followed by a later byte; a piece's end is not.
+        let Some(&(b1, ..)) = edges.get(k + 1).filter(|e| e.0 > b0) else { continue };
+        let (x0, x1) = if rtl {
+            (bounds.iter().copied().filter(|&o| o < x - EPS).reduce(f32::max).unwrap_or(x), x)
+        } else {
+            (x, bounds.iter().copied().filter(|&o| o > x + EPS).reduce(f32::min).unwrap_or(x))
+        };
+        out.push((b0, b1, x0, x1));
+    }
+    out
 }
 
 /// The stops of a line set in installed faces (placed as
@@ -587,6 +615,124 @@ mod tests {
             for y in &first {
                 assert_eq!(order(x, y), order(y, x).reverse(), "{x:?} {y:?}");
             }
+        }
+    }
+
+    // Right-to-left own lines (M11 stage 5).
+
+    /// Kaf, teh, beh ("kataba"): kaf initial, teh medial, beh final.
+    fn kataba() -> String {
+        crate::session::ar(&[0x643, 0x62A, 0x628])
+    }
+
+    /// A Plex page whose right-to-left paragraph shows every form of
+    /// `text`'s words (and a Latin word and digits below), with the paragraph given `text`:
+    /// the edit, its caret stops, its own lines' words (left edge, width,
+    /// text) and whether it is set in the file's own font. `installed`:
+    /// the edit is told it has no own font.
+    fn own_arabic_caret(name: &str, text: &str, installed: bool) -> (Caret, Vec<(f32, f32, String)>, bool) {
+        use crate::session::{bayt, page_words, para, plex_page};
+        let page = format!("{} {} {}\u{60C}", page_words(), bayt(), kataba());
+        let path = plex_page(&format!("{name}.pdf"), &page, 0.0, "abc 1234567890", |_, _| {});
+        let s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        let (e, set) = s.block_for(0, &p.id, text, None, |e| {
+            if installed {
+                e.style.own = None;
+            }
+        });
+        let own = matches!(set.lines, SetLines::Own(_));
+        let words = if own {
+            crate::session::own_lines(&set)
+                .iter()
+                .flat_map(|l| l.words.iter().map(|(x, w)| (*x, w.width, w.text.clone())))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (caret_of(&set, &e), words, own)
+    }
+
+    /// The word of `words` (in logical order, one space apart) holding
+    /// UTF-16 offset `u` of their text.
+    fn word_at(words: &[(f32, f32, String)], u: f32) -> Option<&(f32, f32, String)> {
+        let mut at = 0.0;
+        for w in words {
+            let n = w.2.encode_utf16().count() as f32;
+            if u >= at && u < at + n {
+                return Some(w);
+            }
+            at += n + 1.0;
+        }
+        None
+    }
+
+    #[test]
+    fn caret_stops_in_an_own_arabic_line_run_right_to_left() {
+        let text = format!("{} {}", crate::session::bayt(), kataba());
+        let (caret, words, own) = own_arabic_caret("caret-own-arabic", &text, false);
+        assert!(own, "set in the file's font");
+        assert!(caret.rtl);
+        assert_eq!(caret.lines.len(), 1, "{caret:?}");
+        let line = &caret.lines[0];
+        assert_eq!(starts(line), vec![6, 5, 4, 3, 2, 1, 0], "right to left: {line:?}");
+        assert!(line.clusters.iter().all(|c| c[4] == 1.0), "{line:?}");
+        assert!(line.clusters.windows(2).all(|w| w[0][3] <= w[1][2] + 0.01), "side by side: {line:?}");
+        for c in &line.clusters {
+            assert!(c[2] < c[3], "{c:?}");
+            if let Some((x, w, t)) = word_at(&words, c[0]) {
+                assert!(c[2] >= x - 0.01 && c[3] <= x + w + 0.01, "{c:?} inside {t:?} at {x}..{}", x + w);
+            }
+        }
+        // The line starts at its first word's right edge.
+        let first = line.clusters.iter().find(|c| c[0] == 0.0).unwrap();
+        assert!((first[3] - line.x).abs() < 0.01, "{line:?}");
+    }
+
+    #[test]
+    fn a_number_in_an_own_arabic_line_has_a_left_to_right_level() {
+        let text = format!("{} 123 {}", crate::session::bayt(), kataba());
+        let (caret, words, own) = own_arabic_caret("caret-own-number", &text, false);
+        assert!(own, "set in the file's font");
+        let line = &caret.lines[0];
+        // Kataba, the number left to right, then bayt.
+        assert_eq!(starts(line), vec![10, 9, 8, 7, 4, 5, 6, 3, 2, 1, 0], "{line:?}");
+        for c in &line.clusters {
+            let want = if (4.0..7.0).contains(&c[0]) { 2.0 } else { 1.0 };
+            assert_eq!(c[4], want, "{c:?}");
+            if let Some((x, w, t)) = word_at(&words, c[0]) {
+                assert!(c[2] >= x - 0.01 && c[3] <= x + w + 0.01, "{c:?} inside {t:?} at {x}..{}", x + w);
+            }
+        }
+        assert!(line.clusters.windows(2).all(|w| w[0][3] <= w[1][2] + 0.01), "side by side: {line:?}");
+    }
+
+    #[test]
+    fn own_and_installed_arabic_stops_agree_in_order() {
+        use crate::session::bayt;
+        for (k, text) in [
+            format!("{} {}", bayt(), kataba()),
+            format!("{} 123 {}", bayt(), kataba()),
+            format!("{} abc {} 123 {}", kataba(), bayt(), kataba()),
+            // Two Latin words together: the spaces either side of them are
+            // not where their logical neighbours are.
+            format!("{} abc 123 {}", kataba(), bayt()),
+            // A number with an Arabic comma after it: the comma on its left.
+            format!("{} 2026\u{60C} {}", bayt(), kataba()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (own, _, is_own) = own_arabic_caret(&format!("caret-agree-own-{k}"), text, false);
+            let (inst, _, is_own_too) = own_arabic_caret(&format!("caret-agree-inst-{k}"), text, true);
+            assert!(is_own && !is_own_too, "{text:?}");
+            assert_eq!(own.lines.len(), 1, "{own:?}");
+            assert_eq!(inst.lines.len(), 1, "{inst:?}");
+            let levels = |l: &CaretLine| l.clusters.iter().map(|c| c[4] as u32).collect::<Vec<_>>();
+            assert_eq!(starts(&own.lines[0]), starts(&inst.lines[0]), "{text:?}: {own:?} {inst:?}");
+            assert_eq!(levels(&own.lines[0]), levels(&inst.lines[0]), "{text:?}");
+            let line = &own.lines[0];
+            assert!(line.clusters.windows(2).all(|w| w[0][3] <= w[1][2] + 0.01), "side by side: {line:?}");
         }
     }
 
