@@ -112,25 +112,50 @@ impl super::FontSource for OwnSource {
     }
 }
 
+/// Own fonts read from the base file, kept by the session across calls
+/// (`OwnFonts::cached`): by base page, font object, resource name and
+/// horizontal scale, which is all an `OwnFont` depends on. The base file
+/// does not change between saves; the session starts it again when it does.
+#[derive(Default)]
+pub(crate) struct OwnCache {
+    fonts: std::sync::Mutex<HashMap<OwnKey, Option<Arc<OwnFont>>>>,
+}
+
+/// An `OwnCache` entry's key: base page, font object, resource name and
+/// horizontal scale (its bits).
+type OwnKey = (u32, Ref, Vec<u8>, u32);
+
+impl OwnCache {
+    /// How many fonts are kept (for tests).
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.fonts.lock().map_or(0, |m| m.len())
+    }
+}
+
 /// The page's fonts by the glyphs that were drawn in them, read once each,
-/// and the page's lines (the caller's, or laid out once when a font draws
-/// Arabic).
+/// and the page's lines (laid out once when a font draws Arabic). Forms are
+/// always learned from the page's own layout (`layout(c).lines`), so a font
+/// is the same whoever reads it first.
 pub(crate) struct OwnFonts<'a> {
     pub(crate) c: &'a PageContent,
     pub(crate) read: HashMap<Ref, Option<Arc<OwnFont>>>,
-    lines: Option<std::borrow::Cow<'a, [Line]>>,
+    lines: Option<Vec<Line>>,
+    /// The session's cache and the page's number in the base file.
+    cache: Option<(&'a OwnCache, u32)>,
 }
 
 impl<'a> OwnFonts<'a> {
+    /// The page's fonts read without the session's cache (for tests).
+    #[cfg(test)]
     pub(crate) fn new(c: &'a PageContent) -> Self {
-        OwnFonts { c, read: HashMap::new(), lines: None }
+        OwnFonts { c, read: HashMap::new(), lines: None, cache: None }
     }
 
-    /// As `new`, with the page's lines already laid out (`layout(c).lines`
-    /// or the reader's grouping of them), so learning forms does not lay
-    /// the page out again.
-    pub(crate) fn with_lines(c: &'a PageContent, lines: &'a [Line]) -> Self {
-        OwnFonts { c, read: HashMap::new(), lines: Some(std::borrow::Cow::Borrowed(lines)) }
+    /// As `new` for base page `page` (whose content `c` is), reading fonts
+    /// through the session's `cache`: each is read and learned once.
+    pub(crate) fn cached(c: &'a PageContent, cache: &'a OwnCache, page: u32) -> Self {
+        OwnFonts { c, read: HashMap::new(), lines: None, cache: Some((cache, page)) }
     }
 
     /// The letter forms the page draws in font `r`; the page is laid out
@@ -146,7 +171,7 @@ impl<'a> OwnFonts<'a> {
             return None;
         }
         let c = self.c;
-        let lines = self.lines.get_or_insert_with(|| std::borrow::Cow::Owned(crate::content::layout::layout(c).lines));
+        let lines = self.lines.get_or_insert_with(|| crate::content::layout::layout(c).lines);
         FormTable::learn(c, lines, r).map(Arc::new)
     }
 
@@ -167,6 +192,13 @@ impl<'a> OwnFonts<'a> {
         if let Some(o) = self.read.get(&r) {
             return o.clone();
         }
+        let key = self.cache.map(|(_, page)| (page, r, run.font_key.clone(), (run.state.h_scale as f32).to_bits()));
+        if let (Some((cache, _)), Some(key)) = (self.cache, &key)
+            && let Some(o) = cache.fonts.lock().ok().and_then(|m| m.get(key).cloned())
+        {
+            self.read.insert(r, o.clone());
+            return o;
+        }
         let own = crate::content::program::drawable(f, &run.font).map(|d| {
             let chars = d.chars;
             let (kerns, ligatures) = learn_spacing(c, r);
@@ -186,6 +218,11 @@ impl<'a> OwnFonts<'a> {
                 space: d.space,
             })
         });
+        if let (Some((cache, _)), Some(key)) = (self.cache, key)
+            && let Ok(mut m) = cache.fonts.lock()
+        {
+            m.insert(key, own.clone());
+        }
         self.read.insert(r, own.clone());
         own
     }

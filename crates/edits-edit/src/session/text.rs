@@ -608,8 +608,7 @@ impl Session {
     pub fn page_word_shapes(&self, index: u32) -> Result<Vec<(String, String, bool)>, EditError> {
         let (n, _) = self.base_page_of(index)?;
         let c = page_content(&self.base, n)?;
-        let lay = self.grouped(index, &c);
-        let mut fonts = OwnFonts::with_lines(&c, &lay.lines);
+        let mut fonts = self.own_fonts(&c, n);
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for run in c.runs() {
@@ -634,7 +633,7 @@ impl Session {
         let c = page_content(&self.base, n)?;
         let lay = self.grouped(index, &c);
         let edits = self.text_list(list);
-        let mut fonts = OwnFonts::with_lines(&c, &lay.lines);
+        let mut fonts = self.own_fonts(&c, n);
         let mut out: Vec<Paragraph> = read_paragraphs(&c, &lay)
             .into_iter()
             .map(|(mut p, _)| {
@@ -694,6 +693,13 @@ impl Session {
         let c = page_content(&self.base, n)?;
         let lay = self.grouped(index, &c);
         Ok(read_paragraphs(&c, &lay).into_iter().find(|(p, _)| p.id == id))
+    }
+
+    /// The file's own fonts on base page `n` (whose content `c` is), read
+    /// through the session's cache: each is read and its forms learned once
+    /// until the base file changes.
+    pub(super) fn own_fonts<'a>(&'a self, c: &'a PageContent, n: u32) -> OwnFonts<'a> {
+        OwnFonts::cached(c, &self.own_cache, n)
     }
 
     /// The page's layout with the reader's splits and joins applied.
@@ -913,7 +919,7 @@ impl Session {
         let (edits, at, _) = self.edit_of(index, id, Some(text), style)?;
         let e = &edits[at];
         let c = page_content(&self.base, n)?;
-        let owns = self.owns_of(&mut OwnFonts::new(&c), e);
+        let owns = self.owns_of(&mut self.own_fonts(&c, n), e);
         let set = self.set_block(&c, e, &owns, &mut || [true; 2]);
         Ok(subs_of(&set, e))
     }
@@ -1293,7 +1299,7 @@ impl Session {
         tweak(&mut e);
         let (n, _) = self.base_page_of(index).unwrap();
         let c = page_content(&self.base, n).unwrap();
-        let owns = self.owns_of(&mut OwnFonts::new(&c), &e);
+        let owns = self.owns_of(&mut self.own_fonts(&c, n), &e);
         let set = self.set_block(&c, &e, &owns, &mut || [true; 2]);
         (e, set)
     }
@@ -1319,7 +1325,7 @@ impl Session {
             let mut own_text = String::new();
             // Rectangles covering corrected lines of a scan (drawn first).
             let mut cover = String::new();
-            let mut own_fonts = OwnFonts::new(&c);
+            let mut own_fonts = self.own_fonts(&c, n);
             // The page's /ColorSpace resources: a look's paint in one of them
             // is set again as it is.
             let spaces = self.color_spaces(&out.objects[at].1);
@@ -1567,6 +1573,30 @@ pub(crate) mod tests {
         s.save(&out).unwrap();
         let runs = fonts_of(&out);
         assert!(runs.iter().any(|(k, _)| k.starts_with(FONT_RES)), "{runs:?}");
+    }
+
+    #[test]
+    fn own_fonts_are_read_once_until_the_base_changes() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET";
+        let path = temp("text-own-cache.pdf", &pdf_with(src, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let k = p.style.own.expect("Helvetica is the paragraph's own font");
+        assert_eq!(s.own_cache.len(), 1);
+        let c = page_content(&s.base, 0).unwrap();
+        let a = s.own_fonts(&c, 0).get(&s.base, k).unwrap();
+        let b = s.own_fonts(&c, 0).get(&s.base, k).unwrap();
+        assert!(Arc::ptr_eq(&a, &b), "a second reader reads the font again");
+        assert_eq!(s.own_cache.len(), 1);
+        // A change and its rebuild keep it.
+        let text = p.text.replace("lazy", "sleepy");
+        s.set_paragraph_text(0, &p.id, &text).unwrap();
+        let c = page_content(&s.base, 0).unwrap();
+        assert!(Arc::ptr_eq(&a, &s.own_fonts(&c, 0).get(&s.base, k).unwrap()));
+        // Saving makes the saved file the base: read again from it.
+        let out = path.with_file_name("text-own-cache-saved.pdf");
+        s.save(&out).unwrap();
+        assert_eq!(s.own_cache.len(), 0);
     }
 
     #[test]

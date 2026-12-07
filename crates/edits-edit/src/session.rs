@@ -282,6 +282,9 @@ pub struct Session {
     /// The fields' widget boxes by base page, for grouping text (read when
     /// first asked for).
     field_boxes_cache: std::sync::OnceLock<HashMap<u32, Vec<FieldBox>>>,
+    /// The file's own fonts and the forms learned for them, by base page
+    /// (read when first asked for; `OwnFonts::cached`).
+    own_cache: crate::textedit::fonts::own::OwnCache,
     /// Values given to fields, with their history.
     field_values: BTreeMap<Ref, fields::FieldEntry>,
     /// Annotations and form fields are drawn into the pages.
@@ -345,6 +348,7 @@ impl Session {
             ocr_run: None,
             fields: None,
             field_boxes_cache: std::sync::OnceLock::new(),
+            own_cache: Default::default(),
             field_values: BTreeMap::new(),
             flattened: false,
             layout_changed: false,
@@ -767,6 +771,7 @@ impl Session {
         let len = self.append_to(target)?;
         self.base = open_base(target, self.password.as_bytes())?;
         self.field_boxes_cache = std::sync::OnceLock::new();
+        self.own_cache = Default::default();
         self.path = target.to_path_buf();
         for (id, e) in &mut self.entries {
             if e.alive {

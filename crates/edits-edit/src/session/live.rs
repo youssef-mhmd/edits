@@ -21,7 +21,6 @@ use super::{EditError, Session};
 use crate::content::layout::GlyphRef;
 use crate::content::{Element, PageContent, Paint, page_content};
 use crate::textedit::caret::{Caret, KeptGlyph, caret_with};
-use crate::textedit::fonts::own::OwnFonts;
 use crate::textedit::preview::{SnippetBase, kept_ops, snippet_pdf};
 use crate::textedit::spans::{RunLook, Span, look_of_style, patch_look, utf16_to_byte};
 use crate::textedit::write::{block_ops, block_refs};
@@ -239,7 +238,7 @@ impl Session {
         let content = page_content(&self.base, n)?;
         let by_key = glyph_keys(&content);
         // Read whatever the style: a later change may set it in the file's face again.
-        let owns = self.read_owns(&mut OwnFonts::new(&content), e);
+        let owns = self.read_owns(&mut self.own_fonts(&content, n), e);
         let mut keys: Vec<Vec<u8>> = Vec::new();
         for o in owns.values() {
             if !keys.contains(&o.key) {
