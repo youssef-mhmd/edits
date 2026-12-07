@@ -403,20 +403,34 @@ pub fn shape_text(text: &str, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>
 }
 
 /// Like [`shape_text`] with spans (see [`font_runs`]).
+///
+/// Runs that differ only in their look (a colour) are shaped together, so
+/// joins, ligatures and kerns go across the change; the others are shaped
+/// with the text around them as context, so joining letters at a cut keep
+/// their forms.
 fn shape_spans(text: &str, base: usize, spans: &[FontSpan], rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
-    let mut runs = font_runs(text, base, spans, font);
-    if rtl {
-        runs.reverse();
+    let runs = font_runs(text, base, spans, font);
+    let same = |a: RunFace, b: RunFace| RunFace { look: 0, ..a } == RunFace { look: 0, ..b };
+    let mut groups: FontRuns = Vec::with_capacity(runs.len());
+    for &(s, e, f) in &runs {
+        match groups.last_mut() {
+            Some(g) if g.1 == s && same(g.2, f) => g.1 = e,
+            _ => groups.push((s, e, f)),
+        }
     }
+    if rtl {
+        groups.reverse();
+    }
+    let look_at = |i: usize| runs.iter().find(|r| r.0 <= i && i < r.1).map_or(0, |r| r.2.look);
     let mut glyphs = Vec::new();
     let mut x = 0.0;
-    for (s, e, f) in runs {
-        let (gs, w) = shape_one(&text[s..e], base + s, rtl, size * f.scale, f.font);
+    for (s, e, f) in groups {
+        let (gs, w) = shape_one(&text[s..e], (&text[..s], &text[e..]), base + s, rtl, size * f.scale, f.font);
         glyphs.extend(gs.into_iter().map(|mut g| {
             g.x = x + g.x * f.h_scale;
             g.y += f.rise;
             g.scale = f.scale;
-            g.look = f.look;
+            g.look = look_at(g.cluster - base);
             g.h_scale = f.h_scale;
             g
         }));
@@ -425,12 +439,15 @@ fn shape_spans(text: &str, base: usize, spans: &[FontSpan], rtl: bool, size: f32
     (glyphs, x)
 }
 
-/// `at` is where `text` starts in the text laid out (for [`Glyph::cluster`]).
-fn shape_one(text: &str, at: usize, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
+/// `at` is where `text` starts in the text laid out (for [`Glyph::cluster`]);
+/// `context` is the text before and after it, which shapes it but is not set.
+fn shape_one(text: &str, context: (&str, &str), at: usize, rtl: bool, size: f32, font: FontId) -> (Vec<Glyph>, f32) {
     let f = get(font);
     let scale = size / f.units_per_em;
     let mut buf = UnicodeBuffer::new();
     buf.push_str(text);
+    buf.set_pre_context(context.0);
+    buf.set_post_context(context.1);
     buf.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
     buf.guess_segment_properties();
     let out = rustybuzz::shape(&f.face, &[], buf);
@@ -944,6 +961,27 @@ mod tests {
         // Written at the span's size.
         let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 200.0, &[paint([0.0; 3])])]], "F");
         assert!(ops[0].contains("/F_1 11 Tf") && ops[0].contains("/F 10 Tf"), "{}", ops[0]);
+    }
+
+    #[test]
+    fn a_look_cut_inside_an_arabic_word_keeps_its_joins() {
+        // يكتب with its middle letters in a look of their own.
+        let text = "\u{64A}\u{643}\u{62A}\u{628}";
+        let mid = 2..6;
+        let style = Style { size: 10.0, ..Style::default() };
+        let ids = |l: &Layout| l.lines[0].glyphs.iter().map(|g| g.id).collect::<Vec<u16>>();
+        let plain = layout_runs(text, &[], &style, 0.0);
+        // A colour only: the same glyphs, the middle ones in look 1.
+        let colour = FontSpan { range: mid.clone(), font: DEFAULT_FONT, scale: 1.0, rise: 0.0, look: 1, h_scale: 1.0 };
+        let l = layout_runs(text, &[colour], &style, 0.0);
+        assert_eq!(ids(&l), ids(&plain));
+        for g in &l.lines[0].glyphs {
+            assert_eq!(g.look == 1, mid.contains(&g.cluster), "{g:?}");
+        }
+        // Another size: shaped apart, but with the letters around as context.
+        let small = FontSpan { range: mid, font: DEFAULT_FONT, scale: 0.65, rise: 0.0, look: 1, h_scale: 1.0 };
+        let l = layout_runs(text, &[small], &style, 0.0);
+        assert_eq!(ids(&l), ids(&plain));
     }
 
     #[test]
