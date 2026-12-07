@@ -63,16 +63,24 @@ impl super::FontSource for OwnSource {
 }
 
 /// The page's fonts by the glyphs that were drawn in them, read once each,
-/// and the page's lines (laid out once, when a font draws Arabic).
+/// and the page's lines (the caller's, or laid out once when a font draws
+/// Arabic).
 pub(crate) struct OwnFonts<'a> {
     pub(crate) c: &'a PageContent,
     pub(crate) read: HashMap<Ref, Option<Arc<OwnFont>>>,
-    lines: Option<Vec<Line>>,
+    lines: Option<std::borrow::Cow<'a, [Line]>>,
 }
 
 impl<'a> OwnFonts<'a> {
     pub(crate) fn new(c: &'a PageContent) -> Self {
         OwnFonts { c, read: HashMap::new(), lines: None }
+    }
+
+    /// As `new`, with the page's lines already laid out (`layout(c).lines`
+    /// or the reader's grouping of them), so learning forms does not lay
+    /// the page out again.
+    pub(crate) fn with_lines(c: &'a PageContent, lines: &'a [Line]) -> Self {
+        OwnFonts { c, read: HashMap::new(), lines: Some(std::borrow::Cow::Borrowed(lines)) }
     }
 
     /// The letter forms the page draws in font `r`; the page is laid out
@@ -88,7 +96,7 @@ impl<'a> OwnFonts<'a> {
             return None;
         }
         let c = self.c;
-        let lines = self.lines.get_or_insert_with(|| crate::content::layout::layout(c).lines);
+        let lines = self.lines.get_or_insert_with(|| std::borrow::Cow::Owned(crate::content::layout::layout(c).lines));
         FormTable::learn(c, lines, r).map(Arc::new)
     }
 

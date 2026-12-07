@@ -566,7 +566,7 @@ impl Session {
         let c = page_content(&self.base, n)?;
         let lay = self.grouped(index, &c);
         let edits = self.text_list(list);
-        let mut fonts = OwnFonts::new(&c);
+        let mut fonts = OwnFonts::with_lines(&c, &lay.lines);
         let mut out: Vec<Paragraph> = read_paragraphs(&c, &lay)
             .into_iter()
             .map(|(mut p, _)| {

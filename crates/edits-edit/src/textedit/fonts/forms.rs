@@ -25,7 +25,8 @@ pub enum Joining {
     None,
 }
 
-/// Right-joining letters of the Arabic block.
+/// Right-joining letters of the Arabic blocks (Unicode's ArabicShaping.txt,
+/// joining type R).
 const RIGHT: &[(u32, u32)] = &[
     (0x0622, 0x0625),
     (0x0627, 0x0627),
@@ -42,21 +43,39 @@ const RIGHT: &[(u32, u32)] = &[
     (0x06D2, 0x06D3),
     (0x06D5, 0x06D5),
     (0x06EE, 0x06EF),
+    (0x0759, 0x075B),
+    (0x076B, 0x076C),
+    (0x0771, 0x0771),
+    (0x0773, 0x0774),
+    (0x0778, 0x0779),
+    (0x08AA, 0x08AC),
+    (0x08AE, 0x08AE),
+    (0x08B1, 0x08B2),
+    (0x08B9, 0x08B9),
 ];
 
+/// Letters and signs of the Arabic blocks that join nothing (joining type
+/// U): hamza, high hamza, small waw and yeh, low alef, small Farsi yeh and
+/// the disputed end of ayah.
+const NON_JOINING: &[u32] = &[0x0621, 0x0674, 0x06E5, 0x06E6, 0x08AD, 0x08C9, 0x08E2];
+
+/// How `ch` joins, by Unicode's joining types: letters of U+0620-06FF,
+/// 0750-077F and 08A0-08FF are dual-joining unless listed as right-joining
+/// or non-joining; combining marks are transparent.
 pub fn joining(ch: char) -> Joining {
     let u = ch as u32;
     if u == 0x0640 || u == 0x200D {
         return Joining::Causing;
     }
-    if is_mark(ch) {
+    if NON_JOINING.contains(&u) {
+        return Joining::None;
+    }
+    // Combining marks of Arabic Extended-A that `is_mark` leaves out.
+    if is_mark(ch) || (0x08CA..=0x08D2).contains(&u) {
         return Joining::Transparent;
     }
     if RIGHT.iter().any(|&(a, b)| (a..=b).contains(&u)) {
         return Joining::Right;
-    }
-    if u == 0x0621 || u == 0x0674 {
-        return Joining::None;
     }
     if matches!(u, 0x0620..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF) && ch.is_alphabetic() {
         return Joining::Dual;
@@ -144,6 +163,9 @@ pub struct FormEntry {
 }
 
 impl FormEntry {
+    /// The same glyphs: equal codes, offsets within 1% of the size. Dots
+    /// are placed by the producer's rounding, so a little play is allowed;
+    /// a different dot position is farther than that.
     fn same(&self, o: &FormEntry) -> bool {
         self.glyphs.len() == o.glyphs.len()
             && self
@@ -216,6 +238,9 @@ impl FormTable {
         let mut lam_alef = Tally::new();
         let mut marks = Tally::new();
         let mut offsets = Tally::new();
+        // A mark's offset is compared more tightly than an entry's (0.1% of
+        // the size): it is one number per letter and mark, and the most
+        // common one is the producer's own placement.
         let near = |a: &(f32, f32), b: &(f32, f32)| (a.0 - b.0).abs() < 0.001 && (a.1 - b.1).abs() < 0.001;
         for line in lines {
             if line.invisible || !line.logical.chars().any(|ch| joining(ch) != Joining::None) {
@@ -243,13 +268,14 @@ impl FormTable {
                         letters_t.add((letter, form), u.entry, FormEntry::same);
                     }
                     [i, j] if chars[i].1 == LAM && is_alef(chars[j].1) => {
-                        let form = match own {
-                            Some(f @ (Form::Isolated | Form::Final)) => f,
-                            Some(_) => continue,
-                            None => match forms[i] {
-                                Some(Form::Medial | Form::Final) => Form::Final,
-                                _ => Form::Isolated,
-                            },
+                        // A ligature form (U+FEF5-FEFC) says it; a map that
+                        // names the ligature as lam and alef forms (FEDF FE8E)
+                        // says it by the lam's: joined to the letter before
+                        // (medial), the ligature is final. Without either,
+                        // the lam's neighbours decide.
+                        let form = match own.or(forms[i]) {
+                            Some(Form::Medial | Form::Final) => Form::Final,
+                            _ => Form::Isolated,
                         };
                         for &(m, code, _) in &u.marks {
                             marks.add(m, code, |a, b| a == b);
@@ -291,6 +317,10 @@ impl FormTable {
         self.mark_offsets.get(&(letter, form, mark)).copied()
     }
 }
+
+/// Copies of one glyph closer than this (a share of the size) are one
+/// glyph drawn twice for fake bold.
+const BOLD_COPY: f32 = 0.05;
 
 /// A unit's glyphs as learning reads them.
 struct UnitGlyphs {
@@ -355,12 +385,24 @@ fn read_unit(c: &PageContent, line: &Line, idx: &[usize], font: Ref) -> Option<U
     let mut advance = width(brun, b);
     let mut marks = Vec::new();
     for &(run, g) in &gs {
+        let (dx, dy) = off(g);
+        if !dx.is_finite() || !dy.is_finite() {
+            return None;
+        }
         if g.part {
-            let (dx, dy) = off(g);
-            glyphs.push(FormGlyph { code: g.code, dx, dy });
-            advance = advance.max(width(run, g));
-        } else if let Some(m) = mark_of(g) {
-            marks.push((m, g.code, off(g)));
+            // A dot drawn again a hair away (fake bold) is the same dot.
+            let copy = glyphs[1..]
+                .iter()
+                .any(|o| o.code == g.code && (o.dx - dx).abs() < BOLD_COPY && (o.dy - dy).abs() < BOLD_COPY);
+            if !copy {
+                glyphs.push(FormGlyph { code: g.code, dx, dy });
+                advance = advance.max(width(run, g));
+            }
+        } else if let Some(m) = mark_of(g)
+            && !marks.iter().any(|&(n, code, _)| n == m && code == g.code)
+        {
+            // Once per mark: a copy drawn for fake bold is the same mark.
+            marks.push((m, g.code, (dx, dy)));
         }
     }
     if !advance.is_finite() {
@@ -387,6 +429,7 @@ mod tests {
     const REH: char = '\u{631}';
     const FATHA: char = '\u{64E}';
     const SHADDA: char = '\u{651}';
+    const MEEM: char = '\u{645}';
 
     fn hex(s: &str) -> String {
         s.encode_utf16().map(|u| format!("{u:04X}")).collect()
@@ -458,6 +501,26 @@ mod tests {
         assert_eq!(joining('\u{60C}'), Joining::None, "a comma");
         assert_eq!(joining('\u{6CC}'), Joining::Dual, "Farsi yeh");
         assert_eq!(joining('\u{698}'), Joining::Right, "jeh");
+    }
+
+    #[test]
+    fn joining_types_match_unicode_in_the_supplement_blocks() {
+        let at = |u: u32| joining(char::from_u32(u).unwrap());
+        for u in [0x0759, 0x075B, 0x076B, 0x076C, 0x0771, 0x0773, 0x0774, 0x0778, 0x0779] {
+            assert_eq!(at(u), Joining::Right, "U+{u:04X}");
+        }
+        for u in [0x08AA, 0x08AB, 0x08AC, 0x08AE, 0x08B1, 0x08B2, 0x08B9] {
+            assert_eq!(at(u), Joining::Right, "U+{u:04X}");
+        }
+        for u in [0x08AD, 0x06E5, 0x06E6, 0x08C9, 0x08E2, 0x0674, 0x06D4, 0x06DE] {
+            assert_eq!(at(u), Joining::None, "U+{u:04X}");
+        }
+        for u in [0x0750, 0x075C, 0x0772, 0x077F, 0x08A0, 0x08AF, 0x08B3, 0x08BA, 0x08C8, 0x06FA, 0x06FF, 0x0620] {
+            assert_eq!(at(u), Joining::Dual, "U+{u:04X}");
+        }
+        for u in [0x08CA, 0x08D2, 0x08D3, 0x08FF, 0x0670] {
+            assert_eq!(at(u), Joining::Transparent, "U+{u:04X}");
+        }
     }
 
     #[test]
@@ -547,6 +610,37 @@ mod tests {
     }
 
     #[test]
+    fn lam_alef_named_as_two_presentation_forms_is_a_ligature() {
+        // Lam initial and alef final: the ligature alone.
+        let t = learn(&line(&[&[("a", "\u{FEDF}\u{FE8E}")]]));
+        assert_eq!(t.lam_alef(ALEF, Form::Isolated).map(|e| e.glyphs[0].code), Some('a' as u32));
+        // Lam medial and alef final: joined to the letter before.
+        let t = learn(&line(&[&[("a", "\u{FEE0}\u{FE8E}")]]));
+        assert_eq!(t.lam_alef(ALEF, Form::Final).map(|e| e.glyphs[0].code), Some('a' as u32));
+        assert!(t.lam_alef(ALEF, Form::Isolated).is_none());
+    }
+
+    #[test]
+    fn fake_bold_dots_are_one_dot() {
+        // Chrome's beh (body m, dot i) drawn twice 0.2 pt apart.
+        let src = span(100.0, 700.0, "im", &s(BEH)) + &span(100.2, 700.0, "im", &s(BEH));
+        let t = learn(&src);
+        let e = t.entry(BEH, Form::Isolated).expect("beh");
+        assert_eq!(e.glyphs.iter().map(|g| g.code).collect::<Vec<_>>(), vec!['m' as u32, 'i' as u32], "{e:?}");
+    }
+
+    #[test]
+    fn a_glyph_for_several_letters_teaches_none_of_them() {
+        // One glyph standing for beh-meem (a ligature), then a teh.
+        let bm: String = [BEH, MEEM].iter().collect();
+        let t = learn(&line(&[&[("a", &bm)], &[("d", &s(TEH))]]));
+        assert_eq!(code(&t, TEH, Form::Isolated), Some('d' as u32));
+        for form in [Form::Isolated, Form::Initial, Form::Medial, Form::Final] {
+            assert!(t.entry(BEH, form).is_none() && t.entry(MEEM, form).is_none(), "{form:?}");
+        }
+    }
+
+    #[test]
     fn marks_learn_their_code_and_offset() {
         // Beh, seen with a shadda over it, teh: the seen is medial.
         let src = span(94.0, 700.0, "b", &s(SEEN))
@@ -621,6 +715,21 @@ mod tests {
         assert!(t.entry(TEH, Form::Isolated).is_none(), "NaN position");
         assert!(t.mark(FATHA).is_none(), "a mark with no letter");
         assert!(t.entry('\u{FFFD}', Form::Isolated).is_none());
+        // Positions so far apart that the offset overflows: no entry.
+        let (mut c, lines, font) = page(&(span(100.0, 700.0, "im", &s(BEH)) + &span(60.0, 700.0, "d", &s(TEH))));
+        for e in &mut c.elements {
+            if let Element::Text(run) = e {
+                for g in &mut run.glyphs {
+                    if g.code == 'i' as u32 {
+                        g.x = 3.0e38;
+                    } else if g.code == 'm' as u32 {
+                        g.x = -3.0e38;
+                    }
+                }
+            }
+        }
+        let t = FormTable::learn(&c, &lines, font).expect("the teh");
+        assert!(t.entry(BEH, Form::Isolated).is_none(), "infinite offset");
         // A page of nothing but bad glyphs learns nothing.
         let (c, lines, font) = page(&(span(100.0, 600.0, "i", &s(FATHA)) + &span(180.0, 700.0, "b", "\u{FFFD}")));
         assert!(FormTable::learn(&c, &lines, font).is_none());
