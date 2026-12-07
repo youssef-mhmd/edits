@@ -303,7 +303,7 @@ Notes:
 
 ---
 
-## M11 "Quill": Text editing rebuild (release 1.3)
+## M11 "Quill": Text editing rebuild (release 1.1)
 
 Editing existing text rebuilt so it keeps the file's look, edits exactly what the reader meant, and works in any script. Design: [superpowers/specs/2026-12-03-text-editing-rebuild-design.md](superpowers/specs/2026-12-03-text-editing-rebuild-design.md).
 
@@ -364,7 +364,7 @@ Notes:
 
 ---
 
-## M13 "Lantern": English OCR (release 1.2)
+## M13 "Lantern": English OCR (release 1.1)
 
 English (Latin-script) OCR next to the Arabic OCR, with PaddleOCR PP-OCRv5 mobile ONNX models on the ONNX Runtime the app already uses. Plan: [superpowers/plans/2026-12-04-english-ocr.md](superpowers/plans/2026-12-04-english-ocr.md).
 
