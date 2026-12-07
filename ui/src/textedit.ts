@@ -115,6 +115,12 @@ function toSpans(looks: RunLook[], first: RunLook): SpanView[] {
   return spans;
 }
 
+/* followSpans, patchLook and formatSpans mirror the engine's
+ * `spans::follow` and `spans::patch_look` / `spans::format`
+ * (crates/edits-edit/src/textedit/spans.rs) and `Live::step` / `Live::format`
+ * (session/live.rs): change them together. The engine's answer always wins;
+ * these only keep ParaBar's state right until it comes. */
+
 /** `spans` of `old` carried over to `now`, as the engine does: the common
  * start and end keep their looks, inserted text takes the look before it
  * (at the start, the first one's), or `typing` when it was set there. The
@@ -948,9 +954,13 @@ export class TextEdits {
         this.answer(ed, out, view, data);
       })
       .catch((e) => {
+        const closed = String(e).includes(NOT_OPEN);
+        // A format the reader sees is never lost: its steps go again (with
+        // the next request, or the commit). Text goes with the next text step.
+        if (!closed) live.queue.unshift(...steps.filter((st) => st.format));
         if (this.editing !== ed) return;
         // Something else closed the block (an OCR batch, another change).
-        if (String(e).includes(NOT_OPEN)) void this.closedOutside(ed);
+        if (closed) void this.closedOutside(ed);
         // Other errors keep the last snippet.
         else console.warn("para_live:", e);
       })
@@ -1280,8 +1290,12 @@ export class TextEdits {
     }
     return this.closeWith(async () => {
       try {
-        // The steps sent before go first.
-        await live.flight;
+        // The steps sent before go first: wait until no request is out
+        // (one may have been sent as the last one was answered).
+        for (let f = live.flight; f; f = live.flight) {
+          await f;
+          if (live.flight === f) break;
+        }
         const final = sameText ? base : text;
         const steps = [...live.queue, { text: final, caret: Math.min(focusOf(ed.area), final.length) }];
         // Always sent: the block is closed either way (no undo step when nothing changed).

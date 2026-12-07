@@ -155,5 +155,9 @@
     "wait": 1200,
     "log": "['9 escaped', !!document.querySelector('.tedit'), __viewer.textEdits.busy]",
     "expect": ["9 escaped", false, false]
-  }
+  },
+  {"drag": "__open(__s)", "wait": 1000, "log": "['10 open', !!document.querySelector('.tedit.live')]", "expect": ["10 open", true]},
+  {"eval": "window.__U = __area().value.lastIndexOf('underlined'); __area().setSelectionRange(__area().value.length, __area().value.length); __type('!'); __area().setSelectionRange(__U, __U + 10); __bar('Bold').click(); __area().blur(); 1", "wait": 2500, "log": "['10 committed at once', !!document.querySelector('.tedit'), document.querySelector('.toast')?.textContent ?? 'no error']", "expect": ["10 committed at once", false, "no error"]},
+  {"eval": "__btn('Save').click(); 1", "wait": 3000, "log": "['10 saved', document.querySelector('.toast')?.textContent ?? 'no error', !!document.querySelector('.tab .dirty')]", "expect": ["10 saved", "no error", false]},
+  {"eval": "__viewer.textEdits.forget([0]); __viewer.textEdits.paragraphs(0).then(p => window.__b = p.find(q => q.text.startsWith('Boldx,'))); 1", "wait": 800, "log": "(() => { const l = (i) => __lookAt(__b?.spans ?? [], i)?.bold; const u = __b.text.lastIndexOf('underlined'); return ['10 read back', __b.text.endsWith('!'), l(u), l(u + 9), l(u - 1), l(__b.text.length - 1)]; })()", "expect": ["10 read back", true, true, true, false, false], "shot": "style-6-bold-at-once"}
 ]
