@@ -72,12 +72,25 @@ fn font_words(c: &PageContent, lay: &Layout) -> FontWords {
             }
         }
     }
-    seen.into_iter()
-        .map(|(k, (words,))| {
-            let em = words.values().sum();
-            (k, (words.into_keys().collect(), em))
-        })
-        .collect()
+    seen.into_iter().map(|(k, (words,))| (k, sample_words(words))).collect()
+}
+
+/// At most this many words of a font are measured for its family: the fit
+/// is a ratio, so more words add nothing but time.
+const SAMPLE_WORDS: usize = 200;
+
+/// A font's words for `font_words`: the `SAMPLE_WORDS` longest (most
+/// characters, then in text order), and how many ems wide they are together.
+fn sample_words(words: std::collections::BTreeMap<String, f32>) -> (Vec<String>, f32) {
+    let mut words: Vec<(String, f32)> = words.into_iter().collect();
+    if words.len() > SAMPLE_WORDS {
+        // Stable: equal lengths stay in text order.
+        words.sort_by_key(|(w, _)| std::cmp::Reverse(w.chars().count()));
+        words.truncate(SAMPLE_WORDS);
+        words.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    let em = words.iter().map(|w| w.1).sum();
+    (words.into_iter().map(|w| w.0).collect(), em)
 }
 
 /// Reads the looks of a paragraph's glyphs, each kept once.
@@ -756,6 +769,54 @@ pub(crate) fn read_paragraphs(c: &PageContent, lay: &Layout) -> Vec<(Paragraph, 
 
 #[cfg(test)]
 mod tests {
+    /// Arabic test words, built from escapes.
+    fn arabic_words(n: usize) -> Vec<String> {
+        let letters = ['\u{0628}', '\u{062A}', '\u{0633}', '\u{0644}', '\u{0645}', '\u{0646}', '\u{0647}', '\u{064A}'];
+        (0..n).map(|k| (0..3 + k % 7).map(|j| letters[(k * 3 + j * 5) % letters.len()]).collect()).collect()
+    }
+
+    #[test]
+    fn a_family_fit_is_the_same_as_measured_on_a_bounded_line() {
+        // The fit used to lay the words out with a huge max width; set
+        // unbounded (0) it must measure exactly the same.
+        let words = arabic_words(60);
+        let joined = words.join(" ");
+        let font = edits_text::DEFAULT_FONT;
+        let em = 25.0;
+        let style = edits_text::Style {
+            font,
+            size: 100.0,
+            line_height: 1.2,
+            align: edits_text::Align::Start,
+            rtl: Some(true),
+            indent: 0.0,
+        };
+        let lay = edits_text::layout_with(&joined, &style, 1.0e9);
+        let space = edits_text::shape_text(" ", false, 100.0, font).1;
+        let w = (lay.lines.iter().map(|l| l.width).sum::<f32>() - space * (words.len() - 1) as f32) / 100.0;
+        let old = (em / w).ln().abs();
+        let new = crate::textedit::fonts::installed::words_fit(font, &joined, words.len(), em);
+        assert_eq!(old, new);
+    }
+
+    #[test]
+    fn a_font_s_sample_keeps_its_longest_words() {
+        let few: std::collections::BTreeMap<String, f32> =
+            arabic_words(10).into_iter().enumerate().map(|(k, w)| (w, 1.0 + k as f32)).collect();
+        let (words, em) = super::sample_words(few.clone());
+        assert_eq!(words, few.keys().cloned().collect::<Vec<_>>());
+        assert_eq!(em, few.values().sum::<f32>());
+
+        let many: std::collections::BTreeMap<String, f32> =
+            (0..1000).map(|k| ("\u{0628}".repeat(1 + k % 40) + &k.to_string(), 1.0)).collect();
+        let (words, em) = super::sample_words(many);
+        assert_eq!(words.len(), super::SAMPLE_WORDS);
+        assert_eq!(em, super::SAMPLE_WORDS as f32);
+        let shortest = words.iter().map(|w| w.chars().count()).min().unwrap();
+        assert!(shortest >= 35, "kept a short word: {shortest}");
+        assert!(words.windows(2).all(|p| p[0] < p[1]));
+    }
+
     #[test]
     fn a_line_with_more_looks_than_an_index_holds_reads() {
         let base = crate::textedit::spans::look_of_style(&crate::session::ParaStyle {

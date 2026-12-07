@@ -195,7 +195,8 @@ pub(crate) fn arabic_family(
             rtl: Some(true),
             indent: 0.0,
         };
-        let lay = edits_text::layout_with(sample, &style, 1.0e6);
+        // Unbounded (0): one line, measured once, never tried for breaks.
+        let lay = edits_text::layout_with(sample, &style, 0.0);
         let w: f32 = lay.lines.iter().map(|l| l.width).sum();
         if w <= 0.0 { f32::INFINITY } else { (width / w).ln().abs() }
     })
@@ -212,25 +213,32 @@ pub(crate) fn arabic_family_words(
     words: &[String],
     em: f32,
 ) -> (String, bool) {
-    const SIZE: f32 = 100.0;
     let joined = words.join(" ");
-    arabic_family_by(pdf_name, bold, italic, &|font| {
-        if words.is_empty() || em <= 0.0 {
-            return 0.0;
-        }
-        let style = edits_text::Style {
-            font,
-            size: SIZE,
-            line_height: 1.2,
-            align: edits_text::Align::Start,
-            rtl: Some(true),
-            indent: 0.0,
-        };
-        let lay = edits_text::layout_with(&joined, &style, 1.0e9);
-        let space = edits_text::shape_text(" ", false, SIZE, font).1;
-        let w = (lay.lines.iter().map(|l| l.width).sum::<f32>() - space * (words.len() - 1) as f32) / SIZE;
-        if w <= 0.0 { f32::INFINITY } else { (em / w).ln().abs() }
-    })
+    arabic_family_by(pdf_name, bold, italic, &|font| words_fit(font, &joined, words.len(), em))
+}
+
+/// How far `font` sets `joined` (`count` words with single spaces between
+/// them) from `em` ems without the spaces: 0 is exact. The words are set
+/// as one unbounded line (max width 0), so shaping is linear in their length;
+/// a bounded width tries every character for a break, shaping the line so
+/// far again each time.
+pub(crate) fn words_fit(font: edits_text::FontId, joined: &str, count: usize, em: f32) -> f32 {
+    const SIZE: f32 = 100.0;
+    if count == 0 || em <= 0.0 {
+        return 0.0;
+    }
+    let style = edits_text::Style {
+        font,
+        size: SIZE,
+        line_height: 1.2,
+        align: edits_text::Align::Start,
+        rtl: Some(true),
+        indent: 0.0,
+    };
+    let lay = edits_text::layout_with(joined, &style, 0.0);
+    let space = edits_text::shape_text(" ", false, SIZE, font).1;
+    let w = (lay.lines.iter().map(|l| l.width).sum::<f32>() - space * (count - 1) as f32) / SIZE;
+    if w <= 0.0 { f32::INFINITY } else { (em / w).ln().abs() }
 }
 
 /// The family for `pdf_name`: the same one installed, else of its style's
