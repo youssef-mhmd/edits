@@ -30,14 +30,12 @@ Sizes are rough: **S** about 1 week, **M** 2 to 3 weeks, **L** 4 to 6 weeks, **X
 Goal: prove the architecture reaches the speed targets before building features.
 
 - [x] Git repository, Cargo workspace, Tauri 2 app, Svelte 5 + Vite front end, CLAUDE.md
-- [ ] LICENSE (Apache-2.0), NOTICE, README; public GitHub repository *(files done; repository not created yet)*
-- [ ] CI on Windows: build, tests, clippy, rustfmt, front-end lint, dependency license check (`cargo-deny`) *(workflow written; runs once the repository is on GitHub)*
+- Open items moved to [old-miles.md](old-miles.md).
 - [x] PDFium bundled and loaded through `pdfium-render`
 - [x] Prototype: open a PDF, render tiles on a backend thread, show them in the WebView with scroll and zoom
 - [x] Tile transfer through a custom URL protocol; measure against PRD section 7 *(plus IPC and WebView2 shared buffers; see m0-results.md)*
 - [x] Render queue with priorities and cancellation
 - [x] `edits-bench`: automated start, open, scroll, zoom measurements
-- [ ] Test corpus collected (Arabic and Latin, scans, forms, encrypted, damaged, 1,000+ pages) *(synthetic and generated parts done; real-world files still needed, see corpus/README.md)*
 - [x] Check `lopdf` for encryption, cleanup and object-level edits on the corpus
 - [x] **Decision recorded in the PRD:** WebView tiles, or native GPU surface for the page area *(WebView tiles through WebView2 shared buffers)*
 
@@ -85,8 +83,7 @@ Notes:
 ### M1.4: Speed and memory (S)
 
 - [x] Heavy pages: render worker processes in parallel, progressive rendering that can be cancelled, larger tiles for slow pages *(up to three workers for pages over 40 ms; a render no longer wanted is stopped by ending its worker, since PDFium's pause-based progressive API needs unsafe FFI; 1024 px tiles for slow pages)*
-- [ ] Decide PRD open questions 5 and 6 (cold start and memory targets) and meet the result *(decided 2026-11-27: ≤ 500 ms, ≤ 200 MB above the no-file start. Cold start passes (436 ms). Memory does not: 236–568 MB above idle after scrolling and zooming, mostly the WebView2 GPU process)*
-- [ ] Benchmarks on a reference-class machine (4 cores, 8 GB) *(emulated with a 4-processor affinity mask only; real laptop still needed)*
+- Open items moved to [old-miles.md](old-miles.md).
 - [x] Real-world files in the corpus; no crash on any of them *(28 files, 104 damaged copies; 149 files with the synthetic ones, none crashes or hangs)*
 
 Notes: results and what was tried in [m1-results.md](m1-results.md). Still failing: memory; heavy pages (the real 107 MB Arabic textbook: page sharp 189 ms, zoom 133 ms; vector-heavy-5p: first page 730 ms, page sharp 132 ms); on 4 cores, cold start 557 ms and opening a 10 MB file 666 ms.
@@ -168,7 +165,7 @@ Notes:
 - [x] `edits-ocr` crate: ONNX Runtime through `ort`, models loaded on first use *(ort 2.0.0-rc.13 with load-dynamic: onnxruntime.dll 1.31.1, the same build arabic-ocr runs, is loaded on the first read; `scripts/fetch-ocr.ps1` puts it and the models in vendor/ocr)*
 - [x] Port from arabic-ocr: preprocess, detector post-processing, line cropping, recognizer and CTC decoding, layout and reading order, bidi, lexicon correction *(page mode; photo mode is not needed for PDFs)*
 - [x] `charset` generated from arabic-ocr's Python source *(`scripts/gen-charset.py`, with each symbol's bidi class and category)*
-- [ ] Parity tests against stored arabic-ocr output (same text, boxes within 2 px) *(`edits-bench ocr-parity`: 12 of 14 pages identical, 322 of 324 lines; see notes)*
+- Open items moved to [old-miles.md](old-miles.md).
 - [x] CER on arabic-ocr's test sets matches its published numbers *(`scripts/ocr-cer.py`, all 394 pages of the 8 real sets, scored by arabic-ocr's own eval code: the same as arabic-ocr run on the same pages in every set, to 0.01%; see notes)*
 - [x] Invisible text layer written to the PDF (searchable PDF) *(`session/ocr.rs`: per page, like headers and footers; one undo step per OCR run; saved as part of the file)*
 - [x] Background OCR: visible pages first, progress, cancel, page range *(`src-tauri/src/ocr.rs`: one OCR thread, pages rendered at 300 dpi at a priority below tiles, results added in batches; the pages on screen move to the front as the reader scrolls)*
@@ -291,7 +288,7 @@ Notes:
 - [x] Accessibility and keyboard pass over the whole interface *(every control has a name; dialogs are announced as modal, keep Tab inside and give focus back on close; arrow keys, Home and End move between ribbon tabs; `tests/ui/a11y.json`)*
 - [x] User guide, website page, release notes *([user-guide.md](user-guide.md); `docs/site`, published by `.github/workflows/pages.yml` once on main; 1.0.0 in [release-notes.md](release-notes.md))*
 - [x] Code signing decision carried out *(stay unsigned; the SmartScreen warning is explained in the user guide and on the website)*
-- [ ] Full corpus, benchmark and manual test pass
+- Open items moved to [old-miles.md](old-miles.md).
 
 Done when: every v1.0 feature in PRD section 5 works and every PRD section 7 target passes.
 
@@ -306,7 +303,7 @@ Notes:
 
 ---
 
-## M11: Text editing rebuild
+## M11 "Quill": Text editing rebuild (release 1.3)
 
 Editing existing text rebuilt so it keeps the file's look, edits exactly what the reader meant, and works in any script. Design: [superpowers/specs/2026-12-03-text-editing-rebuild-design.md](superpowers/specs/2026-12-03-text-editing-rebuild-design.md).
 
@@ -338,7 +335,7 @@ Notes:
 
 ---
 
-## M12: Agent control
+## M12 "Courier": Agent control (release 1.1)
 
 AI agents (Claude Code, Claude Desktop, any MCP client) use edits' features in the reader's running window, sharing its undo history and saves, through `edits.exe --mcp`. Design: [superpowers/specs/2026-12-04-agent-control-mcp-design.md](superpowers/specs/2026-12-04-agent-control-mcp-design.md); plan: [superpowers/plans/2026-12-04-agent-control-mcp.md](superpowers/plans/2026-12-04-agent-control-mcp.md).
 
@@ -367,7 +364,7 @@ Notes:
 
 ---
 
-## M13: English OCR
+## M13 "Lantern": English OCR (release 1.2)
 
 English (Latin-script) OCR next to the Arabic OCR, with PaddleOCR PP-OCRv5 mobile ONNX models on the ONNX Runtime the app already uses. Plan: [superpowers/plans/2026-12-04-english-ocr.md](superpowers/plans/2026-12-04-english-ocr.md).
 
