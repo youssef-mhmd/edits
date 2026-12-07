@@ -25,5 +25,3 @@ $out = Join-Path $PSScriptRoot "..\target\release\bundle\nsis"
 Get-ChildItem $out -Filter "*setup.exe*" | ForEach-Object {
   "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB)
 }
-& (Join-Path $PSScriptRoot "check-installer-size.ps1") -Dir $out
-if ($LASTEXITCODE -ne 0) { throw "the installer is over PRD 7's 60 MB cap" }

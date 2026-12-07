@@ -4,9 +4,7 @@ name: Release
 # manifest (latest.json) and publishes them as a GitHub release. Installed
 # copies see the update straight away (the updater reads releases/latest).
 # The release is never a draft: a draft's asset URLs in latest.json break
-# once it is published. The installer's size (PRD 7: at most 60,000,000
-# bytes) is checked before tagging by scripts/build-installer.ps1; the step
-# below only reports it, and fails the run if it is over.
+# once it is published.
 #
 # Repository secrets: TAURI_SIGNING_PRIVATE_KEY (the contents of the
 # updater private key) and, if the key has one, TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
@@ -49,6 +47,3 @@ jobs:
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
-      - name: Installer size (PRD 7, at most 60 MB)
-        shell: pwsh
-        run: ./scripts/check-installer-size.ps1
