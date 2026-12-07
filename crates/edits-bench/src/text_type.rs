@@ -31,7 +31,7 @@ const DEFAULT_DIRS: [&str; 4] = ["word", "latex", "real", "forms"];
 
 /// The sentence typed: English, or for right-to-left blocks an Arabic one
 /// of about the same length.
-fn sentence(rtl: bool) -> String {
+pub(crate) fn sentence(rtl: bool) -> String {
     if rtl {
         // " and the results were checked again to be sure", in Arabic.
         "\u{20}\u{648}\u{62A}\u{645}\u{20}\u{641}\u{62D}\u{635}\u{20}\u{627}\u{644}\u{646}\u{62A}\u{627}\u{626}\u{62C}\u{20}\u{645}\u{631}\u{629}\u{20}\u{623}\u{62E}\u{631}\u{649}\u{20}\u{644}\u{644}\u{62A}\u{623}\u{643}\u{62F}".into()
@@ -42,7 +42,7 @@ fn sentence(rtl: bool) -> String {
 
 /// The first word boundary at or after the middle of `text` (a byte offset):
 /// a place where a space meets a letter, or the end.
-fn typing_point(text: &str) -> usize {
+pub(crate) fn typing_point(text: &str) -> usize {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let n = chars.len();
     let mid = n.saturating_sub(1) / 2;

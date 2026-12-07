@@ -21,6 +21,7 @@
 //! edits-bench own-check [DIR]                    edited text set again in the file's own font lands on the original glyphs; then one missing letter typed: how much stays in it
 //! edits-bench rewrite-check [DIR]                removing glyphs from content streams leaves the rest in place
 //! edits-bench text-type [DIR...]                 edit-to-snippet time while typing into paragraphs (p95 gates 50 ms typical, 100 ms largest)
+//! edits-bench arabic-forms-check [FILE|DIR...]     Arabic text edited in the file's own font: coverage, fidelity and round trip (gates 80%, 95%, 99%)
 //! edits-bench style-check [DIR...]              mixed-look paragraphs: a live retype keeps pixels, a forced re-set and a rewrite keep the looks
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
@@ -38,6 +39,7 @@ mod check;
 mod content_check;
 mod core_bench;
 mod corpus;
+mod forms_check;
 mod group_check;
 mod ocr;
 mod protect;
@@ -155,6 +157,7 @@ fn main() -> ExitCode {
         "rewrite-check" => content_check::rewrite_check(&dir_arg(&args)),
         "own-check" => content_check::own_check(&dir_arg(&args)),
         "text-type" => text_type::text_type(&args.iter().map(PathBuf::from).collect::<Vec<_>>()),
+        "arabic-forms-check" => forms_check::run(&args.iter().map(PathBuf::from).collect::<Vec<_>>()),
         "style-check" => style_check::run(&args.iter().map(PathBuf::from).collect::<Vec<_>>()),
         "group-check" => group_check::run(&dir_arg(&args)),
         "group-mark" => match (args.first(), args.get(1).and_then(|p| p.parse::<u32>().ok()), args.get(2)) {
