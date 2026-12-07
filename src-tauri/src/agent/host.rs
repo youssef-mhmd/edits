@@ -228,7 +228,11 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     use tokio::net::windows::named_pipe::ServerOptions;
     let count = Arc::new(AtomicUsize::new(0));
-    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+    // Open to this user only: another signed-in user cannot connect.
+    let mut server = super::handles::create_owner_only(
+        ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true),
+        &name,
+    )?;
     let mut watch = ctl.clone();
     if ctl.borrow().stopped {
         return Ok(());
@@ -244,7 +248,7 @@ pub async fn serve(
             }
         }
         let conn = server;
-        server = ServerOptions::new().reject_remote_clients(true).create(&name)?;
+        server = super::handles::create_owner_only(ServerOptions::new().reject_remote_clients(true), &name)?;
         let (runner, clients, count, ctl) = (runner.clone(), clients.clone(), count.clone(), ctl.clone());
         tokio::spawn(async move {
             clients(count.fetch_add(1, Ordering::SeqCst) + 1);
