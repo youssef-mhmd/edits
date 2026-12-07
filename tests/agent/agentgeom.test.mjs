@@ -1,7 +1,7 @@
 // node --test tests/agent/agentgeom.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rectToFractions, rectToPoints, toFractions, toPoints } from "../../ui/src/agentgeom.ts";
+import { pageSizes, rectToFractions, rectToPoints, toFractions, toPoints } from "../../ui/src/agentgeom.ts";
 
 const letter = { w: 612, h: 792 };
 const turned = { w: 792, h: 612 }; // a /Rotate 90 page: sizes come with rotation applied
@@ -28,4 +28,22 @@ test("rects are normalised", () => {
 test("bad input throws a message naming the problem", () => {
   assert.throws(() => rectToFractions(letter, [0, 0, 1]), /4 numbers/);
   assert.throws(() => toFractions(letter, [[0, Number.NaN]]), /number/);
+});
+
+test("open's page sizes: the first, and runs when they vary", () => {
+  assert.deepEqual(pageSizes([letter, letter]), { page_size: { width: 612, height: 792 }, sizes_vary: false });
+  assert.deepEqual(pageSizes([letter, letter, turned, letter]), {
+    page_size: { width: 612, height: 792 },
+    sizes_vary: true,
+    page_sizes: [
+      { pages: "1-2", width: 612, height: 792 },
+      { pages: "3", width: 792, height: 612 },
+      { pages: "4", width: 612, height: 792 },
+    ],
+  });
+  assert.deepEqual(pageSizes([{ w: 595.2756, h: 841.8898 }]), {
+    page_size: { width: 595.28, height: 841.89 },
+    sizes_vary: false,
+  });
+  assert.deepEqual(pageSizes([]), { page_size: null, sizes_vary: false });
 });

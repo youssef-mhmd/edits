@@ -1,5 +1,6 @@
 /** Agent tools for documents: tabs, open, save, close, undo, go to (M12). */
 import { editRedo, editUndo } from "./api";
+import { pageSizes } from "./agentgeom";
 import {
   AgentError,
   checkOverwrite,
@@ -45,7 +46,8 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
       const path = pathArg(a);
       const id = await h.openTab(path, typeof a.password === "string" ? a.password : null);
       const t = h.tabs().find((x) => x.id === id);
-      return { tab: id, pages: t?.viewer?.pageCount ?? null, name: t?.name };
+      const sizes = t?.viewer ? pageSizes(t.viewer.info.pages) : {};
+      return { tab: id, pages: t?.viewer?.pageCount ?? null, name: t?.name, ...sizes };
     },
     new_document: async (a) => {
       const path = pathArg(a);

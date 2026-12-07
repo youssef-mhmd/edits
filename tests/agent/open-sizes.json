@@ -1,0 +1,10 @@
+[
+  {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/latin-text-20p.pdf"}, "save": "a",
+   "expect": {"json": {"pages": 20, "sizes_vary": false, "page_size": {"width": {"$min": 100}, "height": {"$min": 100}}, "$lacks": "page_sizes"}}},
+  {"call": "info", "args": {"tab": "${a.tab}"},
+   "expect": {"json": {"pages": {"0": {"width": "${a.page_size.width}", "height": "${a.page_size.height}"}}}}},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/mixed-sizes-rotated.pdf"}, "save": "m",
+   "expect": {"json": {"sizes_vary": true, "page_sizes": {"0": {"pages": {"$contains": "1"}}}}}},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/mixed-sizes-rotated.pdf", "silent": true}, "save": "ms",
+   "expect": {"json": {"silent": true, "sizes_vary": true, "page_size": "${m.page_size}", "page_sizes": "${m.page_sizes}"}}}
+]

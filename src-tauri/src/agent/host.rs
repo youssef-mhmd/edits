@@ -532,7 +532,39 @@ async fn open_silent(app: &tauri::AppHandle, args: &Value, cwd: Option<&std::pat
     let id = app.state::<AgentState>().add_silent(info.doc, path.display().to_string());
     let mut out = silent_info(id, &path.display().to_string());
     out["pages"] = Value::from(info.page_count);
+    if let (Value::Object(o), Value::Object(sizes)) = (&mut out, page_sizes(&info.pages)) {
+        o.extend(sizes);
+    }
     Ok(Content::Json(out))
+}
+
+/// Page sizes in points for `open` (M14), as `agentgeom.ts` `pageSizes`
+/// gives them: the first page's, whether they vary, and when they do, each
+/// run of pages of one size ("1-3").
+pub fn page_sizes(pages: &[edits_core::PageSize]) -> Value {
+    let r2 = |v: f32| (v as f64 * 100.0).round() / 100.0;
+    let mut runs: Vec<(usize, usize, f64, f64)> = Vec::new();
+    for (i, p) in pages.iter().enumerate() {
+        let (w, h) = (r2(p.w), r2(p.h));
+        match runs.last_mut() {
+            Some(last) if last.2 == w && last.3 == h => last.1 = i + 1,
+            _ => runs.push((i + 1, i + 1, w, h)),
+        }
+    }
+    let first = runs.first().map(|r| serde_json::json!({"width": r.2, "height": r.3}));
+    let vary = runs.iter().any(|r| (r.2, r.3) != (runs[0].2, runs[0].3));
+    let mut v = serde_json::json!({"page_size": first, "sizes_vary": vary});
+    if vary {
+        let list: Vec<Value> = runs
+            .iter()
+            .map(|&(a, b, w, h)| {
+                let pages = if a == b { a.to_string() } else { format!("{a}-{b}") };
+                serde_json::json!({"pages": pages, "width": w, "height": h})
+            })
+            .collect();
+        v["page_sizes"] = Value::from(list);
+    }
+    v
 }
 
 /// How `list_tabs` and `open` describe a silent document.
@@ -943,6 +975,25 @@ mod tests {
             assert!(!st.is_agent_render(2, 0, 800, 1000));
         }
         assert!(!st.is_agent_render(1, 0, 800, 1000));
+    }
+
+    #[test]
+    fn open_gives_page_sizes() {
+        use edits_core::PageSize;
+        let letter = PageSize { w: 612.0, h: 792.0 };
+        let wide = PageSize { w: 792.0, h: 612.0 };
+        assert_eq!(
+            page_sizes(&[letter, letter]),
+            json!({"page_size": {"width": 612.0, "height": 792.0}, "sizes_vary": false})
+        );
+        assert_eq!(
+            page_sizes(&[letter, letter, wide, letter]),
+            json!({"page_size": {"width": 612.0, "height": 792.0}, "sizes_vary": true, "page_sizes": [
+                {"pages": "1-2", "width": 612.0, "height": 792.0},
+                {"pages": "3", "width": 792.0, "height": 612.0},
+                {"pages": "4", "width": 612.0, "height": 792.0}]})
+        );
+        assert_eq!(page_sizes(&[]), json!({"page_size": null, "sizes_vary": false}));
     }
 
     #[test]
