@@ -432,8 +432,9 @@ async fn open_silent(app: &tauri::AppHandle, args: &Value, cwd: Option<&std::pat
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    // A session too, so comments, fields and paragraphs can be read.
-    app.state::<crate::edit::EditState>().opened(
+    // A session too, so comments, fields and paragraphs can be read. It
+    // never touches the reader's recovery file for the same path.
+    app.state::<crate::edit::EditState>().opened_silent(
         info.doc,
         path.clone(),
         info.page_count,
@@ -454,7 +455,7 @@ fn silent_info(id: u32, path: &str) -> Value {
 /// Closes a silent document's engine document and session.
 pub fn close_silent(app: &tauri::AppHandle, doc: edits_core::DocId) {
     use tauri::Manager;
-    app.state::<crate::edit::EditState>().closed(doc);
+    app.state::<crate::edit::EditState>().closed_silent(doc);
     app.state::<crate::AppState>().engine.close(doc);
 }
 

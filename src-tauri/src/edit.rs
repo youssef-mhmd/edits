@@ -59,22 +59,26 @@ fn forget_recovery(path: &std::path::Path) {
     }
 }
 
+/// A session for `path`, or why it cannot be edited.
+fn open_slot(path: &std::path::Path, pages: u32, password: &str) -> Slot {
+    match Session::open_with_password(path, password) {
+        Ok(s) if s.page_count().ok() == Some(pages) => Ok(s),
+        Ok(_) => {
+            Err("this file is damaged, so it cannot be changed. Save a copy with Save As, then edit the copy.".into())
+        }
+        Err(edits_edit::pdf::PdfError::Encrypted) => {
+            Err("this file's protection could not be opened for changes".into())
+        }
+        Err(e) => Err(format!("this file cannot be changed: {e}")),
+    }
+}
+
 impl EditState {
     /// Starts a session for a newly opened document. `pages` is the page
     /// count the renderer found; editing is refused if edits reads the file
     /// differently (damaged files), so changes never land on the wrong page.
     pub fn opened(&self, doc: DocId, path: PathBuf, pages: u32, password: &str) {
-        let slot = match Session::open_with_password(&path, password) {
-            Ok(s) if s.page_count().ok() == Some(pages) => Ok(s),
-            Ok(_) => {
-                Err("this file is damaged, so it cannot be changed. Save a copy with Save As, then edit the copy."
-                    .into())
-            }
-            Err(edits_edit::pdf::PdfError::Encrypted) => {
-                Err("this file's protection could not be opened for changes".into())
-            }
-            Err(e) => Err(format!("this file cannot be changed: {e}")),
-        };
+        let slot = open_slot(&path, pages, password);
         // Unsaved work from a session that ended without saving.
         if let (Ok(s), Some(file)) = (&slot, recovery_file(&path)) {
             let r = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<edits_edit::Recovery>(&b).ok());
@@ -90,12 +94,25 @@ impl EditState {
         self.lock().insert(doc, slot);
     }
 
+    /// A session for a document an agent opened with `silent`, for reading
+    /// only. It never reads, writes or removes a recovery file: that file is
+    /// the reader's, for the same path.
+    pub fn opened_silent(&self, doc: DocId, path: PathBuf, pages: u32, password: &str) {
+        self.lock().insert(doc, open_slot(&path, pages, password));
+    }
+
     /// The document was closed: saved, or its changes given up.
     pub fn closed(&self, doc: DocId) {
         self.1.lock().unwrap_or_else(|e| e.into_inner()).remove(&doc);
         if let Some(Ok(s)) = self.lock().remove(&doc) {
             forget_recovery(s.path());
         }
+    }
+
+    /// A silent document was closed: its session goes, recovery files stay.
+    pub fn closed_silent(&self, doc: DocId) {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).remove(&doc);
+        self.lock().remove(&doc);
     }
 
     /// Runs `f` with whether `doc` has a paragraph open for typing, under
@@ -704,4 +721,36 @@ pub(crate) fn page_keys(app: &tauri::AppHandle, doc: DocId) -> Result<Vec<u32>, 
     let all = edit.lock();
     let s = all.get(&doc).ok_or("the document was closed")?.as_ref().map_err(|e| e.clone())?;
     Ok(s.page_keys())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_documents_never_touch_recovery_files() {
+        let dir = std::env::temp_dir().join(format!("edits-silent-recovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        set_recovery_dir(dir.join("recovery"));
+        let pdf = dir.join("Report.pdf");
+        std::fs::write(&pdf, edits_edit::blank_pdf(612.0, 792.0, 1, None)).unwrap();
+        // The reader's unsaved work from a session that crashed.
+        let file = recovery_file(&pdf).unwrap();
+        std::fs::write(&file, b"the reader's work").unwrap();
+
+        let st = EditState::default();
+        st.opened_silent(1, pdf.clone(), 1, "");
+        assert!(matches!(st.lock().get(&1), Some(Ok(_))));
+        assert!(st.1.lock().unwrap().is_empty());
+        st.closed_silent(1);
+        assert!(st.lock().is_empty());
+        assert_eq!(std::fs::read(&file).unwrap(), b"the reader's work");
+
+        // A tab's close does remove it (the test sees the right file).
+        st.opened(2, pdf, 1, "");
+        st.closed(2);
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
