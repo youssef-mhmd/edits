@@ -659,6 +659,7 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
     let mut repeats: Vec<(usize, usize)> = Vec::new();
     let mut bbox = glyphs[0].bbox;
     let mut end = f32::NEG_INFINITY;
+    let mut part_end = f32::NEG_INFINITY;
     let (mut rtl, mut ltr) = (0, 0);
     // Right-to-left lines: a drawn space sitting on a letter is the end of
     // a run drawn where the run starts (Word does this); it is not between
@@ -701,10 +702,11 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
             continue;
         }
         if g.part {
-            // Its ink is the line's: a word whose text one glyph carries
+            // Not a letter for the gaps between words, but the line ends
+            // where it does: a word whose text one glyph carries
             // (/ActualText) ends where its last glyph does.
             parts.push(k);
-            end = end.max(g.t + g.adv);
+            part_end = part_end.max(g.t + g.adv);
             continue;
         }
         if rtl_line && blank(&g.text) && on_letter(g) {
@@ -824,7 +826,7 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
     Line {
         units: spans,
         start: glyphs[0].t,
-        end,
+        end: end.max(part_end),
         logical,
         text: text.trim_end().to_string(),
         glyphs: glyphs.iter().map(|g| g.r).collect(),
