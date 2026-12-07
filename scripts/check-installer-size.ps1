@@ -3,8 +3,8 @@
 #   ./scripts/check-installer-size.ps1 [-Dir PATH] [-Max BYTES]
 #
 # Looks at every *-setup.exe in Dir (default: target/release/bundle/nsis).
-# The release workflow runs it before the release is published; the
-# installer build script runs it after each build.
+# The installer build script runs it after each build (run that before
+# tagging a release); the release workflow runs it after publishing, to report.
 
 param(
   [string]$Dir = (Join-Path $PSScriptRoot "..\target\release\bundle\nsis"),
