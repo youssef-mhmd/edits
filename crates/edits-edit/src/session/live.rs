@@ -431,7 +431,11 @@ impl Session {
         let rect = union(boxes.iter().copied()).unwrap_or([block.bbox[0], block.bbox[3], block.bbox[2], block.bbox[3]]);
         // Down: the last line's baseline below the file's last line's; wider:
         // the box the lines were set in past the paragraph's own.
-        let old_last = e.lines.last().map_or(e.style.baseline, |l| l.baseline);
+        // A moved paragraph is measured from where it was moved to, and
+        // whatever its lines cover counts, not only what lies below.
+        let [_, dy] = e.orig_style.as_ref().map_or([0.0; 2], |o| e.style.moved_from(o));
+        let moved = e.orig_style.as_ref().is_some_and(|o| o.x != e.style.x || dy.abs() > 1e-3);
+        let old_last = e.lines.last().map_or(e.style.baseline, |l| l.baseline + dy);
         let new_last = set.baselines.last().copied().unwrap_or(old_last);
         let width = e.orig_style.as_ref().map_or(e.style.width, |o| o.width).max(1.0);
         let overflow = Excess::of((width, 0.0), (set.width.max(width), (old_last - new_last).max(0.0)));
@@ -447,7 +451,7 @@ impl Session {
             lines: Some(lines),
             wrapped: Some(wrapped),
             overflow,
-            runs_over: over_runs(&live.cache.others, &boxes, live.cache.old_bottom),
+            runs_over: over_runs(&live.cache.others, &boxes, if moved { f32::INFINITY } else { live.cache.old_bottom }),
             ..LayoutReport::default()
         })
     }

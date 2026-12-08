@@ -152,6 +152,43 @@ pub async fn items_set(
     .await
 }
 
+/// Gives item `id` on `page` a new box, `rect` in page fractions, keeping
+/// its contents and every other item as it is (one undo step; agents,
+/// M14). `fit` as in `items_set`; the item says what it drew.
+#[tauri::command]
+pub async fn item_set(
+    app: tauri::AppHandle,
+    doc: DocId,
+    page: u32,
+    id: u32,
+    rect: [f32; 4],
+    fit: Option<Fit>,
+) -> Result<ItemsChanged, String> {
+    with_session(app, doc, move |engine, s| {
+        let mut list = s.items(page);
+        let at = list
+            .iter()
+            .position(|it| it.id == id)
+            .ok_or_else(|| format!("there is no item {id} on page {}; see items", page + 1))?;
+        let p =
+            engine.to_user_space(doc, page, vec![[rect[0], rect[1]], [rect[2], rect[3]]]).map_err(|e| e.to_string())?;
+        let it = &mut list[at];
+        it.rect = [p[0][0].min(p[1][0]), p[0][1].min(p[1][1]), p[0][0].max(p[1][0]), p[0][1].max(p[1][1])];
+        let size = if fit == Some(Fit::Shrink) { it.shrink_to_fit() } else { None };
+        let asked = it.shown_size();
+        let set = s.set_items(page, list).map_err(|e| e.to_string())?;
+        let mut items = views(engine, doc, page, s, &set)?;
+        if let Some((view, it)) = items.iter_mut().zip(&set).find(|(_, it)| it.id == id) {
+            let mut r = it.report(asked, fit);
+            r.size = size;
+            view.layout = Some(layout_view(engine, doc, page, r)?);
+        }
+        let changed = changed(engine, doc, s, vec![page], None)?;
+        Ok(ItemsChanged { changed, items })
+    })
+    .await
+}
+
 #[derive(Serialize)]
 pub struct Picture {
     pub image: u32,

@@ -452,7 +452,7 @@ static CATALOG: &[Tool] = &[
         "paragraph_set",
         Front,
         false,
-        "Rewrites a paragraph's text and/or restyles it (ids from paragraphs). One undo step. Answers with layout, as item_add, and runs_over: boxes of other content its new lines cover.",
+        "Rewrites, restyles or moves a paragraph (ids from paragraphs). One undo step. Answers with layout, as item_add, and runs_over: boxes of other content its lines cover.",
         [
             TAB,
             PAGE,
@@ -462,6 +462,12 @@ static CATALOG: &[Tool] = &[
                 "string",
                 false,
                 "The new text (lines wrap by themselves). layout.overflow: how far it now runs below or wider than before."
+            ),
+            (
+                "move",
+                "array<number>",
+                false,
+                "Move the whole paragraph by [dx, dy] points (x right, y down); its lines and line breaks stay as they are."
             ),
             ("family", "string", false, "Font family (see fonts)."),
             ("bold", "boolean", false, "Bold."),
@@ -509,7 +515,7 @@ static CATALOG: &[Tool] = &[
         "object_set",
         Front,
         false,
-        "Moves, resizes, replaces or deletes a picture or drawing (ids from objects).",
+        "Moves or resizes a picture, drawing or form object (give rect, its new box), replaces a picture, or deletes one (ids from objects). Nothing else on the page changes.",
         [
             TAB,
             PAGE,
@@ -580,6 +586,20 @@ static CATALOG: &[Tool] = &[
                 false,
                 "text, table: grow (reported as grew, not overflow) or shrink (smaller text, down to 6 pt, to fit rect's height)."
             ),
+        ]
+    ),
+    tool!(
+        "item_set",
+        Front,
+        false,
+        "Moves or resizes one item (ids from items), keeping its contents and the other items. One undo step. Answers with its rect and, for text and tables, layout.",
+        [
+            TAB,
+            PAGE,
+            ("id", "integer", true, "Item id."),
+            ("rect", "array<number>", false, "Its new box [x0, y0, x1, y1] in points."),
+            ("move", "array<number>", false, "Or move it by [dx, dy] points (x right, y down); with rect, from rect."),
+            ("fit", "enum:grow|shrink", false, "text, table: as in item_add."),
         ]
     ),
     tool!(

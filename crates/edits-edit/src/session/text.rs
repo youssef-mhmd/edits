@@ -152,6 +152,10 @@ pub struct StylePatch {
     /// "super", "sub" or "none": size and rise from the block's size.
     #[serde(default)]
     pub script: Option<String>,
+    /// Moves the whole paragraph by (dx, dy), user space (M14). Every line
+    /// is set again where it was, moved; the file's line breaks stay.
+    #[serde(default)]
+    pub shift: Option<[f32; 2]>,
 }
 
 impl TextEdit {
@@ -279,11 +283,15 @@ pub struct SpanFormat {
     pub patch: StylePatch,
 }
 
-/// `patch` as the paragraph's alignment (None when it sets none) and the
-/// rest, which a range of its text takes.
+/// `patch` as what only the whole paragraph takes, its alignment and a move
+/// (None when it sets neither), and the rest, which a range of its text takes.
 pub(crate) fn split_align(patch: &StylePatch) -> (Option<StylePatch>, StylePatch) {
-    let align = patch.align.clone().map(|a| StylePatch { align: Some(a), ..Default::default() });
-    (align, StylePatch { align: None, ..patch.clone() })
+    let block = (patch.align.is_some() || patch.shift.is_some()).then(|| StylePatch {
+        align: patch.align.clone(),
+        shift: patch.shift,
+        ..Default::default()
+    });
+    (block, StylePatch { align: None, shift: None, ..patch.clone() })
 }
 
 /// The text list of a page slot whose block is open for typing: the
@@ -325,7 +333,26 @@ impl ParaStyle {
             s.indent *= k;
             s.size = size;
         }
+        if let Some([dx, dy]) = patch.shift
+            && dx.is_finite()
+            && dy.is_finite()
+        {
+            s.x += dx;
+            s.baseline += dy;
+        }
         s
+    }
+
+    /// How far this style's top-left corner is from `o`'s (user space):
+    /// zero when only the size or the face changed (a new size keeps the top).
+    pub(super) fn moved_from(&self, o: &ParaStyle) -> [f32; 2] {
+        let top = |s: &ParaStyle| s.baseline + ASCENT * s.size;
+        [self.x - o.x, top(self) - top(o)]
+    }
+
+    /// The same style but for where it is (`x`, `baseline`).
+    fn same_but_place(&self, o: &ParaStyle) -> bool {
+        *self == ParaStyle { x: self.x, baseline: self.baseline, ..o.clone() }
     }
 }
 
@@ -667,6 +694,13 @@ impl Session {
                 if let Some(e) = edits.iter().find(|e| e.id == p.id) {
                     if p.style.family != e.style.family {
                         p.substitute = None;
+                    }
+                    // A moved paragraph's boxes go with it.
+                    if let Some(o) = &e.orig_style {
+                        let [dx, dy] = e.style.moved_from(o);
+                        let by = |b: &mut [f32; 4]| *b = [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy];
+                        by(&mut p.bbox);
+                        p.lines.iter_mut().for_each(|l| by(&mut l.bbox));
                     }
                     p.text = e.text.clone();
                     p.style = e.style.clone();
@@ -1178,7 +1212,10 @@ impl Session {
         };
         // A change inside one line keeps the file's line breaks (and
         // so every other line), when that line still fits.
-        let fixed: Option<Vec<Styled>> = if restyled {
+        // A paragraph only moved keeps them too: its lines are all set
+        // again, each moved.
+        let moved_only = e.scan.is_none() && e.orig_style.as_ref().is_some_and(|o| e.style.same_but_place(o));
+        let fixed: Option<Vec<Styled>> = if restyled && !moved_only {
             None
         } else {
             local_placed(e).map(|v| v.iter().map(|(t, at)| Styled::placed(t, at, &char_looks, 0)).collect())
@@ -1300,13 +1337,15 @@ impl Session {
             .collect();
         // Each changed line on the original line's baseline; with a
         // new size, every line from the first.
+        // A moved paragraph's lines keep their spacing, moved with it.
         let resized = e.scan.is_some() || e.orig_style.as_ref().is_some_and(|o| (o.size - e.style.size).abs() > 1e-3);
+        let dy = e.orig_style.as_ref().filter(|_| !resized).map_or(0.0, |o| e.style.baseline - o.baseline);
         let baselines = (0..texts.len())
             .map(|k| match e.lines.get(k) {
                 _ if resized => e.style.baseline - k as f32 * e.style.spacing,
-                Some(o) => o.baseline,
+                Some(o) => o.baseline + dy,
                 None => {
-                    let last = e.lines.last().map_or(e.style.baseline, |o| o.baseline);
+                    let last = e.lines.last().map_or(e.style.baseline, |o| o.baseline + dy);
                     last - (k + 1 - e.lines.len()) as f32 * e.style.spacing
                 }
             })
@@ -2011,6 +2050,56 @@ pub(crate) mod tests {
         s.undo().unwrap();
         let q = s.paragraphs(0).unwrap().into_iter().find(|q| q.id == p.id).unwrap();
         assert!(!q.edited && q.text == p.text);
+    }
+
+    #[test]
+    fn a_moved_paragraph_keeps_its_lines_and_the_rest_stays() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET             BT /F1 14 Tf 72 640 Td (Heading below) Tj ET";
+        let path = temp("text-move.pdf", &pdf_with(src, HELV));
+        let before = glyphs_of(&path);
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with("The quick")).unwrap();
+        let shift = StylePatch { shift: Some([30.0, 50.0]), ..Default::default() };
+        s.set_paragraph(0, &p.id, None, Some(&shift)).unwrap();
+        let q = s.paragraphs(0).unwrap().into_iter().find(|q| q.id == p.id).unwrap();
+        assert!(q.edited && q.text == p.text);
+        assert!((q.style.x - 102.0).abs() < 1e-3 && (q.style.baseline - 750.0).abs() < 1e-3, "{:?}", q.style);
+        assert!((q.bbox[0] - p.bbox[0] - 30.0).abs() < 1e-3 && (q.bbox[3] - p.bbox[3] - 50.0).abs() < 1e-3);
+        let out = path.with_file_name("text-move-saved.pdf");
+        s.save(&out).unwrap();
+        let after = glyphs_of(&out);
+        // Both lines, moved by (30, 50), with the file's line break and spacing.
+        let line = |gs: &[(String, f32, f32)], y: f32| -> String {
+            gs.iter().filter(|g| (g.2 - y).abs() < 0.01).map(|g| g.0.as_str()).collect()
+        };
+        assert_eq!(line(&after, 750.0), line(&before, 700.0));
+        assert_eq!(line(&after, 738.0), line(&before, 688.0));
+        assert!(line(&after, 700.0).is_empty() && line(&after, 688.0).is_empty(), "{after:?}");
+        let first = after.iter().find(|g| (g.2 - 750.0).abs() < 0.01).unwrap();
+        assert!((first.1 - 102.0).abs() < 0.01, "{first:?}");
+        // The heading is untouched.
+        let heading = |gs: &[(String, f32, f32)]| gs.iter().filter(|g| g.2 == 640.0).cloned().collect::<Vec<_>>();
+        assert_eq!(heading(&before), heading(&after));
+    }
+
+    #[test]
+    fn a_move_and_back_is_no_change_and_undo_restores() {
+        let src = b"BT /F1 10 Tf 72 700 Td (A title) Tj ET";
+        let path = temp("text-move-back.pdf", &pdf_with(src, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        let by = |d: [f32; 2]| StylePatch { shift: Some(d), ..Default::default() };
+        s.set_paragraph(0, &p.id, None, Some(&by([10.0, -5.0]))).unwrap();
+        s.set_paragraph(0, &p.id, None, Some(&by([-10.0, 5.0]))).unwrap();
+        let q = s.paragraphs(0).unwrap().remove(0);
+        assert_eq!(q.style, p.style, "moved back: the file's place");
+        s.undo().unwrap();
+        s.undo().unwrap();
+        assert!(!s.paragraphs(0).unwrap()[0].edited);
+        // A move with new text keeps the text and the move.
+        s.set_paragraph(0, &p.id, Some("A new title"), Some(&by([0.0, -20.0]))).unwrap();
+        let q = s.paragraphs(0).unwrap().remove(0);
+        assert!(q.text == "A new title" && (q.style.baseline - 680.0).abs() < 1e-3);
     }
 
     /// The baselines the page's text sits on, top first.
@@ -3532,6 +3621,24 @@ pub(crate) mod tests {
         assert!(after.iter().all(|g| !g.2), "every glyph in the file's font: {after:?}");
         let codes = |v: &[(u32, f32, bool)]| v.iter().map(|g| g.0).collect::<Vec<_>>();
         assert_eq!(codes(&after), codes(&before), "the file's codes in its visual order");
+    }
+
+    #[test]
+    fn a_moved_arabic_paragraph_keeps_the_files_codes_moved() {
+        let text = format!("{} {}", page_words(), page_words());
+        let path = plex_page("text-own-move.pdf", &text, 0.0, "", |_, _| {});
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = para(&s, true);
+        s.set_paragraph(0, &p.id, None, Some(&StylePatch { shift: Some([-40.0, 0.0]), ..Default::default() })).unwrap();
+        let out = path.with_file_name("text-own-move-saved.pdf");
+        s.save(&out).unwrap();
+        let (before, after) = (drawn(&path), drawn(&out));
+        assert!(after.iter().all(|g| !g.2), "every glyph in the file's font: {after:?}");
+        let codes = |v: &[(u32, f32, bool)]| v.iter().map(|g| g.0).collect::<Vec<_>>();
+        assert_eq!(codes(&after), codes(&before), "the file's codes in its visual order");
+        for (a, b) in after.iter().zip(&before) {
+            assert!((a.1 - (b.1 - 40.0)).abs() < 0.05, "moved 40 to the left: {a:?} from {b:?}");
+        }
     }
 
     #[test]

@@ -342,6 +342,7 @@ pub fn run() {
             linkedit::bookmark_edit,
             items::items_page,
             items::items_set,
+            items::item_set,
             items::item_picture,
             items::font_families,
             items::new_document,

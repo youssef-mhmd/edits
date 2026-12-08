@@ -2,6 +2,7 @@
 import {
   bookmarkEdit,
   itemPicture,
+  itemSet,
   itemsPage,
   itemsSet,
   linkSet,
@@ -13,6 +14,7 @@ import {
   type BookmarkOp,
   type EditTarget,
   type ItemKind,
+  type ItemsChanged,
   type ItemView,
   type ParaStylePatch,
   type TextStyle,
@@ -113,6 +115,17 @@ async function kindOf(v: Viewer, a: Args): Promise<ItemKind> {
   }
 }
 
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/** An optional `move`: [dx, dy] in points. */
+function moveArg(a: Args): [number, number] | null {
+  const m = a.move;
+  if (m === undefined || m === null) return null;
+  if (!Array.isArray(m) || m.length !== 2 || !m.every((n) => typeof n === "number" && Number.isFinite(n)))
+    throw new AgentError("`move` must be [dx, dy] in points (x to the right, y down)");
+  return [m[0], m[1]];
+}
+
 /** Bookmark path from the agent (positions from 1) as indexes. */
 function bpath(a: Args, key: string): number[] {
   const p = a[key];
@@ -141,8 +154,13 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       }
       const text = typeof a.text === "string" ? a.text : null;
       const hasStyle = Object.keys(style).length > 0;
-      if (text === null && !hasStyle)
-        throw new AgentError("give `text` or a style (family, bold, italic, size, color, align, script)");
+      const size = v.info.pages[page];
+      const move = moveArg(a);
+      const shift: [number, number] | null = move ? [move[0] / size.w, move[1] / size.h] : null;
+      if (text === null && !hasStyle && !shift)
+        throw new AgentError(
+          "give `text`, `move` or a style (family, bold, italic, size, color, align, script)",
+        );
       let range: [number, number] | null = null;
       if (a.start !== undefined || a.end !== undefined) {
         const [s, e] = [a.start, a.end];
@@ -157,9 +175,8 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
         range = [s as number, e as number];
       }
       const c = await h.edit(tab.id, (doc) =>
-        paragraphSet(doc, page, String(a.id), text, hasStyle ? style : null, range, true),
+        paragraphSet(doc, page, String(a.id), text, hasStyle ? style : null, range, true, shift),
       );
-      const size = v.info.pages[page];
       return { ...(c.layout ? { layout: layoutToPoints(size, c.layout) } : {}), ...status(tab.id, c) };
     },
     paragraph_split: async (a) => {
@@ -279,6 +296,37 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       const size = v.info.pages[page];
       return {
         id: made?.id ?? null,
+        ...(made?.layout ? { layout: layoutToPoints(size, made.layout) } : {}),
+        ...status(tab.id, c),
+      };
+    },
+    item_set: async (a) => {
+      const { tab, v } = viewerOf(h, a);
+      notEditing(v);
+      const page = pageIndex(v, a);
+      const id = a.id as number;
+      const fit = fitArg(a);
+      const it = (await itemsPage(v.info.doc, page)).find((x) => x.id === id);
+      if (!it) throw new AgentError(`there is no item ${id} on page ${page + 1}; see items`);
+      if (fit && it.kind.type !== "text" && it.kind.type !== "table")
+        throw new AgentError("`fit` is for text and table items only");
+      const size = v.info.pages[page];
+      let rect = a.rect !== undefined ? rectFr(v, page, a.rect) : it.rect;
+      const move = moveArg(a);
+      if (move)
+        rect = [
+          rect[0] + move[0] / size.w,
+          rect[1] + move[1] / size.h,
+          rect[2] + move[0] / size.w,
+          rect[3] + move[1] / size.h,
+        ];
+      if (a.rect === undefined && !move)
+        throw new AgentError("give `rect` (a new box) or `move` ([dx, dy] points)");
+      const c = (await h.edit(tab.id, (doc) => itemSet(doc, page, id, rect, fit ?? null))) as ItemsChanged;
+      const made = c.items.find((x) => x.id === id);
+      return {
+        id,
+        ...(made ? { rect: rectToPoints(size, made.rect).map(r2) } : {}),
         ...(made?.layout ? { layout: layoutToPoints(size, made.layout) } : {}),
         ...status(tab.id, c),
       };

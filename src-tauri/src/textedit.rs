@@ -244,7 +244,8 @@ pub async fn scan_set(
 
 /// Gives paragraph `id` on `page` new text, a new look, or both (one undo
 /// step). With `range` (UTF-16 start and end in the new text), the look
-/// changes only there; alignment is always the paragraph's.
+/// changes only there; alignment is always the paragraph's. `shift` moves
+/// the whole paragraph, in page fractions as shown (agents, M14).
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn paragraph_set(
@@ -256,8 +257,18 @@ pub async fn paragraph_set(
     style: Option<StylePatch>,
     range: Option<[u32; 2]>,
     report: Option<bool>,
+    shift: Option<[f32; 2]>,
 ) -> Result<Changed, String> {
     with_session(app, doc, move |engine, s| {
+        // A move as shown (page fractions) is made a move in user space.
+        let style = match shift.filter(|d| d.iter().all(|v| v.is_finite()) && *d != [0.0; 2]) {
+            Some([dx, dy]) => {
+                let u = engine.to_user_space(doc, page, vec![[0.0, 0.0], [dx, dy]]).map_err(|e| e.to_string())?;
+                let d = [u[1][0] - u[0][0], u[1][1] - u[0][1]];
+                Some(StylePatch { shift: Some(d), ..style.unwrap_or_default() })
+            }
+            None => style,
+        };
         match (style, range) {
             (Some(style), Some([a, b])) => s.set_paragraph_range(page, &id, text.as_deref(), &style, Some((a, b))),
             (None, Some(_)) => return Err("a range needs a style to apply".to_string()),
