@@ -6,5 +6,7 @@
   {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/mixed-sizes-rotated.pdf"}, "save": "m",
    "expect": {"json": {"sizes_vary": true, "page_sizes": {"0": {"pages": {"$contains": "1"}}}}}},
   {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/mixed-sizes-rotated.pdf", "silent": true}, "save": "ms",
-   "expect": {"json": {"silent": true, "sizes_vary": true, "page_size": "${m.page_size}", "page_sizes": "${m.page_sizes}"}}}
+   "expect": {"json": {"silent": true, "sizes_vary": true}}},
+  {"assert": "same(saved.m.page_sizes, saved.ms.page_sizes) && same(saved.m.page_size, saved.ms.page_size) && saved.m.page_sizes.length > 1",
+   "label": "a tab and a silent open give the same sizes exactly"}
 ]

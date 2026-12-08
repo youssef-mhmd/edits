@@ -143,7 +143,8 @@ async fn call(params: &Value, runner: &dyn Runner, conn: &Conn) -> Value {
 fn item(c: Content) -> Value {
     use base64::Engine as _;
     match c {
-        Content::Json(v) => json!({"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}),
+        // Compact: pretty printing made answers two to three times longer (M14).
+        Content::Json(v) => json!({"type": "text", "text": serde_json::to_string(&v).unwrap_or_default()}),
         Content::Text(t) => json!({"type": "text", "text": t}),
         Content::Image { png } => json!({
             "type": "image",

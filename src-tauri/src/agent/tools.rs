@@ -159,12 +159,12 @@ static CATALOG: &[Tool] = &[
         "Text as lines in reading order, each with its box in points: one page, or many (pages) in one call.",
         [
             TAB,
-            ("page", "integer", false, "Page number, from 1 (or give pages)."),
+            ("page", "integer", false, "Page number, from 1 (or give pages; pages wins when both are given)."),
             (
                 "pages",
                 "string",
                 false,
-                "Pages to read, e.g. \"1-14\", \"3,5,7-9\" or \"all\": {pages: [{page, lines}]}. An answer stops before 80 KB; then `next` is the first page left out."
+                "Pages to read, e.g. \"1-14\", \"3,5,7-9\" or \"all\"; used instead of page when both are given. Answers {pages: [{page, lines}]}, stopping before 80 KB: then `remaining` lists the pages left out, to ask for next."
             ),
         ]
     ),

@@ -14,12 +14,10 @@ const PRIORITY: edits_core::Priority = 2400;
 const MAX_IMAGE: u32 = 2400;
 /// Search answers this many matches at most.
 const MAX_MATCHES: usize = 500;
-/// `page_text` over many pages stops before its answer passes this many
-/// bytes of JSON (about 20,000 tokens; at least one page is always given);
-/// `next` says where to go on.
+/// `page_text` over many pages stops before its answer, as sent (compact
+/// JSON, `rpc::item`), passes this many bytes; at least one page is always
+/// given, and `remaining` names the pages left out.
 const MAX_TEXT_BYTES: usize = 80_000;
-/// Pages a page list may name.
-const MAX_PAGE_LIST: usize = 100_000;
 
 pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx) -> Result<Content, String> {
     use tauri::Manager;
@@ -239,11 +237,16 @@ pub fn parse_pages(spec: &str, n: u32) -> Result<Vec<u32>, String> {
         return Ok((0..n).collect());
     }
     let num = |t: &str| -> Result<u32, String> {
-        let p: u32 = t.trim().parse().map_err(|_| bad())?;
-        if p == 0 || p > n {
-            return Err(format!("page {p} is out of range: pages are 1 to {n}"));
+        let t = t.trim();
+        if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
         }
-        Ok(p - 1)
+        // Too many digits for a page number: out of range too.
+        let p: u64 = t.parse().unwrap_or(u64::MAX);
+        if p == 0 || p > n as u64 {
+            return Err(format!("page {t} is out of range: pages are 1 to {n}"));
+        }
+        Ok(p as u32 - 1)
     };
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -261,18 +264,13 @@ pub fn parse_pages(spec: &str, n: u32) -> Result<Vec<u32>, String> {
         for p in a..=b {
             if seen.insert(p) {
                 out.push(p);
-                if out.len() > MAX_PAGE_LIST {
-                    return Err(bad());
-                }
             }
         }
     }
     Ok(out)
 }
 
-/// The text of `pages` (indexes), each as `page_text` gives one page, until
-/// the answer would pass `cap` bytes of JSON: then `next` names the first
-/// page left out (from 1).
+/// The text of `pages` (indexes), each as `page_text` gives one page.
 fn text_of_pages(
     engine: &edits_core::Engine,
     doc: edits_core::DocId,
@@ -280,29 +278,64 @@ fn text_of_pages(
     sizes: &[PageSize],
     cap: usize,
 ) -> Result<Value, String> {
-    let mut out = Vec::new();
-    let mut bytes = 0;
-    let mut next = None;
-    for (i, &p) in pages.iter().enumerate() {
+    gather_pages(pages, cap, |p| {
         let t = engine.page_text(doc, p, PRIORITY).map_err(|e| e.to_string())?;
-        let one = json!({"page": p + 1, "lines": lines(&t.text, &t.boxes, sizes[p as usize])});
-        let len = one.to_string().len();
-        if i > 0 && bytes + len > cap {
-            next = Some(p + 1);
+        Ok(json!({"page": p + 1, "lines": lines(&t.text, &t.boxes, sizes[p as usize])}))
+    })
+}
+
+/// Room kept for the answer's own fields (`remaining`, `next`, `note`).
+const ENVELOPE: usize = 600;
+
+/// `{pages: [read(p), ...]}` for `pages` in order, until the answer as sent
+/// (compact JSON) would pass `cap` bytes. Then `remaining` lists the pages
+/// left out as a page list ("7-9", "8,9,12"), `next` is the first of them
+/// (from 1), and `note` says so. At least one page is always given.
+fn gather_pages(
+    pages: &[u32],
+    cap: usize,
+    mut read: impl FnMut(u32) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let mut out = Vec::new();
+    // `{"pages":[` and `]}`, and a comma between pages.
+    let mut bytes = 12;
+    let mut stop = None;
+    for (i, &p) in pages.iter().enumerate() {
+        let one = read(p)?;
+        let len = one.to_string().len() + usize::from(i > 0);
+        if i > 0 && bytes + len + ENVELOPE > cap {
+            stop = Some(i);
             break;
         }
         bytes += len;
         out.push(one);
     }
     let mut v = json!({"pages": out});
-    if let Some(p) = next {
-        v["next"] = Value::from(p);
+    if let Some(i) = stop {
+        let rest = page_list(&pages[i..]);
+        v["remaining"] = Value::from(rest.clone());
+        v["next"] = Value::from(pages[i] + 1);
         v["note"] = Value::from(format!(
-            "stopped before the answer grew past {} KB: ask again from page {p} for the rest (`next`)",
+            "The answer stopped before {} KB. Call again with pages \"{rest}\" (`remaining`) for the rest.",
             cap / 1000
         ));
     }
     Ok(v)
+}
+
+/// Page indexes as a page list from 1: runs of following pages as "7-9".
+pub fn page_list(pages: &[u32]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < pages.len() {
+        let mut j = i;
+        while j + 1 < pages.len() && pages[j + 1] == pages[j] + 1 {
+            j += 1;
+        }
+        parts.push(if j > i { format!("{}-{}", pages[i] + 1, pages[j] + 1) } else { (pages[i] + 1).to_string() });
+        i = j + 1;
+    }
+    parts.join(",")
 }
 
 /// Every page searched, eight at a time so the render thread is never held long.
@@ -651,6 +684,47 @@ mod tests {
         assert!(parse_pages("x", 5).unwrap_err().contains("not a page list"));
         assert!(parse_pages("1,,2", 5).is_err());
         assert!(parse_pages("", 5).is_err());
+        assert!(parse_pages("+3", 5).unwrap_err().contains("not a page list"));
+        assert!(parse_pages("1-+3", 5).unwrap_err().contains("not a page list"));
+        assert!(parse_pages("99999999999", 5).unwrap_err().contains("out of range"));
+        assert!(parse_pages("1-4294967297", 5).unwrap_err().contains("out of range"));
+    }
+
+    #[test]
+    fn page_lists_written_back() {
+        assert_eq!(page_list(&[6, 7, 8]), "7-9");
+        assert_eq!(page_list(&[7, 8, 11]), "8-9,12");
+        assert_eq!(page_list(&[2, 4, 6, 7, 8]), "3,5,7-9");
+        assert_eq!(page_list(&[4, 3]), "5,4");
+        assert_eq!(page_list(&[]), "");
+        for spec in ["3,5,7-9", "1-20", "12,2-4"] {
+            assert_eq!(page_list(&parse_pages(spec, 20).unwrap()), spec);
+        }
+    }
+
+    #[test]
+    fn many_pages_stop_under_the_cap_as_sent() {
+        // Pages of about 3 KB each, in a list with gaps.
+        let read =
+            |p: u32| Ok(json!({"page": p + 1, "lines": [{"text": "x".repeat(3000), "box": [1.5, 2.25, 3.0, 4.0]}]}));
+        let pages = parse_pages("3,5,7-40", 40).unwrap();
+        let v = gather_pages(&pages, 20_000, read).unwrap();
+        let sent = serde_json::to_string(&v).unwrap();
+        assert!(sent.len() <= 20_000, "{}", sent.len());
+        let got = v["pages"].as_array().unwrap().len();
+        assert!(got >= 5, "{got}");
+        // What was given and what is left are the whole request, in order.
+        let left = parse_pages(v["remaining"].as_str().unwrap(), 40).unwrap();
+        assert_eq!(left, pages[got..]);
+        assert_eq!(v["next"], pages[got] + 1);
+        assert!(v["note"].as_str().unwrap().contains(v["remaining"].as_str().unwrap()));
+        // Under the cap: everything, and no `remaining`.
+        let v = gather_pages(&pages[..2], 20_000, read).unwrap();
+        assert!(v.get("remaining").is_none() && v["pages"].as_array().unwrap().len() == 2);
+        // One page over the cap alone is still given.
+        let v = gather_pages(&pages, 100, read).unwrap();
+        assert_eq!(v["pages"].as_array().unwrap().len(), 1);
+        assert_eq!(v["remaining"], "5,7-40");
     }
 
     #[test]

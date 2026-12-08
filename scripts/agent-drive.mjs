@@ -15,6 +15,7 @@
 //   {reconnect: true} end the bridge (the agent disconnects) and start a new one
 //   {copy: [src, dst]} copy a file (dst relative to the output folder)
 //   {file: path, contains?: "text"} a file (relative to the output folder) exists and holds the text
+//   {assert: "js expression", label?: "text"} true over the saved values (`saved.name...`, `same(a, b)` for deep equality)
 import { spawn } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -230,6 +231,12 @@ try {
       if (s.contains && !text.includes(fill(s.contains)))
         throw new Error(`${label} ${f} does not contain "${s.contains}"`);
       say(label, "file", f, "ok", `${text.length} chars`);
+    }
+    if (s.assert) {
+      const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+      const ok = new Function("saved", "same", `return (${s.assert});`)(saved, same);
+      if (ok !== true) throw new Error(`${label} assert failed: ${s.label ?? s.assert}`);
+      say(label, "assert", s.label ?? s.assert, "ok");
     }
     if (s.ui) {
       if (s.ui.eval) await evaluate(fill(s.ui.eval));
