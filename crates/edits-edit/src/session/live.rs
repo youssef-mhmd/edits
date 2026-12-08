@@ -439,7 +439,8 @@ impl Session {
         let new_last = set.baselines.last().copied().unwrap_or(old_last);
         let width = e.orig_style.as_ref().map_or(e.style.width, |o| o.width).max(1.0);
         let overflow = Excess::of((width, 0.0), (set.width.max(width), (old_last - new_last).max(0.0)));
-        let lines = caret.lines.len();
+        // A deleted paragraph has no lines (the caret still has one).
+        let lines = if e.text.trim().is_empty() { 0 } else { caret.lines.len() };
         // The installed path's layout knows which lines end a paragraph of
         // the text; the own path's lines are only counted.
         let wrapped = match &set.lines {

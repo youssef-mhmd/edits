@@ -153,16 +153,18 @@ pub async fn items_set(
 }
 
 /// Gives item `id` on `page` a new box, `rect` in page fractions, keeping
-/// its contents and every other item as it is (one undo step; agents,
-/// M14). `fit` as in `items_set`; the item says what it drew.
+/// its contents and every other item as it is, or with `delete` takes it
+/// off the page (one undo step; agents, M14). `fit` as in `items_set`; the
+/// item says what it drew.
 #[tauri::command]
 pub async fn item_set(
     app: tauri::AppHandle,
     doc: DocId,
     page: u32,
     id: u32,
-    rect: [f32; 4],
+    rect: Option<[f32; 4]>,
     fit: Option<Fit>,
+    delete: Option<bool>,
 ) -> Result<ItemsChanged, String> {
     with_session(app, doc, move |engine, s| {
         let mut list = s.items(page);
@@ -170,6 +172,14 @@ pub async fn item_set(
             .iter()
             .position(|it| it.id == id)
             .ok_or_else(|| format!("there is no item {id} on page {}; see items", page + 1))?;
+        if delete == Some(true) {
+            list.remove(at);
+            let set = s.set_items(page, list).map_err(|e| e.to_string())?;
+            let items = views(engine, doc, page, s, &set)?;
+            let changed = changed(engine, doc, s, vec![page], None)?;
+            return Ok(ItemsChanged { changed, items });
+        }
+        let rect = rect.ok_or("give a new box or delete")?;
         let p =
             engine.to_user_space(doc, page, vec![[rect[0], rect[1]], [rect[2], rect[3]]]).map_err(|e| e.to_string())?;
         let it = &mut list[at];

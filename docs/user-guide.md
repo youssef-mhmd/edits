@@ -112,7 +112,7 @@ Lists the agent reads, such as a page's paragraphs or a form's fields, are short
 
 When an agent adds a text box, a table or a note, or rewrites a paragraph, edits tells it what was drawn: the box the text took, how many lines it has, whether a line was broken because it was too long, and how far it ran past the box it was given. A rewritten paragraph also says what other text it now runs over. The agent can ask for a box to grow to fit its text, or for the text to get smaller (down to 6 points) to fit the box.
 
-An agent can move or resize one item, or move a paragraph, without sending everything again. A moved paragraph keeps its lines and its font. Each move is one step to undo.
+An agent can move or resize one item, or move a paragraph, without sending everything again. A moved paragraph keeps its lines and its font. It can also delete a paragraph or an item. Each move or delete is one step to undo.
 
 While you are typing in a paragraph or text box, the agent's text edits are turned away, and it tries again once you finish. Replacing a file, such as saving over one that exists, needs the agent to ask for it.
 

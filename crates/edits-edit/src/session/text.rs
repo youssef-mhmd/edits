@@ -2083,6 +2083,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_deleted_paragraph_leaves_the_rest_and_undo_brings_it_back() {
+        let src = b"BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog.) Tj ET             BT /F1 14 Tf 72 640 Td (Heading below) Tj ET";
+        let path = temp("text-delete.pdf", &pdf_with(src, HELV));
+        let before = glyphs_of(&path);
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text.starts_with("The quick")).unwrap();
+        s.set_paragraph_text(0, &p.id, "").unwrap();
+        let q = s.paragraphs(0).unwrap().into_iter().find(|q| q.id == p.id).unwrap();
+        assert!(q.edited && q.text.is_empty());
+        let out = path.with_file_name("text-delete-saved.pdf");
+        std::fs::copy(&path, &out).unwrap();
+        let mut c = crate::Session::open(&path).unwrap();
+        c.set_paragraph_text(0, &p.id, "").unwrap();
+        c.save(&out).unwrap();
+        let after = glyphs_of(&out);
+        assert!(after.iter().all(|g| g.2 == 640.0 || g.0.trim().is_empty()), "only the heading: {after:?}");
+        let heading = |gs: &[(String, f32, f32)]| gs.iter().filter(|g| g.2 == 640.0).cloned().collect::<Vec<_>>();
+        assert_eq!(heading(&before), heading(&after));
+        // One undo step brings it back.
+        s.undo().unwrap();
+        assert!(s.paragraphs(0).unwrap().iter().all(|q| !q.edited));
+        assert!(!s.status().can_undo);
+    }
+
+    #[test]
     fn a_move_and_back_is_no_change_and_undo_restores() {
         let src = b"BT /F1 10 Tf 72 700 Td (A title) Tj ET";
         let path = temp("text-move-back.pdf", &pdf_with(src, HELV));

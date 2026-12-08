@@ -152,14 +152,19 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
           throw new AgentError("`script` must be super, sub or none");
         style.script = a.script;
       }
-      const text = typeof a.text === "string" ? a.text : null;
+      if (a.delete === true && (a.text !== undefined || a.start !== undefined || a.end !== undefined))
+        throw new AgentError(
+          "`delete` takes the paragraph's text away: give no `text`, `start` or `end` with it",
+        );
+      // Deleting is setting no text, as before: one undo step.
+      const text = a.delete === true ? "" : typeof a.text === "string" ? a.text : null;
       const hasStyle = Object.keys(style).length > 0;
       const size = v.info.pages[page];
       const move = moveArg(a);
       const shift: [number, number] | null = move ? [move[0] / size.w, move[1] / size.h] : null;
       if (text === null && !hasStyle && !shift)
         throw new AgentError(
-          "give `text`, `move` or a style (family, bold, italic, size, color, align, script)",
+          "give `text`, `move`, `delete` or a style (family, bold, italic, size, color, align, script)",
         );
       let range: [number, number] | null = null;
       if (a.start !== undefined || a.end !== undefined) {
@@ -310,6 +315,10 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       if (!it) throw new AgentError(`there is no item ${id} on page ${page + 1}; see items`);
       if (fit && it.kind.type !== "text" && it.kind.type !== "table")
         throw new AgentError("`fit` is for text and table items only");
+      if (a.delete === true) {
+        const c = await h.edit(tab.id, (doc) => itemSet(doc, page, id, null, null, true));
+        return { id, deleted: true, ...status(tab.id, c) };
+      }
       const size = v.info.pages[page];
       let rect = a.rect !== undefined ? rectFr(v, page, a.rect) : it.rect;
       const move = moveArg(a);
@@ -321,7 +330,7 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
           rect[3] + move[1] / size.h,
         ];
       if (a.rect === undefined && !move)
-        throw new AgentError("give `rect` (a new box) or `move` ([dx, dy] points)");
+        throw new AgentError("give `rect` (a new box), `move` ([dx, dy] points) or `delete: true`");
       const c = (await h.edit(tab.id, (doc) => itemSet(doc, page, id, rect, fit ?? null))) as ItemsChanged;
       const made = c.items.find((x) => x.id === id);
       return {

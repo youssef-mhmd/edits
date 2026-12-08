@@ -947,9 +947,15 @@ export const itemsPage = (doc: number, page: number) => invoke<ItemView[]>("item
 /** With `report`, each item gives back what it drew (`layout`). */
 export const itemsSet = (doc: number, page: number, items: ItemView[], report = false) =>
   invoke<ItemsChanged>("items_set", { doc, page, items, report });
-/** Gives one item a new box (fractions), keeping its contents and the other items (agents, M14). */
-export const itemSet = (doc: number, page: number, id: number, rect: number[], fit: Fit | null = null) =>
-  invoke<ItemsChanged>("item_set", { doc, page, id, rect, fit });
+/** Gives one item a new box (fractions), keeping its contents and the other items, or deletes it (agents, M14). */
+export const itemSet = (
+  doc: number,
+  page: number,
+  id: number,
+  rect: number[] | null,
+  fit: Fit | null = null,
+  del = false,
+) => invoke<ItemsChanged>("item_set", { doc, page, id, rect, fit, delete: del });
 export const itemPicture = (doc: number, path: string) =>
   invoke<{ image: number; pixels: [number, number] }>("item_picture", { doc, path });
 /** Installed fonts text can be set in: [family, has Arabic]. */

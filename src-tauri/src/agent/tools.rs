@@ -452,7 +452,7 @@ static CATALOG: &[Tool] = &[
         "paragraph_set",
         Front,
         false,
-        "Rewrites, restyles or moves a paragraph (ids from paragraphs). One undo step. Answers with layout, as item_add, and runs_over: boxes of other content its lines cover.",
+        "Rewrites, restyles, moves or deletes a paragraph (ids from paragraphs). One undo step. Answers with layout, as item_add, and runs_over: boxes of other content its lines cover.",
         [
             TAB,
             PAGE,
@@ -469,6 +469,7 @@ static CATALOG: &[Tool] = &[
                 false,
                 "Move the whole paragraph by [dx, dy] points (x right, y down); its lines and line breaks stay as they are."
             ),
+            ("delete", "boolean", false, "Delete the paragraph's text (the same as text \"\"); undo brings it back."),
             ("family", "string", false, "Font family (see fonts)."),
             ("bold", "boolean", false, "Bold."),
             ("italic", "boolean", false, "Italic."),
@@ -592,7 +593,7 @@ static CATALOG: &[Tool] = &[
         "item_set",
         Front,
         false,
-        "Moves or resizes one item (ids from items), keeping its contents and the other items. One undo step. Answers with its rect and, for text and tables, layout.",
+        "Moves, resizes or deletes one item (ids from items), keeping its contents and the other items. One undo step. Answers with its rect and, for text and tables, layout.",
         [
             TAB,
             PAGE,
@@ -600,6 +601,7 @@ static CATALOG: &[Tool] = &[
             ("rect", "array<number>", false, "Its new box [x0, y0, x1, y1] in points."),
             ("move", "array<number>", false, "Or move it by [dx, dy] points (x right, y down); with rect, from rect."),
             ("fit", "enum:grow|shrink", false, "text, table: as in item_add."),
+            ("delete", "boolean", false, "Delete the item."),
         ]
     ),
     tool!(

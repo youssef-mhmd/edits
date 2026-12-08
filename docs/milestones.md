@@ -394,7 +394,7 @@ Agents' MCP tools made to fit the work agents did with them in real tasks: fewer
 - [x] Move or change one item, or move a paragraph, without sending its contents again: `item_set` (`rect` or `move`), `paragraph_set` `move`; `object_set` already moved and resized and now says so *(`tests/agent/move.json`; unit tests in `session::text`)*
 - [ ] Several edits in one call, as one undo step
 - [ ] Find paragraphs and items by their text, since paragraph ids change on saving
-- [ ] Delete actions for text and items
+- [x] Delete actions for text and items: `paragraph_set` `delete` (text "" still works), `item_set` `delete`; objects, links and comments already had theirs *(`tests/agent/delete.json`; unit test in `session::text`)*
 - [ ] Centre text boxes, items and paragraphs on the page or between the margins
 - [ ] Highlights: one annotation per box
 - [ ] Writer: the allowed node and mark names in the descriptions and errors
