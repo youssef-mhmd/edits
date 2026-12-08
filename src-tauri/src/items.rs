@@ -27,6 +27,9 @@ pub struct ItemView {
     /// M14). Never kept.
     #[serde(default, skip_serializing)]
     pub fit: Option<Fit>,
+    /// Report what this item drew, whatever `items_set`'s `report` says.
+    #[serde(default, skip_serializing)]
+    pub report: bool,
     /// What the item drew, when `items_set` is asked to report (agents, M14).
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub layout: Option<LayoutView>,
@@ -50,7 +53,16 @@ fn to_view(engine: &Engine, doc: DocId, page: u32, it: &Item, pixels: Option<[u3
     let r = it.rect;
     let f = engine.to_fractions(doc, page, vec![[r[0], r[1]], [r[2], r[3]]]).map_err(|e| e.to_string())?;
     let rect = [f[0][0].min(f[1][0]), f[0][1].min(f[1][1]), f[0][0].max(f[1][0]), f[0][1].max(f[1][1])];
-    Ok(ItemView { id: it.id, rect, group: it.group, kind: it.kind.clone(), pixels, fit: None, layout: None })
+    Ok(ItemView {
+        id: it.id,
+        rect,
+        group: it.group,
+        kind: it.kind.clone(),
+        pixels,
+        fit: None,
+        report: false,
+        layout: None,
+    })
 }
 
 fn views(
@@ -91,7 +103,8 @@ pub struct ItemsChanged {
 }
 
 /// Replaces the items on `page` with `items` (one undo step). With
-/// `report`, each item says what it drew (`ItemView::layout`).
+/// `report`, each item says what it drew (`ItemView::layout`); an item
+/// with its own `report`, that one.
 #[tauri::command]
 pub async fn items_set(
     app: tauri::AppHandle,
@@ -121,13 +134,13 @@ pub async fn items_set(
                 kind: v.kind,
             };
             let size = if v.fit == Some(Fit::Shrink) { it.shrink_to_fit() } else { None };
-            asked.push((it.shown_size(), v.fit, size));
+            asked.push((it.shown_size(), v.fit, size, v.report || report == Some(true)));
             list.push(it);
         }
         let set = s.set_items(page, list).map_err(|e| e.to_string())?;
         let mut items = views(engine, doc, page, s, &set)?;
-        if report == Some(true) {
-            for ((view, it), (asked, fit, size)) in items.iter_mut().zip(&set).zip(asked) {
+        for ((view, it), (asked, fit, size, wanted)) in items.iter_mut().zip(&set).zip(asked) {
+            if wanted {
                 let mut r = it.report(asked, fit);
                 r.size = size;
                 view.layout = Some(layout_view(engine, doc, page, r)?);

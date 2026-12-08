@@ -265,12 +265,14 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       const page = pageIndex(v, a);
       const rect = rectFr(v, page, a.rect);
       const fit = fitArg(a);
+      if (fit && a.type !== "text" && a.type !== "table")
+        throw new AgentError("`fit` is for text and table items only");
       const kind = await kindOf(v, a);
       const before = await itemsPage(v.info.doc, page);
-      const item: ItemView = { id: 0, rect, group: null, kind, ...(fit ? { fit } : {}) };
+      const item: ItemView = { id: 0, rect, group: null, kind, report: true, ...(fit ? { fit } : {}) };
       let made: ItemView | undefined;
       const c = await h.edit(tab.id, async (doc) => {
-        const r = await itemsSet(doc, page, [...before, item], true);
+        const r = await itemsSet(doc, page, [...before, item]);
         made = r.items.find((it) => !before.some((b) => b.id === it.id));
         return r;
       });
@@ -290,6 +292,8 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       const list: ItemView[] = (a.items as ItemView[]).map((it, i) => {
         if (!it || typeof it !== "object" || !it.kind) throw new AgentError(`items[${i}] has no \`kind\``);
         const fit = fitArg(it as unknown as Args, "fit");
+        if (fit && it.kind.type !== "text" && it.kind.type !== "table")
+          throw new AgentError(`items[${i}]: \`fit\` is for text and table items only`);
         return {
           id: it.id ?? 0,
           rect: rectFr(v, page, it.rect, `items[${i}].rect`),

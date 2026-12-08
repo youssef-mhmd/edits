@@ -65,6 +65,9 @@ export function commentTools(h: AgentHost): Record<string, Handler> {
     if (typeof a.width === "number") base.width = a.width;
     if (typeof a.contents === "string") base.contents = a.contents;
     if (typeof a.font_size === "number") base.font_size = a.font_size;
+    // Only text boxes fit their text; checked before anything is added.
+    const fit = fitArg(a);
+    if (fit && kind !== "freetext") throw new AgentError("`fit` is for freetext only");
     const size = v.info.pages[page];
     let adds: NewAnnot[];
     if (MARKUP.includes(kind)) {
@@ -90,13 +93,12 @@ export function commentTools(h: AgentHost): Record<string, Handler> {
       if (!b) throw new AgentError(`${kind} needs \`rect\` or \`match\``);
       if (kind === "freetext" && typeof a.contents !== "string")
         throw new AgentError("freetext needs `contents`");
-      const fit = kind === "freetext" ? fitArg(a) : undefined;
       adds = [
         {
           ...base,
           rect: b,
           font_size: base.font_size ?? (kind === "freetext" ? 12 : undefined),
-          ...(fit ? { fit } : {}),
+          ...(kind === "freetext" ? { report: true, ...(fit ? { fit } : {}) } : {}),
         },
       ];
     } else if (kind === "line") {

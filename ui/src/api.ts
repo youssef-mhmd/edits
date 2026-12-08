@@ -552,6 +552,8 @@ export interface NewAnnot {
   image_data?: string;
   /** Text boxes: "shrink" the text to fit the box, or "grow" the box. */
   fit?: Fit;
+  /** Text boxes: answer with what was drawn (`layout`). */
+  report?: boolean;
 }
 
 export interface AnnotStyle {
@@ -668,6 +670,8 @@ export interface ItemView {
   pixels?: [number, number] | null;
   /** Sent: how text that does not fit is fitted (agents). */
   fit?: Fit;
+  /** Sent: report what this item drew (`layout`). */
+  report?: boolean;
   /** Given back by `itemsSet` with `report`: what the item drew. */
   layout?: LayoutView;
 }

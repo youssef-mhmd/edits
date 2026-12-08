@@ -39,6 +39,10 @@
 
   {"call": "item_add", "args": {"tab": "${n.tab}", "page": 1, "type": "text", "rect": [72, 600, 272, 620], "text": "x", "fit": "squash"},
    "expect": {"error": "grow, shrink"}},
+  {"call": "item_add", "args": {"tab": "${n.tab}", "page": 1, "type": "rect", "rect": [72, 600, 272, 620], "fit": "grow"},
+   "expect": {"error": "text and table items only"}},
+  {"call": "annotate", "args": {"tab": "${n.tab}", "page": 1, "kind": "square", "rect": [72, 600, 100, 620], "fit": "shrink"},
+   "expect": {"error": "freetext only"}},
 
   {"call": "items", "args": {"tab": "${n.tab}", "page": 1}, "save": "its", "expect": {"json": {"items": {"$length": 7}}}},
   {"call": "items_set", "args": {"tab": "${n.tab}", "page": 1, "items": ["${its.items.0}", "${its.items.1}"]}, "save": "set",
@@ -59,6 +63,11 @@
   {"copy": ["corpus/files/word/report-calibri.pdf", "r.pdf"]},
   {"call": "open", "args": {"path": "r.pdf"}, "save": "a"},
   {"call": "paragraphs", "args": {"tab": "${a.tab}", "page": 1}, "save": "p"},
+  {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "id": "${p.paragraphs.2.id}", "text": "${p.paragraphs.2.text}"},
+   "save": "kept", "expect": {"json": {"layout": {"lines": {"$min": 1}}}}},
+  {"assert": "saved.kept.layout.overflow === undefined && saved.kept.layout.runs_over === undefined", "label": "an unchanged paragraph runs past nothing"},
+  {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "id": "${p.paragraphs.3.id}", "text": "Line one.\nLine two."},
+   "save": "breaks", "expect": {"json": {"layout": {"lines": 2, "wrapped": false}}}},
   {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "id": "${p.paragraphs.1.id}", "bold": true}, "save": "same",
    "expect": {"json": {"layout": {"lines": {"$min": 1}}}}},
   {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "id": "${p.paragraphs.1.id}",
@@ -69,5 +78,16 @@
   {"assert": "Array.isArray(saved.long.layout.runs_over) && saved.long.layout.runs_over.length > 0", "label": "it runs over the paragraph below"},
   {"call": "page_image", "args": {"tab": "${a.tab}", "page": 1, "width": 800}, "shot": "layout-paragraph"},
   {"call": "close", "args": {"tab": "${a.tab}", "discard": true}},
+
+  {"copy": ["corpus/files/word/ar-report-arial.pdf", "ar.pdf"]},
+  {"call": "open", "args": {"path": "ar.pdf"}, "save": "ar"},
+  {"call": "paragraphs", "args": {"tab": "${ar.tab}", "page": 1}, "save": "pa"},
+  {"call": "paragraph_set", "args": {"tab": "${ar.tab}", "page": 1, "id": "${pa.paragraphs.1.id}",
+    "text": "${pa.paragraphs.1.text} ${pa.paragraphs.1.text} ${pa.paragraphs.1.text}"},
+   "save": "arl", "expect": {"json": {"layout": {"wrapped": true, "lines": {"$min": 2}, "overflow": {"height": {"$min": 1}}}}}},
+  {"assert": "saved.arl.layout.rect[0] >= 0 && saved.arl.layout.rect[2] <= saved.ar.page_size.width && saved.arl.layout.rect[2] > saved.arl.layout.rect[0]",
+   "label": "a right-to-left paragraph's box is on the page"},
+  {"call": "page_image", "args": {"tab": "${ar.tab}", "page": 1, "width": 800}, "shot": "layout-arabic"},
+  {"call": "close", "args": {"tab": "${ar.tab}", "discard": true}},
   {"call": "close", "args": {"tab": "${n.tab}", "discard": true}}
 ]

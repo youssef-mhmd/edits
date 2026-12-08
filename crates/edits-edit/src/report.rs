@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 /// text's own size when that is smaller).
 pub const SHRINK_FLOOR: f32 = 6.0;
 
+/// The largest text size items take, in points.
+const MAX_SIZE: f32 = 400.0;
+
 /// Differences under this many points are not reported (rounding).
 const EPS: f32 = 0.05;
 
@@ -102,6 +105,14 @@ pub fn round1(v: f32) -> f32 {
 /// `floor`'s is taller, the largest size as short as `floor`'s (the text is
 /// then not what makes it taller). `size` itself when it fits already.
 pub fn shrink_size(size: f32, room: f32, mut height_at: impl FnMut(f32) -> f32) -> f32 {
+    // Sizes as text styles take them; nothing to search with no room.
+    if !size.is_finite() {
+        return if size > 0.0 { MAX_SIZE } else { SHRINK_FLOOR };
+    }
+    let size = size.clamp(1.0, MAX_SIZE);
+    if !room.is_finite() {
+        return size;
+    }
     let floor = SHRINK_FLOOR.min(size);
     if height_at(size) <= room + EPS {
         return size;
@@ -156,6 +167,10 @@ mod tests {
         // the largest size still at that height.
         let s = shrink_size(12.0, 10.0, |z| (2.0 * z).max(20.0));
         assert!((9.9..=10.0).contains(&s), "{s}");
+        // Sizes that are not numbers end at once.
+        assert_eq!(shrink_size(f32::NAN, 10.0, |z| 2.0 * z), SHRINK_FLOOR);
+        assert_eq!(shrink_size(f32::INFINITY, 10.0, |z| 2.0 * z), 400.0);
+        assert_eq!(shrink_size(12.0, f32::NAN, |z| 2.0 * z), 12.0);
         // Text already smaller than the floor stays.
         assert_eq!(shrink_size(4.0, 1.0, |z| 2.0 * z), 4.0);
     }

@@ -24,7 +24,7 @@ use crate::report::{Excess, LayoutReport};
 use crate::textedit::caret::{Caret, KeptGlyph, caret_with};
 use crate::textedit::preview::{SnippetBase, kept_ops, snippet_pdf};
 use crate::textedit::spans::{RunLook, Span, look_of_style, patch_look, utf16_to_byte};
-use crate::textedit::write::{SetBlock, block_ops, block_refs};
+use crate::textedit::write::{SetBlock, SetLines, block_ops, block_refs};
 
 /// The block open for typing.
 pub(super) struct Live {
@@ -436,10 +436,16 @@ impl Session {
         let width = e.orig_style.as_ref().map_or(e.style.width, |o| o.width).max(1.0);
         let overflow = Excess::of((width, 0.0), (set.width.max(width), (old_last - new_last).max(0.0)));
         let lines = caret.lines.len();
+        // The installed path's layout knows which lines end a paragraph of
+        // the text; the own path's lines are only counted.
+        let wrapped = match &set.lines {
+            SetLines::Installed(lay) => crate::report::wrapped(lay),
+            SetLines::Own(_) => lines > e.text.split('\n').count(),
+        };
         Ok(LayoutReport {
             rect,
             lines: Some(lines),
-            wrapped: Some(lines > e.text.split('\n').count()),
+            wrapped: Some(wrapped),
             overflow,
             runs_over: over_runs(&live.cache.others, &boxes, live.cache.old_bottom),
             ..LayoutReport::default()

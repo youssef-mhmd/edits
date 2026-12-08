@@ -252,6 +252,10 @@ pub struct NewAnnot {
     /// height; "grow" or none: the box takes its text's height (agents, M14).
     #[serde(default)]
     pub fit: Option<Fit>,
+    /// Text boxes: answer with what was drawn (`Changed::layout`); also
+    /// when `fit` is given (agents, M14).
+    #[serde(default)]
+    pub report: bool,
 }
 
 fn twelve() -> f32 {
@@ -488,9 +492,11 @@ pub async fn annot_add(app: tauri::AppHandle, doc: DocId, annot: NewAnnot) -> Re
                 let asked = r[3] - r[1];
                 let size = (n.fit == Some(Fit::Shrink)).then(|| a.shrink_text_to(asked));
                 a.fit_text();
-                let mut report = a.text_report(asked, n.fit);
-                report.size = size;
-                layout = Some(report);
+                if n.report || n.fit.is_some() {
+                    let mut report = a.text_report(asked, n.fit);
+                    report.size = size;
+                    layout = Some(report);
+                }
             }
             Kind::Stamp => {
                 let r = n.rect.ok_or("no place")?;
