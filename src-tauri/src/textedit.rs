@@ -255,6 +255,7 @@ pub async fn paragraph_set(
     text: Option<String>,
     style: Option<StylePatch>,
     range: Option<[u32; 2]>,
+    report: Option<bool>,
 ) -> Result<Changed, String> {
     with_session(app, doc, move |engine, s| {
         match (style, range) {
@@ -263,7 +264,14 @@ pub async fn paragraph_set(
             (style, None) => s.set_paragraph(page, &id, text.as_deref(), style.as_ref()),
         }
         .map_err(|e| e.to_string())?;
-        changed(engine, doc, s, vec![page], None)
+        let mut c = changed(engine, doc, s, vec![page], None)?;
+        // What was drawn (agents, M14); a report that cannot be read is left out.
+        if report == Some(true)
+            && let Ok(r) = s.paragraph_report(page, &id)
+        {
+            c.layout = Some(crate::edit::layout_view(engine, doc, page, r)?);
+        }
+        Ok(c)
     })
     .await
 }
@@ -483,7 +491,7 @@ pub async fn para_commit(app: tauri::AppHandle, doc: DocId, steps: Vec<LiveStep>
 pub async fn para_cancel(app: tauri::AppHandle, doc: DocId) -> Result<Changed, String> {
     with_session(app, doc, move |engine, s| {
         let Some(page) = s.live_page() else {
-            return Ok(Changed { status: s.status(), pages: Vec::new(), id: None, info: None });
+            return Ok(Changed { status: s.status(), pages: Vec::new(), id: None, info: None, layout: None });
         };
         s.cancel_live().map_err(|e| e.to_string())?;
         changed(engine, doc, s, vec![page], None)
@@ -531,7 +539,7 @@ mod tests {
     #[test]
     fn a_failed_commit_names_the_pages_to_draw() {
         let status = edits_edit::Status { dirty: false, can_undo: false, can_redo: false };
-        let c = Changed { status, pages: vec![3], id: None, info: None };
+        let c = Changed { status, pages: vec![3], id: None, info: None, layout: None };
         let e = ParaError { message: "refused".into(), changed: Some(Box::new(c)) };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["message"], "refused");

@@ -61,3 +61,20 @@ export function pageSizes(pages: PageSize[]): {
   }));
   return { page_size: first, sizes_vary: true, page_sizes };
 }
+
+/** What was drawn as `LayoutView` gives it (boxes in fractions). */
+interface Drawn {
+  rect: number[];
+  runs_over?: number[][];
+}
+
+/**
+ * A layout report for agents (M14): its box and the boxes its lines run
+ * over in points, to a hundredth; the rest as it is.
+ */
+export function layoutToPoints<D extends Drawn>(page: PageSize, d: D): D {
+  const pts = (r: number[]) => rectToPoints(page, r).map(r2);
+  const out: D = { ...d, rect: pts(d.rect) };
+  if (d.runs_over) out.runs_over = d.runs_over.map(pts);
+  return out;
+}

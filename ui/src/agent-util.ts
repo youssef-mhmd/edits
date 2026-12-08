@@ -3,7 +3,7 @@
  * gives handlers, and checks for agents' arguments.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { OcrOptions, Saved, Changed } from "./api";
+import type { OcrOptions, Saved, Changed, Fit } from "./api";
 import { rectToFractions, toFractions } from "./agentgeom";
 import type { Viewer } from "./viewer";
 import type { Writer } from "./writer/writer";
@@ -182,4 +182,12 @@ export function color(args: Args, key: string, fallback: number[]): number[] {
   if (!Array.isArray(c) || c.length !== 3 || !c.every((x) => typeof x === "number" && x >= 0 && x <= 1))
     throw new AgentError(`\`${key}\` must be [r, g, b] with each from 0 to 1`);
   return c as number[];
+}
+
+/** An optional `fit`: "grow" or "shrink" (M14). */
+export function fitArg(a: Args, key = "fit"): Fit | undefined {
+  const f = a[key];
+  if (f === undefined || f === null) return undefined;
+  if (f !== "grow" && f !== "shrink") throw new AgentError(`\`${key}\` must be grow or shrink`);
+  return f;
 }

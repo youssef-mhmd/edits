@@ -13,6 +13,7 @@ import {
 import {
   AgentError,
   color,
+  fitArg,
   matchRects,
   pageIndex,
   pointsFr,
@@ -23,6 +24,7 @@ import {
   type Args,
   type Handler,
 } from "./agent-util";
+import { layoutToPoints } from "./agentgeom";
 import type { Viewer } from "./viewer";
 
 const MARKUP = ["highlight", "underline", "strikeout", "squiggly"];
@@ -88,7 +90,15 @@ export function commentTools(h: AgentHost): Record<string, Handler> {
       if (!b) throw new AgentError(`${kind} needs \`rect\` or \`match\``);
       if (kind === "freetext" && typeof a.contents !== "string")
         throw new AgentError("freetext needs `contents`");
-      adds = [{ ...base, rect: b, font_size: base.font_size ?? (kind === "freetext" ? 12 : undefined) }];
+      const fit = kind === "freetext" ? fitArg(a) : undefined;
+      adds = [
+        {
+          ...base,
+          rect: b,
+          font_size: base.font_size ?? (kind === "freetext" ? 12 : undefined),
+          ...(fit ? { fit } : {}),
+        },
+      ];
     } else if (kind === "line") {
       if (!Array.isArray(a.line) || a.line.length !== 4)
         throw new AgentError("line needs `line`: [x1, y1, x2, y2]");
@@ -114,7 +124,9 @@ export function commentTools(h: AgentHost): Record<string, Handler> {
       last = await h.edit(tab.id, (doc) => annotAdd(doc, add));
       if (last.id !== null) ids.push(last.id);
     }
-    return { ids, page: page + 1, ...(last ? status(tab.id, last) : {}) };
+    // A text box says what it drew: its box, lines, and how far it ran past the box given.
+    const layout = last?.layout ? { layout: layoutToPoints(size, last.layout) } : {};
+    return { ids, page: page + 1, ...layout, ...(last ? status(tab.id, last) : {}) };
   }
 
   /** The annotation `args.id` and its page. */

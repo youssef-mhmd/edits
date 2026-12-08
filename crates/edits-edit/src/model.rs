@@ -209,8 +209,34 @@ impl Annot {
         if self.kind != Kind::FreeText {
             return;
         }
-        let h = self.text_layout().height().max(self.font_size * 1.2) + 2.0 * TEXT_PAD;
-        self.rect[1] = self.rect[3] - h;
+        self.rect[1] = self.rect[3] - self.text_height();
+    }
+
+    /// The height a text box's text needs, padding included.
+    fn text_height(&self) -> f32 {
+        self.text_layout().height().max(self.font_size * 1.2) + 2.0 * TEXT_PAD
+    }
+
+    /// Makes a text box's font smaller until its text fits `height` points
+    /// (`Fit::Shrink`, agents, M14); `fit_text` then sizes the box. Returns
+    /// the size used.
+    pub fn shrink_text_to(&mut self, height: f32) -> f32 {
+        if self.kind == Kind::FreeText {
+            let mut a = self.clone();
+            self.font_size = crate::report::shrink_size(self.font_size, height, |size| {
+                a.font_size = size;
+                a.text_height()
+            });
+        }
+        self.font_size
+    }
+
+    /// What a text box drew, fitted, when it was asked for `asked` points
+    /// high (agents, M14).
+    pub fn text_report(&self, asked: f32, fit: Option<crate::report::Fit>) -> crate::report::LayoutReport {
+        let w = self.rect[2] - self.rect[0];
+        let got = (w, self.rect[3] - self.rect[1]);
+        crate::report::LayoutReport::sized(self.rect, (w, asked), got, fit).with_lines(&self.text_layout())
     }
 
     /// A stamp's frame around its word, its top-left corner at `left`, `top`.
@@ -454,5 +480,25 @@ mod tests {
         assert_eq!(a.line, Some([5.0, 1.0, 15.0, 11.0]));
         a.resize([5.0, 1.0, 25.0, 21.0]);
         assert_eq!(a.line, Some([5.0, 1.0, 25.0, 21.0]));
+    }
+
+    #[test]
+    fn a_text_box_reports_its_lines_and_shrinks_to_fit() {
+        let text = "A note long enough to wrap onto several lines in a narrow box.";
+        let mut a = Annot::new(0, Kind::FreeText);
+        a.contents = text.into();
+        a.rect = [100.0, 500.0, 220.0, 530.0];
+        let asked = 30.0;
+        let mut b = a.clone();
+        a.fit_text();
+        let r = a.text_report(asked, None);
+        assert!(r.lines.unwrap() > 1 && r.wrapped == Some(true), "{r:?}");
+        let over = r.overflow.and_then(|e| e.height).expect("taller than asked");
+        assert!((a.rect[3] - a.rect[1] - asked - over).abs() < 0.06);
+        let size = b.shrink_text_to(asked);
+        assert!(size < 12.0, "{size}");
+        b.fit_text();
+        assert!(b.rect[3] - b.rect[1] <= asked + 0.06, "{:?}", b.rect);
+        assert!(b.text_report(asked, Some(crate::report::Fit::Shrink)).overflow.is_none());
     }
 }

@@ -20,10 +20,11 @@ use super::text::{
 use super::{EditError, Session};
 use crate::content::layout::GlyphRef;
 use crate::content::{Element, PageContent, Paint, page_content};
+use crate::report::{Excess, LayoutReport};
 use crate::textedit::caret::{Caret, KeptGlyph, caret_with};
 use crate::textedit::preview::{SnippetBase, kept_ops, snippet_pdf};
 use crate::textedit::spans::{RunLook, Span, look_of_style, patch_look, utf16_to_byte};
-use crate::textedit::write::{block_ops, block_refs};
+use crate::textedit::write::{SetBlock, block_ops, block_refs};
 
 /// The block open for typing.
 pub(super) struct Live {
@@ -288,50 +289,7 @@ impl Session {
         let live = self.live.as_ref().ok_or_else(|| EditError::Pages("no paragraph is open".into()))?;
         let e = &live.cur;
         let cache = &live.cache;
-        let mut got = cache.reach;
-        let mut reach = || {
-            *got.get_or_insert_with(|| {
-                let slot = self.index_of(live.key).and_then(|i| self.order().get(i as usize));
-                let Some((n, groups)) = slot.and_then(|s| match s.src {
-                    PageSrc::Base(n) => Some((n, s.groups)),
-                    _ => None,
-                }) else {
-                    return [true; 2];
-                };
-                let c = &cache.content;
-                let lay = self.grouped_by(groups, Some(n), c);
-                e.lines
-                    .first()
-                    .and_then(|l| l.glyphs.first())
-                    .and_then(|&k| crate::textedit::group::line_of(c, &lay, k))
-                    .map_or([true; 2], |i| crate::textedit::read::reach(&lay, &lay.lines[i]).stopped)
-            })
-        };
-        let set = self.set_block(&cache.content, e, &cache.owns, &mut reach);
-        // Kept lines are copied when every glyph's font has a name and was
-        // copied; otherwise they are set again.
-        let named = |g: &GlyphRef| matches!(cache.content.elements.get(g.el), Some(Element::Text(r)) if cache.base.has_font(&r.font_key));
-        let mut kept = Vec::new();
-        let mut kept_lines: Vec<Option<Vec<KeptGlyph>>> = Vec::with_capacity(set.kept.len());
-        let mut changed = Vec::new();
-        for (k, &keep) in set.kept.iter().enumerate() {
-            let glyphs: Option<Vec<GlyphRef>> = e
-                .lines
-                .get(k)
-                .filter(|_| keep)
-                .map(|o| o.glyphs.iter().filter_map(|g| cache.by_key.get(g).copied()).collect());
-            match glyphs {
-                Some(gs) if gs.iter().all(named) => {
-                    kept_lines.push(Some(gs.iter().filter_map(|g| kept_glyph(&cache.content, g)).collect()));
-                    kept.extend(gs);
-                }
-                _ => {
-                    kept_lines.push(None);
-                    changed.push(k);
-                }
-            }
-        }
-        let caret = caret_with(&set, e, &kept_lines);
+        let Laid { set, kept, changed, caret, reach: got } = self.lay(live);
         let subs = subs_of(&set, e);
         let (spans, _) = span_views(&e.text, &set.spans);
         let set_us = t0.elapsed().as_micros() as u64;
@@ -372,16 +330,7 @@ impl Session {
         }
         let pad = 0.25 * e.style.size;
         let area = area.map_or([0.0; 4], |a| [a[0] - pad, a[1] - pad, a[2] + pad, a[3] + pad]);
-        let lines: Vec<[f32; 4]> = caret
-            .lines
-            .iter()
-            .filter(|l| !l.clusters.is_empty())
-            .map(|l| {
-                let (x0, x1) = l.clusters.iter().fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c[2]), b.max(c[3])));
-                [x0, l.bottom, x1, l.top]
-            })
-            .collect();
-        let over = over_runs(&cache.others, &lines, cache.old_bottom);
+        let over = over_runs(&cache.others, &line_boxes(&caret), cache.old_bottom);
         let pdf = any.then(|| {
             let content = format!("{}{ops}{own_ops}", kept_ops(&cache.content, &cache.base, &kept));
             Arc::new(snippet_pdf(&cache.base, &content, &fonts))
@@ -391,6 +340,110 @@ impl Session {
             l.cache.reach = got;
         }
         Ok(LiveSet { pdf, area, caret, over, subs, spans, set_us, write_us })
+    }
+}
+
+/// The live block as set: the block, the kept glyphs, the lines set again,
+/// the caret stops, and the one-line block's reach once asked.
+struct Laid {
+    set: SetBlock,
+    kept: Vec<GlyphRef>,
+    changed: Vec<usize>,
+    caret: Caret,
+    reach: Option<[bool; 2]>,
+}
+
+/// Each line's box with text (left, bottom, right, top, user space): its
+/// clusters' edges and the caret's top and bottom.
+fn line_boxes(caret: &Caret) -> Vec<[f32; 4]> {
+    caret
+        .lines
+        .iter()
+        .filter(|l| !l.clusters.is_empty())
+        .map(|l| {
+            let (x0, x1) = l.clusters.iter().fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c[2]), b.max(c[3])));
+            [x0, l.bottom, x1, l.top]
+        })
+        .collect()
+}
+
+impl Session {
+    /// Sets `live`'s edit as the commit would: kept lines are copied when
+    /// every glyph's font has a name and was copied; otherwise set again.
+    fn lay(&self, live: &Live) -> Laid {
+        let e = &live.cur;
+        let cache = &live.cache;
+        let mut got = cache.reach;
+        let mut reach = || {
+            *got.get_or_insert_with(|| {
+                let slot = self.index_of(live.key).and_then(|i| self.order().get(i as usize));
+                let Some((n, groups)) = slot.and_then(|s| match s.src {
+                    PageSrc::Base(n) => Some((n, s.groups)),
+                    _ => None,
+                }) else {
+                    return [true; 2];
+                };
+                let c = &cache.content;
+                let lay = self.grouped_by(groups, Some(n), c);
+                e.lines
+                    .first()
+                    .and_then(|l| l.glyphs.first())
+                    .and_then(|&k| crate::textedit::group::line_of(c, &lay, k))
+                    .map_or([true; 2], |i| crate::textedit::read::reach(&lay, &lay.lines[i]).stopped)
+            })
+        };
+        let set = self.set_block(&cache.content, e, &cache.owns, &mut reach);
+        let named = |g: &GlyphRef| matches!(cache.content.elements.get(g.el), Some(Element::Text(r)) if cache.base.has_font(&r.font_key));
+        let mut kept = Vec::new();
+        let mut kept_lines: Vec<Option<Vec<KeptGlyph>>> = Vec::with_capacity(set.kept.len());
+        let mut changed = Vec::new();
+        for (k, &keep) in set.kept.iter().enumerate() {
+            let glyphs: Option<Vec<GlyphRef>> = e
+                .lines
+                .get(k)
+                .filter(|_| keep)
+                .map(|o| o.glyphs.iter().filter_map(|g| cache.by_key.get(g).copied()).collect());
+            match glyphs {
+                Some(gs) if gs.iter().all(named) => {
+                    kept_lines.push(Some(gs.iter().filter_map(|g| kept_glyph(&cache.content, g)).collect()));
+                    kept.extend(gs);
+                }
+                _ => {
+                    kept_lines.push(None);
+                    changed.push(k);
+                }
+            }
+        }
+        let caret = caret_with(&set, e, &kept_lines);
+        Laid { set, kept, changed, caret, reach: got }
+    }
+
+    /// How paragraph `id` on the page at `index` is drawn now (agents,
+    /// M14): its lines' box, how many lines, whether one was broken by the
+    /// width, how far it runs past the box the file gave it (down, and wider
+    /// when its lines had to be set wider), and where its new lines run over
+    /// other content. Reads only.
+    pub fn paragraph_report(&self, index: u32, id: &str) -> Result<LayoutReport, EditError> {
+        let (live, block) = self.live_of(index, id)?;
+        let Laid { set, caret, .. } = self.lay(&live);
+        let e = &live.cur;
+        let boxes = line_boxes(&caret);
+        let rect = union(boxes.iter().copied()).unwrap_or([block.bbox[0], block.bbox[3], block.bbox[2], block.bbox[3]]);
+        // Down: the last line's baseline below the file's last line's; wider:
+        // the box the lines were set in past the paragraph's own.
+        let old_last = e.lines.last().map_or(e.style.baseline, |l| l.baseline);
+        let new_last = set.baselines.last().copied().unwrap_or(old_last);
+        let width = e.orig_style.as_ref().map_or(e.style.width, |o| o.width).max(1.0);
+        let overflow = Excess::of((width, 0.0), (set.width.max(width), (old_last - new_last).max(0.0)));
+        let lines = caret.lines.len();
+        Ok(LayoutReport {
+            rect,
+            lines: Some(lines),
+            wrapped: Some(lines > e.text.split('\n').count()),
+            overflow,
+            runs_over: over_runs(&live.cache.others, &boxes, live.cache.old_bottom),
+            ..LayoutReport::default()
+        })
     }
 }
 
@@ -1201,6 +1254,25 @@ mod tests {
         s.open_live(0, &id).unwrap();
         let l = s.live_set(&[super::LiveStep::of(text.replace("lazy", "sleepy"))]).unwrap();
         assert!(l.over.is_empty(), "{:?}", l.over);
+    }
+
+    #[test]
+    fn a_paragraph_report_says_how_far_it_ran_down_and_what_it_ran_over() {
+        let (mut s, id, text) = open("live-report");
+        // As the file has it: three lines from width, nothing past its box.
+        let r = s.paragraph_report(0, &id).unwrap();
+        assert_eq!((r.lines, r.wrapped, r.overflow), (Some(3), Some(true), None), "{r:?}");
+        assert!(r.runs_over.is_empty());
+        assert!((r.rect[1] - (676.0 - 2.0)).abs() < 1.0 && (r.rect[3] - 708.0).abs() < 1.0, "{:?}", r.rect);
+        // Three times the text runs down over the heading at 640.
+        s.set_paragraph_text(0, &id, &grown(&text, 3)).unwrap();
+        let r = s.paragraph_report(0, &id).unwrap();
+        let lines = r.lines.unwrap();
+        assert!(lines > 3, "{r:?}");
+        let down = r.overflow.and_then(|e| e.height).expect("it ran down");
+        assert!((down - 12.0 * (lines - 3) as f32).abs() < 0.2, "{down} for {lines} lines");
+        assert!(!r.runs_over.is_empty());
+        assert!(s.live.is_none(), "reading the report opens nothing");
     }
 
     const PARA: &str = "BT /F1 10 Tf 12 TL 72 700 Td (The quick brown fox jumps over) Tj T* (the lazy dog and runs away from) Tj T* (the farm.) Tj ET";

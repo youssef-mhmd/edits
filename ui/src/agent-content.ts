@@ -20,6 +20,7 @@ import {
 import {
   AgentError,
   color,
+  fitArg,
   notEditing,
   pageIndex,
   pathArg,
@@ -30,7 +31,7 @@ import {
   type Args,
   type Handler,
 } from "./agent-util";
-import { rectToPoints } from "./agentgeom";
+import { layoutToPoints, rectToPoints } from "./agentgeom";
 import type { Viewer } from "./viewer";
 
 const STYLE: TextStyle = {
@@ -156,9 +157,10 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
         range = [s as number, e as number];
       }
       const c = await h.edit(tab.id, (doc) =>
-        paragraphSet(doc, page, String(a.id), text, hasStyle ? style : null, range),
+        paragraphSet(doc, page, String(a.id), text, hasStyle ? style : null, range, true),
       );
-      return status(tab.id, c);
+      const size = v.info.pages[page];
+      return { ...(c.layout ? { layout: layoutToPoints(size, c.layout) } : {}), ...status(tab.id, c) };
     },
     paragraph_split: async (a) => {
       const { tab, v } = viewerOf(h, a);
@@ -262,16 +264,22 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       notEditing(v);
       const page = pageIndex(v, a);
       const rect = rectFr(v, page, a.rect);
+      const fit = fitArg(a);
       const kind = await kindOf(v, a);
       const before = await itemsPage(v.info.doc, page);
-      const item: ItemView = { id: 0, rect, group: null, kind };
+      const item: ItemView = { id: 0, rect, group: null, kind, ...(fit ? { fit } : {}) };
       let made: ItemView | undefined;
       const c = await h.edit(tab.id, async (doc) => {
-        const r = await itemsSet(doc, page, [...before, item]);
+        const r = await itemsSet(doc, page, [...before, item], true);
         made = r.items.find((it) => !before.some((b) => b.id === it.id));
         return r;
       });
-      return { id: made?.id ?? null, ...status(tab.id, c) };
+      const size = v.info.pages[page];
+      return {
+        id: made?.id ?? null,
+        ...(made?.layout ? { layout: layoutToPoints(size, made.layout) } : {}),
+        ...status(tab.id, c),
+      };
     },
     items_set: async (a) => {
       const { tab, v } = viewerOf(h, a);
@@ -281,18 +289,21 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
         throw new AgentError("`items` must be the page's whole list, as `items` gives it");
       const list: ItemView[] = (a.items as ItemView[]).map((it, i) => {
         if (!it || typeof it !== "object" || !it.kind) throw new AgentError(`items[${i}] has no \`kind\``);
+        const fit = fitArg(it as unknown as Args, "fit");
         return {
           id: it.id ?? 0,
           rect: rectFr(v, page, it.rect, `items[${i}].rect`),
           group: it.group ?? null,
           kind: it.kind,
+          ...(fit ? { fit } : {}),
         };
       });
-      const c = await h.edit(tab.id, (doc) => itemsSet(doc, page, list));
+      const c = await h.edit(tab.id, (doc) => itemsSet(doc, page, list, true));
       const size = v.info.pages[page];
       const items = (c as unknown as { items: ItemView[] }).items.map((it) => ({
         ...it,
         rect: rectToPoints(size, it.rect),
+        ...(it.layout ? { layout: layoutToPoints(size, it.layout) } : {}),
       }));
       return { items, ...status(tab.id, c) };
     },

@@ -20,6 +20,7 @@ use super::{EditError, Session, font_objects, image_objects};
 use crate::image::PdfImage;
 use crate::pdf::object::real;
 use crate::pdf::{Dict, Obj, PdfFile, Ref, Source};
+use crate::report::{self, Fit, LayoutReport};
 
 pub type Rgb = [f32; 3];
 
@@ -266,6 +267,66 @@ impl Item {
                 self.set_shown_height(h);
             }
             _ => {}
+        }
+    }
+
+    /// Makes a text box's or a table's text smaller until it fits the box as
+    /// it is (`Fit::Shrink`, agents, M14); returns the size used. None for
+    /// items without text.
+    pub fn shrink_to_fit(&mut self) -> Option<f32> {
+        let (w, room) = self.shown_size();
+        match &mut self.kind {
+            ItemKind::Text(t) => {
+                let width = (w - 2.0 * t.padding).max(1.0);
+                let height_at = |size: f32| {
+                    let st = TextStyle { size, ..t.style.clone() };
+                    edits_text::layout_with(&t.text, &st.style(), width).height() + 2.0 * t.padding
+                };
+                let size = report::shrink_size(t.style.size, room, height_at);
+                t.style.size = size;
+                Some(size)
+            }
+            ItemKind::Table(t) => {
+                tidy_table(t);
+                let height_at = |size: f32| {
+                    let style = TextStyle { size, ..t.style.clone() };
+                    table_size(&TableItem { style, ..t.clone() }).1
+                };
+                let size = report::shrink_size(t.style.size, room, height_at);
+                t.style.size = size;
+                Some(size)
+            }
+            _ => None,
+        }
+    }
+
+    /// What the item drew, fitted, when it was asked for at `asked` (shown
+    /// width and height before `fit`): its lines and wrapped cells, and how
+    /// far it grew past that box (agents, M14).
+    pub fn report(&self, asked: (f32, f32), fit: Option<Fit>) -> LayoutReport {
+        let rep = LayoutReport::sized(self.rect, asked, self.shown_size(), fit);
+        match &self.kind {
+            ItemKind::Text(t) => {
+                let (w, _) = self.shown_size();
+                rep.with_lines(&edits_text::layout_with(&t.text, &t.style.style(), (w - 2.0 * t.padding).max(1.0)))
+            }
+            ItemKind::Table(t) => {
+                let mut cells = Vec::new();
+                for (r, row) in t.cells.iter().enumerate() {
+                    let mut st = t.style.clone();
+                    st.bold |= r == 0 && t.header.is_some();
+                    let mut style = cell_style(t, &t.style);
+                    style.font = st.font_id();
+                    for (c, text) in row.iter().enumerate() {
+                        let w = t.widths.get(c).copied().unwrap_or(40.0) - 2.0 * t.padding;
+                        if report::wrapped(&edits_text::layout_with(text, &style, w.max(1.0))) {
+                            cells.push([r + 1, c + 1]);
+                        }
+                    }
+                }
+                LayoutReport { wrapped: Some(!cells.is_empty()), wrapped_cells: cells, ..rep }
+            }
+            _ => rep,
         }
     }
 }
@@ -923,5 +984,64 @@ mod tests {
             };
             assert!(same, "turn {turn}: {before:?} -> {:?}", it.rect);
         }
+    }
+
+    fn table(cells: &[&[&str]], widths: Vec<f32>) -> Item {
+        let cells: Vec<Vec<String>> = cells.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect();
+        let heights = vec![20.0; cells.len()];
+        let t = TableItem { widths, heights, cells, ..TableItem::default() };
+        Item { id: 1, rect: [0.0; 4], turn: 0, group: None, kind: ItemKind::Table(t) }
+    }
+
+    #[test]
+    fn a_table_too_small_for_its_box_reports_how_far_it_grew() {
+        let mut it =
+            table(&[&["Name", "Value"], &["x", "a long cell of text that wraps"], &["y", "2"]], vec![60.0, 80.0]);
+        it.rect = [100.0, 600.0, 240.0, 660.0];
+        let asked = it.shown_size();
+        it.fit();
+        let r = it.report(asked, None);
+        let h = r.overflow.and_then(|e| e.height).expect("it grew");
+        assert!((it.shown_size().1 - 60.0 - h).abs() < 0.06, "{h} {:?}", it.rect);
+        assert_eq!(r.wrapped, Some(true));
+        assert_eq!(r.wrapped_cells, vec![[2, 2]]);
+        assert_eq!(r.rect, it.rect);
+        // Asked to grow: the same box, the growth not an overflow.
+        let g = it.clone().report(asked, Some(Fit::Grow));
+        assert!(g.overflow.is_none() && g.grew.and_then(|e| e.height) == Some(h));
+    }
+
+    #[test]
+    fn a_text_box_reports_its_lines_and_wrapping() {
+        let mut it =
+            text(1, "First line\nand a second line that is much too long for the box", [0.0, 0.0, 120.0, 30.0]);
+        let asked = it.shown_size();
+        it.fit();
+        let r = it.report(asked, None);
+        assert!(r.lines.unwrap() >= 3, "{r:?}");
+        assert_eq!(r.wrapped, Some(true));
+        assert!(r.overflow.and_then(|e| e.height).is_some_and(|h| h > 0.0));
+        let mut short = text(2, "One\nTwo", [0.0, 0.0, 200.0, 100.0]);
+        short.fit();
+        let r = short.report((200.0, 100.0), None);
+        assert_eq!((r.lines, r.wrapped, r.overflow), (Some(2), Some(false), None));
+    }
+
+    #[test]
+    fn shrinking_fits_text_into_its_box() {
+        let long = "Words that take more room than this box has at twelve points, so they must get smaller.";
+        let mut it = text(1, long, [0.0, 0.0, 150.0, 40.0]);
+        let size = it.shrink_to_fit().unwrap();
+        assert!((crate::report::SHRINK_FLOOR..12.0).contains(&size), "{size}");
+        it.fit();
+        assert!(it.shown_size().1 <= 40.06, "{:?}", it.rect);
+        assert!(it.report((150.0, 40.0), Some(Fit::Shrink)).overflow.is_none());
+        // A table's rows shrink to its box when the text is what makes them tall.
+        let mut t = table(&[&["Heading"], &["a long cell of text that wraps over a few lines"]], vec![90.0]);
+        t.rect = [0.0, 0.0, 90.0, 60.0];
+        let size = t.shrink_to_fit().unwrap();
+        assert!(size < 10.0, "{size}");
+        t.fit();
+        assert!(t.shown_size().1 <= 60.06, "{:?}", t.rect);
     }
 }

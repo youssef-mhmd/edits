@@ -4,10 +4,10 @@
 //! bottom, /Rotate applied), as for annotations.
 
 use edits_core::{DocId, Engine};
-use edits_edit::{Item, ItemKind};
+use edits_edit::{Fit, Item, ItemKind};
 use serde::{Deserialize, Serialize};
 
-use crate::edit::{Changed, changed, with_session};
+use crate::edit::{Changed, LayoutView, changed, layout_view, with_session};
 
 /// An item as the front end sees it: its box in page fractions.
 #[derive(Serialize, Deserialize, Clone)]
@@ -22,6 +22,14 @@ pub struct ItemView {
     /// For pictures: the picture's size in pixels.
     #[serde(default)]
     pub pixels: Option<[u32; 2]>,
+    /// Text boxes and tables whose text does not fit: "shrink" makes the
+    /// text smaller to fit the box; "grow" or none: the box grows (agents,
+    /// M14). Never kept.
+    #[serde(default, skip_serializing)]
+    pub fit: Option<Fit>,
+    /// What the item drew, when `items_set` is asked to report (agents, M14).
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<LayoutView>,
 }
 
 /// Quarter turns clockwise of the page as shown, from where its shown x axis
@@ -42,7 +50,7 @@ fn to_view(engine: &Engine, doc: DocId, page: u32, it: &Item, pixels: Option<[u3
     let r = it.rect;
     let f = engine.to_fractions(doc, page, vec![[r[0], r[1]], [r[2], r[3]]]).map_err(|e| e.to_string())?;
     let rect = [f[0][0].min(f[1][0]), f[0][1].min(f[1][1]), f[0][0].max(f[1][0]), f[0][1].max(f[1][1])];
-    Ok(ItemView { id: it.id, rect, group: it.group, kind: it.kind.clone(), pixels })
+    Ok(ItemView { id: it.id, rect, group: it.group, kind: it.kind.clone(), pixels, fit: None, layout: None })
 }
 
 fn views(
@@ -82,34 +90,49 @@ pub struct ItemsChanged {
     pub items: Vec<ItemView>,
 }
 
-/// Replaces the items on `page` with `items` (one undo step).
+/// Replaces the items on `page` with `items` (one undo step). With
+/// `report`, each item says what it drew (`ItemView::layout`).
 #[tauri::command]
 pub async fn items_set(
     app: tauri::AppHandle,
     doc: DocId,
     page: u32,
     items: Vec<ItemView>,
+    report: Option<bool>,
 ) -> Result<ItemsChanged, String> {
     with_session(app, doc, move |engine, s| {
         let old = s.items(page);
         let turn = turn_of(engine, doc, page)?;
         let mut list = Vec::with_capacity(items.len());
+        // Each item's box as asked (shown width and height), its fit, and
+        // the text size a shrink gave it.
+        let mut asked = Vec::with_capacity(items.len());
         for v in items {
             let p = engine
                 .to_user_space(doc, page, vec![[v.rect[0], v.rect[1]], [v.rect[2], v.rect[3]]])
                 .map_err(|e| e.to_string())?;
             // An item keeps the turn it was placed with.
             let kept = old.iter().find(|o| o.id == v.id && v.id != 0).map(|o| o.turn);
-            list.push(Item {
+            let mut it = Item {
                 id: v.id,
                 rect: [p[0][0].min(p[1][0]), p[0][1].min(p[1][1]), p[0][0].max(p[1][0]), p[0][1].max(p[1][1])],
                 turn: kept.unwrap_or(turn),
                 group: v.group,
                 kind: v.kind,
-            });
+            };
+            let size = if v.fit == Some(Fit::Shrink) { it.shrink_to_fit() } else { None };
+            asked.push((it.shown_size(), v.fit, size));
+            list.push(it);
         }
         let set = s.set_items(page, list).map_err(|e| e.to_string())?;
-        let items = views(engine, doc, page, s, &set)?;
+        let mut items = views(engine, doc, page, s, &set)?;
+        if report == Some(true) {
+            for ((view, it), (asked, fit, size)) in items.iter_mut().zip(&set).zip(asked) {
+                let mut r = it.report(asked, fit);
+                r.size = size;
+                view.layout = Some(layout_view(engine, doc, page, r)?);
+            }
+        }
         let changed = changed(engine, doc, s, vec![page], None)?;
         Ok(ItemsChanged { changed, items })
     })

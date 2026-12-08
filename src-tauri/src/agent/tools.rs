@@ -239,7 +239,7 @@ static CATALOG: &[Tool] = &[
         "annotate",
         Front,
         false,
-        "Adds a comment or markup. Markup and notes can name text with match instead of boxes.",
+        "Adds a comment or markup. Markup and notes can name text with match instead of boxes. A freetext box takes its text's height and answers with layout, as item_add.",
         [
             TAB,
             PAGE,
@@ -264,6 +264,12 @@ static CATALOG: &[Tool] = &[
             ("contents", "string", false, "The note's or text box's text."),
             ("font_size", "number", false, "Text size in points."),
             ("label", "string", false, "A stamp's word (default APPROVED)."),
+            (
+                "fit",
+                "enum:grow|shrink",
+                false,
+                "freetext: grow (the box grows; reported as grew, not overflow) or shrink (smaller text, down to 6 pt, to fit the box's height)."
+            ),
             ("image_path", "string", false, "A picture stamp: PNG or JPEG file."),
         ]
     ),
@@ -446,12 +452,17 @@ static CATALOG: &[Tool] = &[
         "paragraph_set",
         Front,
         false,
-        "Rewrites a paragraph's text and/or restyles it (ids from paragraphs). One undo step.",
+        "Rewrites a paragraph's text and/or restyles it (ids from paragraphs). One undo step. Answers with layout, as item_add, and runs_over: boxes of other content its new lines cover.",
         [
             TAB,
             PAGE,
             ("id", "string", true, "Paragraph id."),
-            ("text", "string", false, "The new text (lines wrap by themselves)."),
+            (
+                "text",
+                "string",
+                false,
+                "The new text (lines wrap by themselves). layout.overflow: how far it now runs below or wider than before."
+            ),
             ("family", "string", false, "Font family (see fonts)."),
             ("bold", "boolean", false, "Bold."),
             ("italic", "boolean", false, "Italic."),
@@ -544,7 +555,7 @@ static CATALOG: &[Tool] = &[
         "item_add",
         Front,
         false,
-        "Adds a page item: text box, picture, rectangle, ellipse, line, arrow or table.",
+        "Adds a text box, picture, rectangle, ellipse, line, arrow or table. Answers with layout: the box drawn (text grows it), lines, wrapped, wrapped_cells, overflow past rect.",
         [
             TAB,
             PAGE,
@@ -563,14 +574,29 @@ static CATALOG: &[Tool] = &[
             ("border", "array<number>", false, "text: border colour."),
             ("border_width", "number", false, "text: border width."),
             ("flip", "boolean", false, "line: from bottom left to top right."),
+            (
+                "fit",
+                "enum:grow|shrink",
+                false,
+                "text, table: grow (reported as grew, not overflow) or shrink (smaller text, down to 6 pt, to fit rect's height)."
+            ),
         ]
     ),
     tool!(
         "items_set",
         Front,
         false,
-        "Replaces a page's whole item list (as items gives it, rects in points). One undo step.",
-        [TAB, PAGE, ("items", "array<object>", true, "The items: {id, rect, group, kind}; id 0 for new ones."),]
+        "Replaces a page's whole item list (as items gives it, rects in points). One undo step. Each item answers with layout, as item_add.",
+        [
+            TAB,
+            PAGE,
+            (
+                "items",
+                "array<object>",
+                true,
+                "The items: {id, rect, group, kind, fit}; id 0 for new ones; fit grow or shrink as in item_add."
+            ),
+        ]
     ),
     // Text recognition
     tool!(

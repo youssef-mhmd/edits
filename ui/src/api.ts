@@ -275,6 +275,27 @@ export interface Changed {
   id: number | null;
   /** The new page list after pages were added, removed, moved, turned or cropped. */
   info: DocInfo | null;
+  /** What a text box or an edited paragraph drew, when asked (agents, M14). */
+  layout?: LayoutView;
+}
+
+/** How text fitted its box (agents, M14): "grow" the box, "shrink" the text. */
+export type Fit = "grow" | "shrink";
+
+/** What was drawn (agents, M14); boxes in page fractions, sizes in points. */
+export interface LayoutView {
+  /** Left, top, right, bottom. */
+  rect: number[];
+  lines?: number;
+  wrapped?: boolean;
+  /** Tables: [row, column] from 1 of each cell whose text wrapped. */
+  wrapped_cells?: number[][];
+  overflow?: { width?: number; height?: number };
+  grew?: { width?: number; height?: number };
+  /** With fit "shrink": the text size used. */
+  size?: number;
+  /** Edited paragraphs: where new lines run over other content. */
+  runs_over?: number[][];
 }
 
 export interface Saved {
@@ -529,6 +550,8 @@ export interface NewAnnot {
   image_path?: string;
   /** Or the picture itself as a data URL (signatures). */
   image_data?: string;
+  /** Text boxes: "shrink" the text to fit the box, or "grow" the box. */
+  fit?: Fit;
 }
 
 export interface AnnotStyle {
@@ -643,6 +666,10 @@ export interface ItemView {
   kind: ItemKind;
   /** Pictures: their size in pixels. */
   pixels?: [number, number] | null;
+  /** Sent: how text that does not fit is fitted (agents). */
+  fit?: Fit;
+  /** Given back by `itemsSet` with `report`: what the item drew. */
+  layout?: LayoutView;
 }
 
 export interface ItemsChanged extends Changed {
@@ -762,7 +789,8 @@ export const paragraphSet = (
   text: string | null,
   style: ParaStylePatch | null = null,
   range: [number, number] | null = null,
-) => invoke<Changed>("paragraph_set", { doc, page, id, text, style, range });
+  report = false,
+) => invoke<Changed>("paragraph_set", { doc, page, id, text, style, range, report });
 /** One change of the open paragraph: its whole new text, then a format of
  * a range of it (UTF-16). A format over all of the text changes the whole
  * block; one with `start == end` sets the look of text typed there (an
@@ -910,8 +938,9 @@ export const objectSet = (doc: number, page: number, id: string, change: ObjectC
   invoke<Changed>("object_set", { doc, page, id, change });
 
 export const itemsPage = (doc: number, page: number) => invoke<ItemView[]>("items_page", { doc, page });
-export const itemsSet = (doc: number, page: number, items: ItemView[]) =>
-  invoke<ItemsChanged>("items_set", { doc, page, items });
+/** With `report`, each item gives back what it drew (`layout`). */
+export const itemsSet = (doc: number, page: number, items: ItemView[], report = false) =>
+  invoke<ItemsChanged>("items_set", { doc, page, items, report });
 export const itemPicture = (doc: number, path: string) =>
   invoke<{ image: number; pixels: [number, number] }>("item_picture", { doc, path });
 /** Installed fonts text can be set in: [family, has Arabic]. */

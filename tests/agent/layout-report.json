@@ -1,0 +1,73 @@
+[
+  {"call": "new_document", "args": {"path": "l.pdf"}, "save": "n"},
+
+  {"call": "item_add", "args": {"tab": "${n.tab}", "page": 1, "type": "table", "rect": [72, 100, 272, 160], "widths": [80, 120],
+    "cells": [["Step", "Result"], ["1", "f(x) = 3(a - 1) + 2(b - 1) - (a + b) / 2 for every a and b"], ["2", "done"]]},
+   "save": "tb", "expect": {"json": {"layout": {"wrapped": true, "overflow": {"height": {"$min": 1}}}}}},
+  {"assert": "same(saved.tb.layout.wrapped_cells, [[2, 2]])", "label": "the wrapped cell is named, from 1"},
+  {"assert": "Math.abs(saved.tb.layout.rect[1] - 100) < 0.1 && Math.abs(saved.tb.layout.rect[3] - 160 - saved.tb.layout.overflow.height) < 0.2",
+   "label": "the table keeps its top and grew down by the overflow"},
+  {"assert": "saved.tb.layout.overflow.width === undefined && Math.abs(saved.tb.layout.rect[2] - 272) < 0.1", "label": "columns that fill the box: no width overflow"},
+
+  {"call": "item_add", "args": {"tab": "${n.tab}", "page": 1, "type": "table", "rect": [72, 200, 222, 260], "widths": [80, 120],
+    "cells": [["a", "b"], ["c", "d"]]},
+   "save": "tw", "expect": {"json": {"layout": {"wrapped": false, "overflow": {"width": 50}}}}},
+
+  {"call": "item_add", "args": {"tab": "${n.tab}", "page": 1, "type": "text", "rect": [72, 300, 272, 320],
+    "text": "The derivative is f'(x) = 3(a - 1)x^2 + 2(b - 1)x - (a + b) and it is zero at x = 1."},
+   "save": "tx", "expect": {"json": {"layout": {"wrapped": true, "lines": {"$min": 2}, "overflow": {"height": {"$min": 1}}}}}},
+
+  {"call": "item_add", "args": {"tab": "${n.tab}", "page": 1, "type": "text", "rect": [300, 300, 520, 360], "text": "One\nTwo"},
+   "save": "t2", "expect": {"json": {"layout": {"wrapped": false, "lines": 2}}}},
+  {"assert": "saved.t2.layout.overflow === undefined && saved.t2.layout.grew === undefined", "label": "text that fits reports no overflow"},
+
+  {"call": "item_add", "args": {"tab": "${n.tab}", "page": 1, "type": "text", "rect": [72, 400, 272, 420], "fit": "grow",
+    "text": "A box asked to grow: it takes the height its text needs and says how much it grew."},
+   "save": "tg", "expect": {"json": {"layout": {"wrapped": true, "grew": {"height": {"$min": 1}}}}}},
+  {"assert": "saved.tg.layout.overflow === undefined", "label": "growth asked for is not an overflow"},
+
+  {"call": "item_add", "args": {"tab": "${n.tab}", "page": 1, "type": "text", "rect": [72, 460, 222, 500], "fit": "shrink",
+    "text": "A box asked to shrink: its text gets smaller until it fits the height it was given."},
+   "save": "ts", "expect": {"json": {"layout": {"size": {"$min": 6, "$max": 11.9}}}}},
+  {"assert": "saved.ts.layout.overflow === undefined && saved.ts.layout.rect[3] - saved.ts.layout.rect[1] <= 40.1",
+   "label": "shrunk text fits its box"},
+
+  {"call": "item_add", "args": {"tab": "${n.tab}", "page": 1, "type": "table", "rect": [300, 460, 520, 520], "widths": [100, 120], "fit": "shrink",
+    "cells": [["Term", "Meaning"], ["slope", "how fast the line rises for each step to the right"]]},
+   "save": "tt", "expect": {"json": {"layout": {"size": {"$max": 10.9}}}}},
+  {"assert": "saved.tt.layout.rect[3] - saved.tt.layout.rect[1] <= 60.1", "label": "a shrunk table fits its box"},
+
+  {"call": "item_add", "args": {"tab": "${n.tab}", "page": 1, "type": "text", "rect": [72, 600, 272, 620], "text": "x", "fit": "squash"},
+   "expect": {"error": "grow, shrink"}},
+
+  {"call": "items", "args": {"tab": "${n.tab}", "page": 1}, "save": "its", "expect": {"json": {"items": {"$length": 7}}}},
+  {"call": "items_set", "args": {"tab": "${n.tab}", "page": 1, "items": ["${its.items.0}", "${its.items.1}"]}, "save": "set",
+   "expect": {"json": {"items": {"$length": 2, "0": {"layout": {"wrapped": true}}, "1": {"layout": {"wrapped": false}}}}}},
+  {"assert": "saved.set.items[0].layout.overflow === undefined", "label": "an item sent back as it is drawn reports no overflow"},
+
+  {"call": "annotate", "args": {"tab": "${n.tab}", "page": 1, "kind": "freetext", "rect": [72, 650, 222, 670],
+    "contents": "A note whose text is longer than the box it was given."},
+   "save": "ft", "expect": {"json": {"layout": {"wrapped": true, "lines": {"$min": 2}, "overflow": {"height": {"$min": 1}}}}}},
+  {"call": "annotate", "args": {"tab": "${n.tab}", "page": 1, "kind": "freetext", "rect": [300, 650, 450, 680], "fit": "shrink",
+    "contents": "A note whose text is longer than the box it was given."},
+   "save": "fs", "expect": {"json": {"layout": {"size": {"$min": 6, "$max": 11.9}}}}},
+  {"assert": "saved.fs.layout.overflow === undefined && saved.fs.layout.rect[3] - saved.fs.layout.rect[1] <= 30.1", "label": "a shrunk note fits"},
+  {"call": "annotate", "args": {"tab": "${n.tab}", "page": 1, "kind": "square", "rect": [72, 700, 100, 720]}, "save": "sq"},
+  {"assert": "saved.sq.layout === undefined", "label": "only text boxes report a layout"},
+  {"call": "page_image", "args": {"tab": "${n.tab}", "page": 1, "width": 800}, "shot": "layout-items"},
+
+  {"copy": ["corpus/files/word/report-calibri.pdf", "r.pdf"]},
+  {"call": "open", "args": {"path": "r.pdf"}, "save": "a"},
+  {"call": "paragraphs", "args": {"tab": "${a.tab}", "page": 1}, "save": "p"},
+  {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "id": "${p.paragraphs.1.id}", "bold": true}, "save": "same",
+   "expect": {"json": {"layout": {"lines": {"$min": 1}}}}},
+  {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "id": "${p.paragraphs.1.id}",
+    "text": "${p.paragraphs.1.text} ${p.paragraphs.1.text} ${p.paragraphs.1.text} ${p.paragraphs.1.text}"},
+   "save": "long", "expect": {"json": {"dirty": true, "layout": {"wrapped": true, "overflow": {"height": {"$min": 1}}}}}},
+  {"assert": "saved.long.layout.lines > saved.same.layout.lines && saved.long.layout.rect[3] > saved.same.layout.rect[3]",
+   "label": "the longer paragraph has more lines and runs further down"},
+  {"assert": "Array.isArray(saved.long.layout.runs_over) && saved.long.layout.runs_over.length > 0", "label": "it runs over the paragraph below"},
+  {"call": "page_image", "args": {"tab": "${a.tab}", "page": 1, "width": 800}, "shot": "layout-paragraph"},
+  {"call": "close", "args": {"tab": "${a.tab}", "discard": true}},
+  {"call": "close", "args": {"tab": "${n.tab}", "discard": true}}
+]

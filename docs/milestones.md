@@ -390,7 +390,7 @@ Agents' MCP tools made to fit the work agents did with them in real tasks: fewer
 - [x] Short output by default: listings leave out rarely needed fields; `full: true` gives everything *(`tests/agent/short.json`; unit tests in `agent::direct`)*
 - [x] Read many pages in one call: `page_text` takes a page range *(`tests/agent/page-range.json`; unit tests in `agent::direct`)*
 - [x] `open` gives each page's size *(`tests/agent/open-sizes.json`; `agentgeom.test.mjs`, unit tests in `agent::host`)*
-- [ ] Report what was drawn: boxes after layout, line counts, wrapped and overflow warnings, fit modes
+- [x] Stage 2: layout reports. `item_add`, `items_set`, `annotate` (text boxes) and `paragraph_set` say what was drawn: the box after layout, line count, wrapped, overflow, and for paragraphs what the new lines run over; `fit` grow or shrink for text boxes, tables and notes *(`tests/agent/layout-report.json`; unit tests in `report`, `session::items`, `session::live`, `model`; `agentgeom.test.mjs`)*
 - [ ] Move or change one item, or move a paragraph, without sending its contents again
 - [ ] Several edits in one call, as one undo step
 - [ ] Find paragraphs and items by their text, since paragraph ids change on saving

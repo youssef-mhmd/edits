@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use edits_core::{DocId, Engine, EngineError};
-use edits_edit::{Annot, AnnotId, Kind, Session, Status};
+use edits_edit::{Annot, AnnotId, Fit, Kind, Session, Status};
 use serde::{Deserialize, Serialize};
 
 /// A document's session, or why it cannot be edited.
@@ -138,6 +138,48 @@ pub struct Changed {
     /// The new page list, when pages were added, removed, moved, turned or
     /// cropped: the document is shown anew.
     pub info: Option<edits_core::DocInfo>,
+    /// What a text box or an edited paragraph drew, when asked (agents, M14).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<LayoutView>,
+}
+
+/// What was drawn (`edits_edit::LayoutReport`), boxes in page fractions
+/// (left, top, right, bottom); the agent tools give them in points.
+#[derive(Serialize, Debug, Clone)]
+pub struct LayoutView {
+    pub rect: [f32; 4],
+    #[serde(flatten)]
+    pub report: edits_edit::LayoutReport,
+    /// Where new lines run over other content.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runs_over: Vec<[f32; 4]>,
+}
+
+/// A user-space box (left, bottom, right, top) in page fractions.
+fn fraction_rect(engine: &Engine, doc: DocId, page: u32, r: [f32; 4]) -> Result<[f32; 4], String> {
+    let f = engine
+        .to_fractions(doc, page, vec![[r[0], r[1]], [r[2], r[3]], [r[0], r[3]], [r[2], r[1]]])
+        .map_err(|e| e.to_string())?;
+    let xs = f.iter().map(|p| p[0]);
+    let ys = f.iter().map(|p| p[1]);
+    Ok([
+        xs.clone().fold(f32::MAX, f32::min),
+        ys.clone().fold(f32::MAX, f32::min),
+        xs.fold(f32::MIN, f32::max),
+        ys.fold(f32::MIN, f32::max),
+    ])
+}
+
+/// `report` with its boxes in page fractions.
+pub(crate) fn layout_view(
+    engine: &Engine,
+    doc: DocId,
+    page: u32,
+    report: edits_edit::LayoutReport,
+) -> Result<LayoutView, String> {
+    let rect = fraction_rect(engine, doc, page, report.rect)?;
+    let runs_over = report.runs_over.iter().map(|r| fraction_rect(engine, doc, page, *r)).collect::<Result<_, _>>()?;
+    Ok(LayoutView { rect, report, runs_over })
 }
 
 /// An annotation for the front end, geometry in page fractions.
@@ -206,6 +248,10 @@ pub struct NewAnnot {
     /// Or the picture itself, as a PNG or JPEG data URL (signatures).
     #[serde(default)]
     pub image_data: Option<String>,
+    /// Text boxes: "shrink" makes the text smaller until it fits the box's
+    /// height; "grow" or none: the box takes its text's height (agents, M14).
+    #[serde(default)]
+    pub fit: Option<Fit>,
 }
 
 fn twelve() -> f32 {
@@ -343,7 +389,7 @@ pub(crate) fn changed(
         None
     };
     persist(s);
-    Ok(Changed { status: s.status(), pages, id, info })
+    Ok(Changed { status: s.status(), pages, id, info, layout: None })
 }
 
 /// The annotations on `page` (comments, not links or form fields).
@@ -388,6 +434,7 @@ pub async fn annot_add(app: tauri::AppHandle, doc: DocId, annot: NewAnnot) -> Re
         a.arrow = n.arrow;
         a.author = n.author;
         a.modified = edits_edit::pdf_date_now();
+        let mut layout = None;
         match n.kind {
             k if k.is_markup() => {
                 if n.rects.is_empty() {
@@ -438,7 +485,12 @@ pub async fn annot_add(app: tauri::AppHandle, doc: DocId, annot: NewAnnot) -> Re
                 a.contents = n.contents;
                 a.font_size = n.font_size.clamp(4.0, 144.0);
                 a.width = 0.0;
+                let asked = r[3] - r[1];
+                let size = (n.fit == Some(Fit::Shrink)).then(|| a.shrink_text_to(asked));
                 a.fit_text();
+                let mut report = a.text_report(asked, n.fit);
+                report.size = size;
+                layout = Some(report);
             }
             Kind::Stamp => {
                 let r = n.rect.ok_or("no place")?;
@@ -479,7 +531,9 @@ pub async fn annot_add(app: tauri::AppHandle, doc: DocId, annot: NewAnnot) -> Re
         }
         a.fit_rect();
         let (id, page) = s.add(a).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, vec![page], Some(id))
+        let mut c = changed(engine, doc, s, vec![page], Some(id))?;
+        c.layout = layout.map(|r| layout_view(engine, doc, page, r)).transpose()?;
+        Ok(c)
     })
     .await
 }

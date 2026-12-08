@@ -1,7 +1,14 @@
 // node --test tests/agent/agentgeom.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pageSizes, rectToFractions, rectToPoints, toFractions, toPoints } from "../../ui/src/agentgeom.ts";
+import {
+  layoutToPoints,
+  pageSizes,
+  rectToFractions,
+  rectToPoints,
+  toFractions,
+  toPoints,
+} from "../../ui/src/agentgeom.ts";
 
 const letter = { w: 612, h: 792 };
 const turned = { w: 792, h: 612 }; // a /Rotate 90 page: sizes come with rotation applied
@@ -46,4 +53,20 @@ test("open's page sizes: the first, and runs when they vary", () => {
     sizes_vary: false,
   });
   assert.deepEqual(pageSizes([]), { page_size: null, sizes_vary: false });
+});
+
+test("layout reports come back in points", () => {
+  const d = layoutToPoints(letter, {
+    rect: [0.1, 0.5, 0.5, 0.25],
+    lines: 2,
+    overflow: { height: 4.5 },
+    runs_over: [[0, 0, 0.5, 0.5]],
+  });
+  assert.deepEqual(d, {
+    rect: [61.2, 198, 306, 396],
+    lines: 2,
+    overflow: { height: 4.5 },
+    runs_over: [[0, 0, 306, 396]],
+  });
+  assert.equal("runs_over" in layoutToPoints(letter, { rect: [0, 0, 1, 1] }), false);
 });

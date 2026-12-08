@@ -8,10 +8,12 @@ pub mod forms;
 pub mod image;
 pub mod model;
 pub mod pdf;
+pub mod report;
 pub mod session;
 mod textedit;
 
 pub use model::{Annot, AnnotId, Kind, pdf_date_now};
+pub use report::{Excess, Fit, LayoutReport};
 pub use session::{
     BookmarkOp, Caret, CaretLine, Clean, Cleaned, CompressLevel, Compressed, Decor, DocProperties, EditError,
     HiddenData, Item, ItemKind, LinkChange, Listed, LiveStep, ObjChange, OcrLayer, OcrWord, Properties, Protection,
