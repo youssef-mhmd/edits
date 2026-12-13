@@ -1060,3 +1060,63 @@ export async function writerPage(id: number, page: number, scale: number): Promi
     totalMs: performance.now() - t0,
   };
 }
+
+// Word documents (M15): a .docx shown through a PDF that WordCraft lays out.
+export interface DocxStatus {
+  path: string;
+  dirty: boolean;
+  can_undo: boolean;
+  can_redo: boolean;
+  pages: number;
+}
+export interface DocxOpened {
+  info: DocInfo;
+  status: DocxStatus;
+}
+/** What a change answers: its result, the new view's pages when the document changed, and the status. */
+export interface DocxAnswer<R> {
+  result: R;
+  info?: DocInfo;
+  status: DocxStatus;
+}
+export interface DocxPara {
+  id: string;
+  text: string;
+  style?: string;
+  in_table: boolean;
+}
+export interface DocxField {
+  name: string;
+  kind: string;
+  value: string;
+  choices?: string[];
+  locked?: boolean;
+}
+export const isDocxFile = (p: string) => /\.docx$/i.test(p);
+export const docxOpen = (path: string, password: string | null) =>
+  invoke<DocxOpened>("docx_open", { path, password });
+export const docxStatus = (doc: number) => invoke<DocxStatus>("docx_status", { doc });
+export const docxParagraphs = (doc: number) => invoke<DocxPara[]>("docx_paragraphs", { doc });
+/** Gives paragraph `id` new text; null removes it. */
+export const docxSet = (doc: number, id: string, text: string | null) =>
+  invoke<DocxAnswer<null>>("docx_set", { doc, id, text });
+export const docxReplace = (
+  doc: number,
+  find: string,
+  replaceWith: string,
+  all: boolean,
+  matchCase: boolean,
+) => invoke<DocxAnswer<number>>("docx_replace", { doc, find, with: replaceWith, all, matchCase });
+export const docxFields = (doc: number) => invoke<DocxField[]>("docx_fields", { doc });
+/** Fills fields, `[name, value]` each, as one undo step. */
+export const docxFieldSet = (doc: number, values: [string, string][]) =>
+  invoke<DocxAnswer<null>>("docx_field_set", { doc, values });
+export const docxUndo = (doc: number) => invoke<DocxAnswer<boolean>>("docx_undo", { doc });
+export const docxRedo = (doc: number) => invoke<DocxAnswer<boolean>>("docx_redo", { doc });
+/**
+ * Saves the .docx (to `path`, or its own file), or with `pdf` the view as a
+ * PDF to `path`; with `copy` a .docx copy, the tab staying on its own file.
+ */
+export const docxSave = (doc: number, path: string | null, pdf: boolean, copy = false) =>
+  invoke<DocxStatus>("docx_save", { doc, path, pdf, copy });
+export const docxClose = (doc: number) => invoke<void>("docx_close", { doc });

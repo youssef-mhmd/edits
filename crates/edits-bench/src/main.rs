@@ -39,6 +39,7 @@ mod check;
 mod content_check;
 mod core_bench;
 mod corpus;
+mod docx;
 mod forms_check;
 mod group_check;
 mod ocr;
@@ -237,6 +238,12 @@ fn main() -> ExitCode {
             }
             _ => Err("ocr-pdf needs SRC OUT [FIRST [LAST]]".into()),
         },
+        "docx-check" => {
+            docx::check(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
+        }
+        "docx-fixtures" => {
+            docx::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
+        }
         "writer" => match args.first() {
             Some(o) => writer::run(Path::new(o), args.get(1).and_then(|v| v.parse().ok()).unwrap_or(20)),
             None => Err("writer needs OUT_DIR [SECTIONS]".into()),

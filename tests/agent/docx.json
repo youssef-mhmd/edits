@@ -1,0 +1,58 @@
+[
+  {"copy": ["corpus/files/docx/hello.docx", "w.docx"]},
+  {"call": "open", "args": {"path": "w.docx"}, "save": "a", "expect": {"json": {"docx": true, "pages": 1}}},
+  {"call": "list_tabs", "args": {}, "expect": {"json": {"$contains": "\"docx\":true"}}},
+  {"call": "docx_paragraphs", "args": {"tab": "${a.tab}"}, "expect": {"json": {"$length": 10, "$contains": "كتب هذا التقرير"}}},
+  {"call": "docx_paragraphs", "args": {"tab": "${a.tab}", "find": "SCIENCE"}, "expect": {"json": {"$length": 1, "$contains": "3.1.0.0"}}},
+
+  {"call": "docx_set", "args": {"tab": "${a.tab}", "find": "term report", "text": "Annual report"},
+   "expect": {"json": {"id": "0", "changed": true, "dirty": true, "can_undo": true}}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"json": {"$contains": "Annual report", "$lacks": "Term report"}}},
+  {"call": "docx_set", "args": {"tab": "${a.tab}", "id": "2", "text": "تقرير سنوي للطلاب"}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"json": {"$contains": "تقرير سنوي للطلاب"}}},
+  {"call": "docx_set", "args": {"tab": "${a.tab}", "find": "report"}, "expect": {"error": "give `text`"}},
+  {"call": "docx_set", "args": {"tab": "${a.tab}", "find": "nothing like this", "text": "x"}, "expect": {"error": "no paragraph has the text"}},
+
+  {"call": "docx_replace", "args": {"tab": "${a.tab}", "find": "science", "with": "Physics"}, "expect": {"json": {"count": 1, "changed": true}}},
+  {"call": "docx_replace", "args": {"tab": "${a.tab}", "find": "zzz", "with": "y"}, "expect": {"json": {"count": 0, "changed": false}}},
+
+  {"call": "docx_fields", "args": {"tab": "${a.tab}"},
+   "expect": {"json": {"$length": 3, "$contains": "\"name\":\"grade\""}}},
+  {"call": "docx_field_set", "args": {"tab": "${a.tab}", "values": {"name": "Ada", "agree": true, "grade": "B"}}, "expect": {"json": {"changed": true}}},
+  {"call": "docx_fields", "args": {"tab": "${a.tab}"}, "expect": {"json": {"$contains": "\"value\":\"Ada\""}}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"json": {"$contains": "Student: Ada"}}},
+  {"call": "docx_field_set", "args": {"tab": "${a.tab}", "field": "grade", "value": "Z"}, "expect": {"error": "takes one of: A, B, C"}},
+  {"call": "docx_field_set", "args": {"tab": "${a.tab}", "field": "nope", "value": "x"}, "expect": {"error": "the fields are: name, agree, grade"}},
+
+  {"call": "annotate", "args": {"tab": "${a.tab}", "page": 1, "kind": "square", "rect": [72, 72, 200, 120]}, "expect": {"error": "is a Word document"}},
+  {"call": "batch", "args": {"tab": "${a.tab}", "edits": [{"tool": "annotate", "args": {"page": 1, "kind": "square", "rect": [72, 72, 200, 120]}}]}, "expect": {"error": "is a Word document"}},
+  {"call": "paragraph_set", "args": {"tab": "${a.tab}", "page": 1, "find": "Annual", "text": "x"}, "expect": {"ok": false}},
+
+  {"call": "undo", "args": {"tab": "${a.tab}"}, "expect": {"json": {"can_redo": true}}},
+  {"call": "page_text", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"json": {"$lacks": "Student: Ada"}}},
+  {"call": "redo", "args": {"tab": "${a.tab}"}},
+
+  {"call": "save", "args": {"tab": "${a.tab}", "path": "w.pdf"}, "expect": {"json": {"pdf": {"$contains": "w.pdf"}, "dirty": true}}},
+  {"call": "save", "args": {"tab": "${a.tab}", "path": "copy.docx", "copy": true}, "expect": {"json": {"copy": {"$contains": "copy.docx"}, "dirty": true}}},
+  {"call": "save", "args": {"tab": "${a.tab}"}, "expect": {"json": {"dirty": false, "path": {"$contains": "w.docx"}}}},
+  {"call": "close", "args": {"tab": "${a.tab}"}},
+
+  {"call": "open", "args": {"path": "w.docx"}, "save": "b"},
+  {"call": "page_text", "args": {"tab": "${b.tab}", "page": 1}, "expect": {"json": {"$contains": "Annual report"}}},
+  {"call": "docx_fields", "args": {"tab": "${b.tab}"}, "expect": {"json": {"$contains": "\"value\":\"Ada\""}}},
+  {"call": "close", "args": {"tab": "${b.tab}"}},
+  {"call": "open", "args": {"path": "copy.docx"}, "save": "c"},
+  {"call": "page_text", "args": {"tab": "${c.tab}", "page": 1}, "expect": {"json": {"$contains": "Physics"}}},
+  {"call": "close", "args": {"tab": "${c.tab}"}},
+  {"call": "open", "args": {"path": "w.pdf", "silent": true}, "save": "p"},
+  {"call": "page_text", "args": {"tab": "${p.tab}", "page": 1}, "expect": {"json": {"$contains": "Annual report"}}},
+  {"call": "open", "args": {"path": "w.docx", "silent": true}, "expect": {"error": "Word document"}},
+
+  {"copy": ["corpus/files/docx/protected-user-1234.docx", "locked.docx"]},
+  {"call": "open", "args": {"path": "locked.docx"}, "expect": {"error": "needs a password"}},
+  {"call": "open", "args": {"path": "locked.docx", "password": "nope"}, "expect": {"error": "wrong password"}},
+  {"call": "open", "args": {"path": "locked.docx", "password": "1234"}, "save": "l", "expect": {"json": {"docx": true}}},
+  {"call": "close", "args": {"tab": "${l.tab}"}},
+  {"copy": ["corpus/files/docx/bad/truncated.docx", "bad.docx"]},
+  {"call": "open", "args": {"path": "bad.docx"}, "expect": {"error": "bad.docx"}}
+]

@@ -165,3 +165,46 @@ fn a_protected_document_needs_its_password() {
     let d = DocxDoc::from_bytes(&locked, Some("1234")).unwrap();
     assert_eq!(d.paragraphs()[0].text, "Secret");
 }
+
+#[test]
+fn a_paragraph_is_removed_or_emptied_when_it_is_a_cells_only_one() {
+    let mut d = sample();
+    d.delete_paragraph("1").unwrap();
+    let ids: Vec<String> = d.paragraphs().iter().map(|p| p.text.clone()).collect();
+    assert_eq!(ids[0], "Report title");
+    assert_eq!(ids[1], "Name", "the table moved up");
+    // A cell keeps a paragraph: it is emptied.
+    d.delete_paragraph("1.0.0.0").unwrap();
+    assert_eq!(d.paragraphs()[1].text, "");
+    assert_eq!(d.paragraphs()[1].id, "1.0.0.0");
+    assert!(d.undo() && d.undo());
+    assert_eq!(d.paragraphs()[1].text, "الاسم: ____");
+}
+
+#[test]
+fn several_fields_are_one_step_and_none_change_when_one_fails() {
+    let d = sample();
+    // A second field: a check box.
+    let mut cc = ContentControl::new(ControlKind::check_box());
+    cc.tag = "agree".into();
+    let mut p = Paragraph::with_text("Agreed: ", CharProps::default());
+    let n = p.text.len();
+    p.insert_object(n, InlineObject::ControlStart { control: Box::new(cc) }, &CharProps::default()).unwrap();
+    p.insert_text(p.text.len(), "\u{2610}", &CharProps::default()).unwrap();
+    p.insert_object(p.text.len(), InlineObject::ControlEnd, &CharProps::default()).unwrap();
+    let mut doc = d.document().clone();
+    doc.body.push(Arc::new(Block::Para(p)));
+    let mut d = DocxDoc::from_document(doc);
+    let pairs = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+    assert!(d.set_fields(&pairs(&[("name", "Ada"), ("agree", "maybe")])).is_err());
+    assert!(!d.can_undo(), "nothing changed");
+    assert_eq!(d.fields()[0].value, "");
+    d.set_fields(&pairs(&[("name", "Ada"), ("agree", "true")])).unwrap();
+    let back = round(&d);
+    let f = back.fields();
+    assert_eq!((f[0].value.as_str(), f[1].value.as_str()), ("Ada", "true"));
+    assert!(back.paragraphs()[7].text.contains('\u{2612}'), "{}", back.paragraphs()[7].text);
+    assert!(d.undo());
+    assert_eq!(d.fields()[0].value, "");
+    assert!(!d.can_undo(), "one step");
+}

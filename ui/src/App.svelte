@@ -95,6 +95,13 @@
     type AnnotView,
     type MarkupKind,
     closeDoc,
+    docxOpen,
+    docxRedo,
+    docxSave,
+    docxUndo,
+    isDocxFile,
+    type DocxAnswer,
+    type DocxOpened,
     needsPassword,
     openDoc,
     outline as loadOutline,
@@ -172,6 +179,8 @@
     ocrOffered: boolean;
     /** A document being written (M9) instead of a PDF; `path` is empty until saved. */
     writer: Writer | null;
+    /** A Word document (M15), shown through a PDF laid out from it: never marked up as a PDF. */
+    docx: boolean;
   }
 
   const STAMP_WORDS = ["معتمد", "مسودة", "سري", "APPROVED", "DRAFT", "CONFIDENTIAL", "RECEIVED"];
@@ -606,6 +615,7 @@
       await openWriter(realPath);
       return null;
     }
+    if (isDocxFile(realPath)) return openDocx(realPath, pw);
     const existing = tabs.find((t) => samePath(t.path, realPath));
     if (existing && pw === null) {
       activate(existing.id);
@@ -629,8 +639,98 @@
     }
   }
 
+  /** Opens a Word document: WordCraft lays it out, and its pages show as a PDF. */
+  async function openDocx(path: string, pw: string | null): Promise<Viewer | null> {
+    const existing = tabs.find((x) => samePath(x.path, path));
+    if (existing && pw === null) {
+      activate(existing.id);
+      return existing.viewer;
+    }
+    // Laying out a long document takes a moment: say so meanwhile.
+    notice = { text: t("docx.layingOut", { name: nameOf(path) }), path: null, sticky: true };
+    try {
+      const o = await docxOpen(path, pw);
+      notice = null;
+      pwPrompt = null;
+      password = "";
+      const { id, v } = await addPdfTab(path, o.info, true);
+      patchTab(id, { dirty: o.status.dirty, canUndo: o.status.can_undo, canRedo: o.status.can_redo });
+      if (!bench) remember(path, nameOf(path), o.info.page_count, v.viewState());
+      return v;
+    } catch (e) {
+      notice = null;
+      if (needsPassword(e)) {
+        pwPrompt = { path, wrong: pw !== null };
+        password = "";
+        await tick();
+        pwField?.focus();
+      } else {
+        error = `${nameOf(path)}: ${e}`;
+      }
+      return null;
+    }
+  }
+
+  /** Shows a Word tab after a change: its new pages, undo and saved state. */
+  function docxChanged(tabId: number, a: DocxAnswer<unknown>) {
+    patchTab(tabId, { dirty: a.status.dirty, canUndo: a.status.can_undo, canRedo: a.status.can_redo });
+    if (a.info) replaceViewer(tabId, a.info);
+  }
+
+  /** Saves a Word tab: the .docx, or with `as` to a new .docx or a PDF. */
+  async function saveDocx(tab: Tab, as: boolean): Promise<boolean> {
+    const v = tab.viewer;
+    if (!v) return false;
+    let path: string | null = null;
+    if (as) {
+      path = await pickSavePath({
+        defaultPath: tab.path,
+        filters: [
+          { name: t("docx.fileType"), extensions: ["docx"] },
+          { name: "PDF", extensions: ["pdf"] },
+        ],
+      });
+      if (!path) return false;
+      path = normalize(path);
+    }
+    try {
+      if (path && /\.pdf$/i.test(path)) {
+        await docxSave(v.info.doc, path, true);
+        notice = { text: t("docx.saveAsPdf", { name: nameOf(path) }), path };
+        return true;
+      }
+      if (path && !isDocxFile(path)) path += ".docx";
+      const st = await docxSave(v.info.doc, path, false);
+      patchTab(tab.id, {
+        path: st.path,
+        name: nameOf(st.path),
+        dirty: st.dirty,
+        canUndo: st.can_undo,
+        canRedo: st.can_redo,
+      });
+      return true;
+    } catch (e) {
+      error = t("save.failed", { error: String(e) });
+      return false;
+    }
+  }
+
+  /** Whether tab `id` holds a Word document. */
+  const isDocxTab = (id: number | undefined) => !!tabs.find((x) => x.id === id)?.docx;
+
+  /** Says a Word tab's pages are not marked up; true when `tab` is one. */
+  function refuseDocx(tab: Tab | null | undefined): boolean {
+    if (!tab?.docx) return false;
+    notice = { text: t("docx.readonly"), path: null };
+    return true;
+  }
+
   /** Shows an opened PDF in a new tab and makes it the active one. */
-  async function addPdfTab(realPath: string, info: DocInfo): Promise<{ id: number; v: Viewer }> {
+  async function addPdfTab(
+    realPath: string,
+    info: DocInfo,
+    docx = false,
+  ): Promise<{ id: number; v: Viewer }> {
     {
       const id = nextId++;
       // Deactivate the visible tab while it is still visible, so it records
@@ -651,6 +751,7 @@
           ocr: null,
           ocrOffered: false,
           writer: null,
+          docx,
         },
       ];
       activeId = id;
@@ -660,7 +761,7 @@
       if (saved) v.restore(saved);
       patchTab(id, { viewer: v });
       activate(id);
-      if (!bench)
+      if (!bench && !docx)
         void recoveryOffer(info.doc)
           .then((when) => {
             if (when) restoreOffer = { tabId: id, name: nameOf(realPath), when };
@@ -711,6 +812,7 @@
         ocr: null,
         ocrOffered: false,
         writer: null,
+        docx: false,
       },
     ];
     activeId = id;
@@ -783,6 +885,7 @@
 
   /** A viewer for tab `id` showing `info`, wired to the toolbar and the editor. */
   function makeViewer(id: number, info: DocInfo): Viewer {
+    const docx = isDocxTab(id);
     const v = new Viewer(hosts[id], info, transport);
     v.onUpdate = () => refresh(id);
     v.onExternalLink = (uri) => void openUrl(uri).catch((e) => (error = String(e)));
@@ -865,6 +968,8 @@
       fields: () => formFields(info.doc),
       setField: (fid, value) => runEdit(id, (doc) => fieldSet(doc, fid, value)),
     };
+    // A Word tab's view is a PDF made from the document: nothing is drawn on it.
+    if (docx) v.editor = null;
     return v;
   }
 
@@ -1001,6 +1106,21 @@
         await activate(existing.id);
         return existing.id;
       }
+      if (isDocxFile(realPath)) {
+        let o: DocxOpened;
+        try {
+          o = await docxOpen(realPath, pw);
+        } catch (e) {
+          if (needsPassword(e))
+            throw new AgentError(
+              pw === null ? "the file needs a password: pass `password`" : "wrong password",
+            );
+          throw new AgentError(`${realPath}: ${e}`);
+        }
+        const { id } = await addPdfTab(realPath, o.info, true);
+        patchTab(id, { dirty: o.status.dirty, canUndo: o.status.can_undo, canRedo: o.status.can_redo });
+        return id;
+      }
       let info: DocInfo;
       try {
         info = await openDoc(realPath, pw);
@@ -1069,6 +1189,26 @@
       });
     },
     activate: (id) => activate(id),
+    docx: (id, fn, gate) =>
+      queued(async () => {
+        const v = await agentTurn(id, gate);
+        const a = await fn(v.info.doc);
+        docxChanged(id, a);
+        return a;
+      }),
+    async saveDocx(id, path, how, gate) {
+      const st = await queued(async () => {
+        const v = await agentTurn(id, gate);
+        return docxSave(v.info.doc, path === null ? null : normalize(path), how === "pdf", how === "copy");
+      });
+      patchTab(id, {
+        path: st.path,
+        name: nameOf(st.path),
+        dirty: st.dirty,
+        canUndo: st.can_undo,
+        canRedo: st.can_redo,
+      });
+    },
     edit: (id, fn, gate) =>
       queued(async () => {
         const v = await agentTurn(id, gate);
@@ -1151,7 +1291,7 @@
     const run = async () => {
       const tab = tabs.find((t) => t.id === tabId);
       const v = tab?.viewer;
-      if (!tab || !v) return;
+      if (!tab || !v || refuseDocx(tab)) return;
       try {
         // A paragraph being typed is written first.
         await v.textEdits.finish();
@@ -1169,7 +1309,7 @@
   function edit(fn: (tab: Tab, v: Viewer) => Promise<void>) {
     const tab = active;
     const v = tab?.viewer;
-    if (!tab || !v || busy) return;
+    if (!tab || !v || busy || refuseDocx(tab)) return;
     // A paragraph being typed is written first.
     editQueue = editQueue.then(() =>
       v.textEdits
@@ -1199,8 +1339,19 @@
     });
   }
 
+  /** Undo or redo on a Word tab, after the changes already asked for. */
+  function docxStep(redo: boolean) {
+    const tab = active;
+    const v = tab?.viewer;
+    if (!tab || !v) return;
+    void queued(() => (redo ? docxRedo(v.info.doc) : docxUndo(v.info.doc)))
+      .then((a) => docxChanged(tab.id, a))
+      .catch((e) => (error = String(e)));
+  }
+
   function undo() {
     if (writer) return writer.undo();
+    if (active?.docx) return docxStep(false);
     edit(async (tab, v) => {
       changed(tab.id, await editUndo(v.info.doc));
       v.reloadFields();
@@ -1210,6 +1361,7 @@
 
   function redo() {
     if (writer) return writer.redo();
+    if (active?.docx) return docxStep(true);
     edit(async (tab, v) => {
       changed(tab.id, await editRedo(v.info.doc));
       v.reloadFields();
@@ -1233,6 +1385,8 @@
   }
 
   function setTool(t: Tool) {
+    // Only reading tools on a Word tab's pages.
+    if (t !== "select" && t !== "snip" && refuseDocx(active)) t = "select";
     tool = t;
     if (viewer) viewer.tool = t;
     if (t === "itext" || t === "itable") loadFonts();
@@ -1832,6 +1986,7 @@
 
   /** Saves `tab`, to a new file with `as`. Returns true when saved. */
   async function save(tab: Tab, as: boolean): Promise<boolean> {
+    if (tab.docx) return saveDocx(tab, as);
     const v = tab.viewer;
     if (!v) return false;
     let path: string | null = null;
@@ -1882,8 +2037,9 @@
     const picked = await pickFile({
       multiple: true,
       filters: [
-        { name: `PDF, ${t("w.fileType")}`, extensions: ["pdf", "edoc"] },
+        { name: `PDF, ${t("docx.fileType")}, ${t("w.fileType")}`, extensions: ["pdf", "docx", "edoc"] },
         { name: "PDF", extensions: ["pdf"] },
+        { name: t("docx.fileType"), extensions: ["docx"] },
         ...writerFilter(),
       ],
     });
@@ -2267,7 +2423,7 @@
           })();
           return;
         }
-        for (const p of paths.filter((p) => /\.(pdf|edoc)$/i.test(p))) void open(p);
+        for (const p of paths.filter((p) => /\.(pdf|edoc|docx)$/i.test(p))) void open(p);
       }
     });
     // Files from a second launch (double-click while running).

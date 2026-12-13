@@ -1,5 +1,5 @@
 /** Agent tools for documents: tabs, open, save, close, undo, go to (M12). */
-import { editRedo, editUndo, imagesToPdf } from "./api";
+import { docxRedo, docxUndo, editRedo, editUndo, imagesToPdf } from "./api";
 import { pageSizes } from "./agentgeom";
 import {
   AgentError,
@@ -34,6 +34,7 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
     can_redo: t.canRedo,
     active: t.id === h.activeId(),
     writer: !!t.writer,
+    ...(t.docx ? { docx: true } : {}),
   });
   const tabStatus = (id: number) => {
     const t = h.tabs().find((x) => x.id === id);
@@ -60,6 +61,7 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
         tab: id,
         pages: t?.viewer?.pageCount ?? null,
         name: t?.name,
+        ...(t?.docx ? { docx: true } : {}),
         ...(made ? { made } : {}),
         ...sizes,
       };
@@ -89,6 +91,14 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
     save: async (a) => {
       const t = tabOf(h, a);
       const path = a.path === undefined ? null : pathArg(a);
+      if (t.docx) {
+        // A Word tab (M15): its .docx, a .docx copy, or a PDF of its pages (the tab stays).
+        const pdf = !!path && /\.pdf$/i.test(path);
+        if (a.copy === true && !path) throw new AgentError("`copy` needs `path`");
+        if (path) await checkOverwrite(a, path, pdf || a.copy === true ? undefined : t.path);
+        await h.saveDocx(t.id, path, pdf ? "pdf" : a.copy === true ? "copy" : "docx");
+        return { ...(pdf ? { pdf: path } : a.copy === true ? { copy: path } : {}), ...tabStatus(t.id) };
+      }
       if (a.copy === true) {
         // A copy (M14): the tab stays on its own file, its changes unsaved.
         if (!path) throw new AgentError("`copy` needs `path`");
@@ -103,6 +113,15 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
     undo: async (a) => {
       const { tab } = viewerOf(h, a);
       if (!tab.canUndo) throw new AgentError("nothing to undo");
+      if (tab.docx) {
+        const x = await h.docx(tab.id, (doc) => docxUndo(doc));
+        return {
+          tab: tab.id,
+          dirty: x.status.dirty,
+          can_undo: x.status.can_undo,
+          can_redo: x.status.can_redo,
+        };
+      }
       const c = await h.edit(tab.id, (doc) => editUndo(doc));
       h.afterHistory(tab.id);
       return status(tab.id, c);
@@ -110,6 +129,15 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
     redo: async (a) => {
       const { tab } = viewerOf(h, a);
       if (!tab.canRedo) throw new AgentError("nothing to redo");
+      if (tab.docx) {
+        const x = await h.docx(tab.id, (doc) => docxRedo(doc));
+        return {
+          tab: tab.id,
+          dirty: x.status.dirty,
+          can_undo: x.status.can_undo,
+          can_redo: x.status.can_redo,
+        };
+      }
       const c = await h.edit(tab.id, (doc) => editRedo(doc));
       h.afterHistory(tab.id);
       return status(tab.id, c);

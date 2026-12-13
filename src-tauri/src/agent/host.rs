@@ -517,6 +517,9 @@ async fn open_silent(app: &tauri::AppHandle, args: &Value, cwd: Option<&std::pat
     if path.extension().is_some_and(|e| ["png", "jpg", "jpeg"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
         return Err("`silent` opens PDFs only: open a picture without it (it is made a PDF first)".into());
     }
+    if crate::docx::is_docx_file(&path) {
+        return Err("`silent` opens PDFs only: open a Word document without it".into());
+    }
     let password = args["password"].as_str().map(str::to_owned);
     let engine = app.state::<crate::AppState>().engine.clone();
     let (p2, pw) = (path.clone(), password.clone());

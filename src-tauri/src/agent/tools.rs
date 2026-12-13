@@ -85,7 +85,7 @@ static CATALOG: &[Tool] = &[
         "open",
         Front,
         false,
-        "Opens a PDF, .edoc or picture in a new tab; returns its tab id, page count and page size (points), and sizes per run of pages when they vary. silent: read only, no tab.",
+        "Opens a PDF, Word document (.docx, answered docx: true), .edoc or picture in a new tab; returns its tab id, page count and page sizes (points). silent: read only, no tab.",
         [
             (
                 "path",
@@ -129,7 +129,7 @@ static CATALOG: &[Tool] = &[
         "save",
         Front,
         true,
-        "Saves a tab to its own file, or to path (Save As: the tab moves to path), or a copy to path (the tab stays).",
+        "Saves a tab to its own file, to path (Save As: the tab moves), or a copy to path. Word tabs save .docx; a path ending in .pdf writes their pages as a PDF.",
         [
             TAB,
             ("path", "string", false, "Save to this file instead."),
@@ -891,6 +891,65 @@ static CATALOG: &[Tool] = &[
         "Lays out a writer tab and writes it as a PDF.",
         [TAB, ("path", "string", true, "The PDF file."), OVERWRITE,]
     ),
+    // Word documents (M15)
+    tool!(
+        "docx_paragraphs",
+        Front,
+        false,
+        "A Word tab's paragraphs, tables' cells too, in order: id, text, style, in_table. Ids hold until paragraphs are added or removed above them.",
+        [TAB, ("find", "string", false, "Only paragraphs containing this text (case and extra spaces aside).")]
+    ),
+    tool!(
+        "docx_set",
+        Front,
+        false,
+        "Gives a Word tab's paragraph new text, in the look of its first letter, or removes it. One undo step.",
+        [
+            TAB,
+            ("id", "string", false, "The paragraph's id, from docx_paragraphs."),
+            (
+                "find",
+                "string",
+                false,
+                "Instead of id: the paragraph whose text is this (or the only one containing it)."
+            ),
+            ("occurrence", "integer", false, "With find: which of the paragraphs containing it, from 1."),
+            ("text", "string", false, "The new text, written literally; a new line in it is a line break."),
+            ("delete", "boolean", false, "Remove the paragraph (a table cell's only one is emptied)."),
+        ]
+    ),
+    tool!(
+        "docx_replace",
+        Front,
+        false,
+        "Replaces text in a Word tab's paragraphs, each in the look of what it replaces; answers how many. One undo step.",
+        [
+            TAB,
+            ("find", "string", true, "The text to find, within one paragraph."),
+            ("with", "string", true, "What goes in its place, written literally."),
+            ("all", "boolean", false, "Every match (default) or only the first."),
+            ("match_case", "boolean", false, "Only matches with the same capitals (default false)."),
+        ]
+    ),
+    tool!(
+        "docx_fields",
+        Front,
+        false,
+        "A Word tab's form fields (content controls): name (tag or title), kind (text, rich_text, check_box, combo_box, drop_down, date, other), value, choices, locked.",
+        [TAB]
+    ),
+    tool!(
+        "docx_field_set",
+        Front,
+        false,
+        "Fills Word form fields: text; true or false for a check box; one of the choices for a drop-down list. One undo step; when one cannot be filled, none is.",
+        [
+            TAB,
+            ("field", "string", false, "The field's name, from docx_fields."),
+            ("value", "any", false, "Its value: a string, or true/false for a check box."),
+            ("values", "object", false, "Instead of field and value: {name: value, ...} for several at once."),
+        ]
+    ),
 ];
 
 pub fn catalog() -> &'static [Tool] {
@@ -1023,6 +1082,21 @@ mod tests {
         assert!(check_args(t, &serde_json::json!({"tab": 1, "page": 2.5})).unwrap_err().contains("page"));
         assert!(check_args(t, &serde_json::json!({"tab": 1, "page": 2, "y": "x"})).unwrap_err().contains("y"));
         assert!(check_args(t, &serde_json::json!([1])).is_err());
+    }
+
+    #[test]
+    fn word_tools_run_in_the_front_end_and_check_their_arguments() {
+        for name in ["docx_paragraphs", "docx_set", "docx_replace", "docx_fields", "docx_field_set"] {
+            let t = find(name).unwrap_or_else(|| panic!("{name} is in the catalog"));
+            assert_eq!(t.route, Route::Front, "{name}");
+            assert!(!BATCHABLE.contains(&name), "{name} is not a PDF edit");
+        }
+        let r = find("docx_replace").unwrap();
+        assert!(check_args(r, &serde_json::json!({"tab": 1, "find": "a", "with": "b"})).is_ok());
+        assert!(check_args(r, &serde_json::json!({"tab": 1, "find": "a"})).unwrap_err().contains("with"));
+        let f = find("docx_field_set").unwrap();
+        assert!(check_args(f, &serde_json::json!({"tab": 1, "values": {"name": "Ada", "agree": true}})).is_ok());
+        assert!(check_args(f, &serde_json::json!({"tab": 1, "values": "x"})).is_err());
     }
 
     #[test]

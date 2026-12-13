@@ -94,6 +94,29 @@ impl DocxDoc {
         })
     }
 
+    /// Removes paragraph `id`; the only paragraph of a table cell, of the
+    /// body, or one that ends a section is emptied instead (Word keeps it).
+    /// One undo step.
+    pub fn delete_paragraph(&mut self, id: &str) -> Result<(), DocxError> {
+        let path = path_of(&self.doc, id)?;
+        self.change(|d| {
+            let alone = d.container(StoryRef::Body, &path).is_none_or(|bl| bl.len() < 2);
+            let ends_section = d.para(StoryRef::Body, &path).is_some_and(|p| p.section.is_some());
+            if alone || ends_section {
+                let len = d.para(StoryRef::Body, &path).map_or(0, |p| p.text.len());
+                if len == 0 {
+                    return Ok(((), false));
+                }
+                let a = Pos::new(StoryRef::Body, path.clone(), 0);
+                d.delete_range(&a, &Pos::new(StoryRef::Body, path.clone(), len))
+                    .map_err(|e| DocxError::Edit(e.to_string()))?;
+            } else {
+                d.remove_block(StoryRef::Body, &path).map_err(|e| DocxError::Edit(e.to_string()))?;
+            }
+            Ok(((), true))
+        })
+    }
+
     /// Replaces `find` with `with` inside paragraphs of the body; `all` for
     /// every match, else the first. Each replacement takes the look of the
     /// match's first character. Answers how many; one undo step (none when 0).

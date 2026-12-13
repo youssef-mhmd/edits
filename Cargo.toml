@@ -19,6 +19,8 @@ edits-docx = { path = "crates/edits-docx" }
 wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
 wordcraft-docx = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
 wordcraft-pdf = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
+# Bench only: makes .docx test files from the corpus's Word .rtf sources.
+wordcraft-formats = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
 pdfium-render = { version = "0.9.6", default-features = false, features = ["pdfium_8125", "thread_safe"] }
 lopdf = { version = "0.47", default-features = false }
 thiserror = "2"

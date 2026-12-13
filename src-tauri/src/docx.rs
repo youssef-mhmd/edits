@@ -257,9 +257,21 @@ fn changing<R>(
     Ok((r, d.generation() != before))
 }
 
+/// Gives paragraph `id` new text; no text removes it.
 #[tauri::command]
-pub async fn docx_set(app: tauri::AppHandle, doc: DocId, id: String, text: String) -> Result<DocxAnswer<()>, String> {
-    answer(app, doc, move |d| changing(d, |d| d.set_paragraph(&id, &text))).await
+pub async fn docx_set(
+    app: tauri::AppHandle,
+    doc: DocId,
+    id: String,
+    text: Option<String>,
+) -> Result<DocxAnswer<()>, String> {
+    answer(app, doc, move |d| {
+        changing(d, |d| match &text {
+            Some(t) => d.set_paragraph(&id, t),
+            None => d.delete_paragraph(&id),
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -278,10 +290,9 @@ pub async fn docx_replace(
 pub async fn docx_field_set(
     app: tauri::AppHandle,
     doc: DocId,
-    name: String,
-    value: String,
+    values: Vec<(String, String)>,
 ) -> Result<DocxAnswer<()>, String> {
-    answer(app, doc, move |d| changing(d, |d| d.set_field(&name, &value))).await
+    answer(app, doc, move |d| changing(d, |d| d.set_fields(&values))).await
 }
 
 #[tauri::command]
@@ -314,14 +325,15 @@ fn write_through_temp(target: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Saves a Word tab: as .docx to its own file (`path` none) or another one,
-/// which the tab then saves to; or with `pdf` the view as a PDF to `path`,
-/// which leaves the tab as it was.
+/// which the tab then saves to; with `pdf` the view as a PDF to `path`, and
+/// with `copy` a .docx copy to `path`, both leaving the tab as it was.
 #[tauri::command]
 pub async fn docx_save(
     app: tauri::AppHandle,
     doc: DocId,
     path: Option<String>,
     pdf: bool,
+    copy: Option<bool>,
 ) -> Result<DocxStatus, String> {
     let entry = app.state::<DocxState>().get(doc)?;
     let app2 = app.clone();
@@ -330,6 +342,10 @@ pub async fn docx_save(
         if pdf {
             let target = PathBuf::from(path.ok_or("give the PDF's path")?);
             let bytes = std::fs::read(&e.view).map_err(|x| x.to_string())?;
+            write_through_temp(&target, &bytes)?;
+        } else if copy == Some(true) {
+            let target = PathBuf::from(path.ok_or("give the copy's path")?);
+            let bytes = e.doc.to_docx().map_err(|x| x.to_string())?;
             write_through_temp(&target, &bytes)?;
         } else {
             let target = path.map(PathBuf::from).unwrap_or_else(|| e.path.clone());

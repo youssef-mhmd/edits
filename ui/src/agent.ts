@@ -10,6 +10,7 @@ import { commentTools } from "./agent-comment";
 import { contentTools } from "./agent-content";
 import { documentTools } from "./agent-docs";
 import { documentTabTools } from "./agent-document";
+import { docxRefusal, docxTools } from "./agent-docx";
 import { formTools } from "./agent-forms";
 import { pageTools } from "./agent-pages";
 import { writerTools } from "./agent-writer";
@@ -49,6 +50,7 @@ function handlersFor(h: AgentHost): Record<string, Handler> {
     ...contentTools(h),
     ...documentTabTools(h),
     ...writerTools(h),
+    ...docxTools(h),
     batch: (a, ctx) => batch(h, a, ctx),
   };
 }
@@ -152,13 +154,19 @@ function callHost(h: AgentHost, id: number): AgentHost {
         throw new AgentError("the call was given up (it timed out, or the agent went): nothing was changed");
     };
   };
+  // A Word tab's view is never changed as a PDF (M15): refused before it waits.
+  const pdf = (tab: number) => {
+    if (h.tabs().find((t) => t.id === tab)?.docx) throw new AgentError(docxRefusal(tab));
+  };
   return {
     ...h,
     saveTab: (tab, path) => h.saveTab(tab, path, turn()),
     saveCopy: (tab, path) => h.saveCopy(tab, path, turn()),
-    batch: (tab, run) => h.batch(tab, run, turn()),
-    edit: (tab, fn) => h.edit(tab, fn, turn()),
-    rewrite: (tab, fn) => h.rewrite(tab, fn, turn()),
+    batch: (tab, run) => (pdf(tab), h.batch(tab, run, turn())),
+    edit: (tab, fn) => (pdf(tab), h.edit(tab, fn, turn())),
+    rewrite: (tab, fn) => (pdf(tab), h.rewrite(tab, fn, turn())),
+    docx: (tab, fn) => h.docx(tab, fn, turn()),
+    saveDocx: (tab, path, how) => h.saveDocx(tab, path, how, turn()),
   };
 }
 

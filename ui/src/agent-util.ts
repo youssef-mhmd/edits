@@ -3,7 +3,7 @@
  * gives handlers, and checks for agents' arguments.
  */
 import { invoke } from "@tauri-apps/api/core";
-import { docMargins, type OcrOptions, type Saved, type Changed, type Fit } from "./api";
+import { docMargins, type OcrOptions, type Saved, type Changed, type DocxAnswer, type Fit } from "./api";
 import { marginSpan, rectToFractions, toFractions } from "./agentgeom";
 export { centered } from "./agentgeom";
 import type { Viewer } from "./viewer";
@@ -34,6 +34,8 @@ export interface AgentTab {
   name: string;
   viewer: Viewer | null;
   writer: Writer | null;
+  /** A Word document (M15): its view is a PDF, changed only by the docx_* tools. */
+  docx: boolean;
   dirty: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -93,6 +95,13 @@ export interface AgentHost {
   saveWriter(id: number, path: string): Promise<void>;
   /** Lays out a writer tab and writes it as a PDF; returns the file. */
   exportWriter(id: number, path: string): Promise<string>;
+  /**
+   * Runs a change of a Word tab's document after the edits before it, and
+   * shows the result (M15). `gate` runs first, as for `edit`.
+   */
+  docx<R>(id: number, fn: (doc: number) => Promise<DocxAnswer<R>>, gate?: Gate): Promise<DocxAnswer<R>>;
+  /** Saves a Word tab: as .docx (`path` or its own file), a .docx copy, or a PDF of its view. */
+  saveDocx(id: number, path: string | null, how: "docx" | "copy" | "pdf", gate?: Gate): Promise<void>;
 }
 
 export function tabOf(h: AgentHost, args: Args): AgentTab {
