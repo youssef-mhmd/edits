@@ -20,7 +20,7 @@ npx tauri icon brand/app-icon.png -o <temp folder>                    # then cop
 | `symbol.svg` | The symbol in colour (cobalt and light pages, coral cursor) |
 | `symbol-black.svg`, `symbol-white.svg` | One colour, on light or dark backgrounds |
 | `symbol-small.svg`, `symbol-small-black.svg` | 32 px and smaller: wider gaps beside a heavier cursor |
-| `app-icon.svg`, `app-icon-small.svg` | The app icon: white and pale pages and the coral cursor on a cobalt tile |
+| `app-icon.svg`, `app-icon-small.svg` | The app icon: white and pale pages and the coral cursor on a flat cobalt tile |
 | `pdf-file.svg`, `docx-file.svg`, `edoc-file.svg` | File icons: an upright page with a cobalt edge, the symbol, and a band with the file type; the turned corner has the band's colour |
 | `*-file-small.svg` | The file icons at 32 px and smaller: no letters, a heavier edge |
 | `lockup.svg`, `lockup-white.svg`, `lockup-black.svg` | The symbol with the name beside it |
@@ -35,13 +35,13 @@ The app icon and the file icons are kept apart on purpose: the app is a tile, fi
 | Cobalt | `#2B4EE6` | 43 78 230 | The left page, the app tile, file icon edges, the interface accent, the DOCX band |
 | Page light | `#7F95F2` | 127 149 242 | The right page on light backgrounds |
 | Page pale | `#C3CDF9` | 195 205 249 | The right page on the cobalt tile |
-| Cobalt light | `#4466F5` | 68 102 245 | Top of the tile's gradient |
-| Cobalt dark | `#1F37C2` | 31 55 194 | Bottom of the tile's gradient |
+| Cobalt light | `#4466F5` | 68 102 245 | The light theme's title bar gradient (interface only) |
+| Cobalt dark | `#1F37C2` | 31 55 194 | The light theme's title bar gradient (interface only) |
 | Coral | `#FF6A3D` | 255 106 61 | The cursor only |
 | PDF red | `#E0262B` | 224 38 43 | The PDF band and corner only |
 | Ink | `#141A33` | 20 26 51 | The name, text on light backgrounds, the EDOC band |
 
-White on cobalt has a contrast of 6.3:1. Coral is never used for text. In the interface the colours are CSS variables (`--brand`, `--brand-light`, `--brand-dark`, `--brand-cursor` in `ui/src/app.css`).
+White on cobalt has a contrast of 6.3:1. Coral is never used for text. In the interface the colours are CSS variables (`--brand`, `--brand-light`, `--brand-dark`, `--brand-cursor` in `ui/src/app.css`). The title bar shows the symbol itself, no tile, in `--logo-left`, `--logo-right` and `--logo-cursor`: the colour symbol on the dark theme's bar, white and pale pages on the light theme's blue bar.
 
 ## Type
 

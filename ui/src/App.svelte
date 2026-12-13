@@ -3519,20 +3519,12 @@
     gap: 8px;
     padding-inline: 12px 8px;
   }
-  /* The brand symbol on a small tile (docs/brand.md). */
+  /* The brand symbol, in the theme's logo colours (docs/brand.md). */
   .logo {
     display: grid;
     place-content: center;
     width: 24px;
     height: 24px;
-    border-radius: 7px;
-    background: var(--paper);
-    color: var(--brand);
-    box-shadow: 0 1px 2px var(--tab-shadow);
-  }
-  :global(:root[data-theme="dark"]) .logo {
-    background: linear-gradient(135deg, var(--brand-light), var(--brand-dark));
-    color: var(--on-accent);
   }
   .app-name {
     font-weight: 600;

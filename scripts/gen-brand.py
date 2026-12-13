@@ -25,8 +25,6 @@ FONT = os.path.join(ROOT, "crates", "edits-text", "fonts", "IBMPlexSansArabic-Bo
 
 # Colours (docs/brand.md).
 COBALT = "#2B4EE6"
-COBALT_LIGHT = "#4466F5"
-COBALT_DARK = "#1F37C2"
 PAGE_LIGHT = "#7F95F2"  # the right-hand page on light backgrounds
 PAGE_PALE = "#C3CDF9"  # the right-hand page on the cobalt tile
 CORAL = "#FF6A3D"
@@ -134,13 +132,10 @@ write("symbol-small-black.svg", svg(symbol("#000", small=True)))
 
 
 def app_icon(small=False):
-    """1024 px app icon: the symbol on a cobalt tile, pages white and pale."""
+    """1024 px app icon: the symbol on a flat cobalt tile, pages white and pale."""
     k = 2.6 if not small else 2.9
     return svg(
-        "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>"
-        f"<stop offset='0' stop-color='{COBALT_LIGHT}'/><stop offset='1' stop-color='{COBALT_DARK}'/>"
-        "</linearGradient></defs>"
-        "<rect x='64' y='64' width='896' height='896' rx='216' fill='url(#g)'/>"
+        f"<rect x='64' y='64' width='896' height='896' rx='216' fill='{COBALT}'/>"
         + placed(k, 512, 512, small, ("#fff", PAGE_PALE, CORAL)),
         1024,
         1024,
@@ -215,11 +210,13 @@ def stacked(ink):
 write("lockup-stacked.svg", stacked(INK))
 print("wrote", sorted(os.listdir(OUT)))
 
-# The title bar's logo (ui/src/logo.ts): the small cut in the text colour.
+# The title bar's logo (ui/src/logo.ts): the small cut, coloured by the
+# theme's --logo-left, --logo-right and --logo-cursor (ui/src/app.css).
 left, right, beam = book_parts(small=True)
 logo = (
-    '<svg viewBox="12 12 232 232" width="16" height="16" fill="currentColor">'
-    f'<path d="{left}"/><path d="{right}"/><path d="{beam}"/></svg>'
+    '<svg viewBox="12 12 232 232" width="20" height="20">'
+    f'<path d="{left}" fill="var(--logo-left)"/><path d="{right}" fill="var(--logo-right)"/>'
+    f'<path d="{beam}" fill="var(--logo-cursor)"/></svg>'
 )
 with open(os.path.join(ROOT, "ui", "src", "logo.ts"), "w", encoding="utf-8", newline="") as f:
     f.write(

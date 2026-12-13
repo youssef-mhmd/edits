@@ -252,13 +252,6 @@
     place-content: center;
     width: 26px;
     height: 26px;
-    border-radius: 7px;
-    background: var(--paper);
-    color: var(--brand);
-  }
-  :global(:root[data-theme="dark"]) .logo {
-    background: linear-gradient(135deg, var(--brand-light), var(--brand-dark));
-    color: var(--on-accent);
   }
   h1 {
     flex: 1;
