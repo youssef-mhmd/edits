@@ -7,6 +7,7 @@
 pub mod agent;
 mod bench;
 mod document;
+mod docx;
 mod edit;
 mod export;
 mod forms;
@@ -141,12 +142,15 @@ fn close_doc(
     edits: tauri::State<'_, edit::EditState>,
     live: tauri::State<'_, textedit::LiveAffine>,
     ocr: tauri::State<'_, ocr::OcrState>,
+    docx: tauri::State<'_, docx::DocxState>,
     doc: DocId,
 ) {
     ocr.cancel(doc);
     edits.closed(doc);
     live.forget(doc);
     state.engine.close(doc);
+    // After the engine lets go of its view file, so the file can go too.
+    docx.closed(doc);
 }
 
 /// Cancels queued renders for `doc` except those for the listed
@@ -211,8 +215,8 @@ pub fn run() {
     }
 
     let initial: InitialOpen = Arc::new(Mutex::new(None));
-    // Documents being written (.edoc) are opened by the writer, not PDFium.
-    if let Some(file) = args.file.as_ref().filter(|f| !is_writer_file(f)) {
+    // Documents being written (.edoc) and Word documents are opened by their own code, not PDFium.
+    if let Some(file) = args.file.as_ref().filter(|f| !is_writer_file(f) && !docx::is_docx_file(f)) {
         let (tx, rx) = std::sync::mpsc::channel();
         engine.open_with(file.clone(), None, move |r| {
             let _ = tx.send(r);
@@ -253,6 +257,7 @@ pub fn run() {
         .manage(ocr::OcrState::default())
         .manage(export::ExportState::default())
         .manage(writer::WriterState::default())
+        .manage(docx::DocxState::default())
         .manage(agent::host::AgentState::default())
         .manage(AppState { engine, args, initial, main_unix_ms, setup_unix_ms: setup_ms.clone() })
         .invoke_handler(tauri::generate_handler![
@@ -367,11 +372,23 @@ pub fn run() {
             agent::host::agent_tabs,
             agent::host::agent_file_exists,
             agent::direct::agent_find,
+            docx::docx_open,
+            docx::docx_status,
+            docx::docx_paragraphs,
+            docx::docx_set,
+            docx::docx_replace,
+            docx::docx_fields,
+            docx::docx_field_set,
+            docx::docx_undo,
+            docx::docx_redo,
+            docx::docx_save,
+            docx::docx_close,
         ])
         .setup(move |app| {
             *setup_ms_hook.lock().unwrap_or_else(|e| e.into_inner()) = unix_ms();
             if let Ok(dir) = state::data_dir(app.handle()) {
                 edit::set_recovery_dir(dir.join("recovery"));
+                docx::set_view_dir(dir.join("docx-view"));
             }
             // The window starts dark (tauri.conf.json); paint it light at
             // once if that is the saved theme, so it never flashes dark.

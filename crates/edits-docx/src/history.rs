@@ -75,6 +75,11 @@ impl DocxDoc {
         self.history.generation != self.history.saved
     }
 
+    /// A number that changes with every change, undo and redo: equal numbers, same document.
+    pub fn generation(&self) -> u64 {
+        self.history.generation
+    }
+
     /// The document as it is now has been saved.
     pub fn mark_saved(&mut self) {
         self.history.saved = self.history.generation;

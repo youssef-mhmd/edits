@@ -347,6 +347,9 @@ pub(crate) async fn with_session<R: Send + 'static>(
     f: impl FnOnce(&Engine, &mut Session) -> Result<R, String> + Send + 'static,
 ) -> Result<R, String> {
     use tauri::Manager;
+    if app.try_state::<crate::docx::DocxState>().is_some_and(|d| d.is_docx(doc)) {
+        return Err(crate::docx::NOT_PDF.into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<crate::AppState>();
         let edit = app.state::<EditState>();

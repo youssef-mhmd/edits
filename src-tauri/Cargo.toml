@@ -20,6 +20,7 @@ edits-edit.workspace = true
 edits-ocr.workspace = true
 edits-text.workspace = true
 edits-writer.workspace = true
+edits-docx.workspace = true
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tauri = { version = "2", features = [] }
