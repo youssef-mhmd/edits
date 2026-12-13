@@ -28,3 +28,10 @@ This product includes third-party software:
   licenses/paddleocr.txt.
 - ONNX Runtime (https://onnxruntime.ai), MIT, copyright Microsoft Corporation,
   with the notices in licenses/onnxruntime-ThirdPartyNotices.txt.
+- WordCraft (https://github.com/storytold/wordcraft) and its shared libraries
+  craft-libs (https://github.com/storytold/craft-libs), MIT OR Apache-2.0,
+  copyright the WordCraft contributors: reading, writing and laying out Word
+  (.docx) documents. Licences: licenses/wordcraft-MIT.txt,
+  licenses/wordcraft-APACHE.txt.
+- This software is based in part on the work of the Independent JPEG Group
+  (through jpeg-encoder, used by WordCraft).

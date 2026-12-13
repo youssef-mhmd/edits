@@ -1,0 +1,21 @@
+[package]
+name = "edits-docx"
+description = "Word documents for edits: read, fill, write and lay out .docx through WordCraft's libraries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+wordcraft-doc = { workspace = true }
+wordcraft-docx = { workspace = true }
+wordcraft-pdf = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+edits-core = { workspace = true }
+
+[lints]
+workspace = true

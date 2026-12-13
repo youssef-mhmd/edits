@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/edits-core", "crates/edits-edit", "crates/edits-text", "crates/edits-ocr", "crates/edits-writer", "crates/edits-bench", "src-tauri"]
+members = ["crates/edits-core", "crates/edits-edit", "crates/edits-text", "crates/edits-ocr", "crates/edits-writer", "crates/edits-docx", "crates/edits-bench", "src-tauri"]
 
 [workspace.package]
 version = "1.1.0"
 edition = "2024"
 license = "Apache-2.0"
-rust-version = "1.88"
+rust-version = "1.95"
 
 [workspace.dependencies]
 edits-core = { path = "crates/edits-core" }
@@ -14,6 +14,11 @@ edits-edit = { path = "crates/edits-edit" }
 edits-text = { path = "crates/edits-text" }
 edits-ocr = { path = "crates/edits-ocr" }
 edits-writer = { path = "crates/edits-writer" }
+edits-docx = { path = "crates/edits-docx" }
+# Word documents (M15): WordCraft's libraries (MIT OR Apache-2.0), pinned.
+wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
+wordcraft-docx = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
+wordcraft-pdf = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
 pdfium-render = { version = "0.9.6", default-features = false, features = ["pdfium_8125", "thread_safe"] }
 lopdf = { version = "0.47", default-features = false }
 thiserror = "2"
@@ -34,3 +39,8 @@ panic = "unwind"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# WordCraft writes PDFs with craft-libs' krilla: the same patch as its own workspace (the
+# rev it pins), so wordcraft-pdf builds as it does there.
+[patch.crates-io]
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "823197fcff9ec689f6e09abca9d6976f64f06f84" }
