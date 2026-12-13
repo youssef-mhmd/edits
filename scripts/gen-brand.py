@@ -145,7 +145,7 @@ def app_icon(small=False):
 write("app-icon.svg", app_icon())
 write("app-icon-small.svg", app_icon(small=True))
 
-# File icons: an upright page with a cobalt edge, the symbol above a band
+# File icons: an upright page whose edge has the file type's colour, the symbol above a band
 # with the file type, and the turned corner in the band's colour. The small
 # versions (16-32 px) have no letters, a heavier edge and a larger symbol.
 X, Y, W, H, C, R = 54, 16, 148, 224, 44, 10
@@ -162,7 +162,7 @@ def page_path(inset=0):
 
 def file_icon(text, colour, small=False):
     edge = 12 if small else 6
-    body = f'<path d="{page_path()}" fill="#fff" stroke="{COBALT}" stroke-width="{edge}" stroke-linejoin="round"/>'
+    body = f'<path d="{page_path()}" fill="#fff" stroke="{colour}" stroke-width="{edge}" stroke-linejoin="round"/>'
     body += f'<path d="M{X + W - C} {Y}L{X + W} {Y + C}H{X + W - C + 8}A8 8 0 0 1 {X + W - C} {Y + C - 8}Z" fill="{colour}"/>'
     if small:
         body += f'<path d="M{X} 168H{X + W}V216H{X}Z" fill="{colour}"/>'
