@@ -2,7 +2,7 @@
 and installer use:
 
     src-tauri/icons/icon.ico, 32x32.png, 128x128.png, 128x128@2x.png, icon.png
-    src-tauri/icons/pdf.ico          the icon Windows shows for PDF files
+    src-tauri/icons/pdf.ico, docx.ico, edoc.ico   the icons Windows shows for those files
 
 Sizes up to 32 px are drawn from the small cuts (*-small.svg). Rendering uses
 headless Chrome or Edge. icon.icns comes from `npx tauri icon brand/app-icon.png`.
@@ -91,11 +91,13 @@ def build(big, small, out_ico, tmp, keep=()):
 
 with tempfile.TemporaryDirectory() as tmp:
     app = build("app-icon.svg", "app-icon-small.svg", os.path.join(ICONS, "icon.ico"), tmp)
-    build("pdf-file.svg", "pdf-file-small.svg", os.path.join(ICONS, "pdf.ico"), tmp)
+    for ext in ("pdf", "docx", "edoc"):
+        build(f"{ext}-file.svg", f"{ext}-file-small.svg", os.path.join(ICONS, f"{ext}.ico"), tmp)
+        render(os.path.join(BRAND, f"{ext}-file.svg"), 256, os.path.join(BRAND, f"{ext}-file.png"), tmp)
+    shutil.copy(os.path.join(BRAND, "app-icon.svg"), os.path.join(ICONS, "source.svg"))
     shutil.copy(app[32], os.path.join(ICONS, "32x32.png"))
     shutil.copy(app[128], os.path.join(ICONS, "128x128.png"))
     for s, name in ((256, "128x128@2x.png"), (512, "icon.png"), (1024, os.path.join("..", "..", "brand", "app-icon.png"))):
         render(os.path.join(BRAND, "app-icon.svg"), s, os.path.join(ICONS, name), tmp)
-    render(os.path.join(BRAND, "pdf-file.svg"), 256, os.path.join(BRAND, "pdf-file.png"), tmp)
     render(os.path.join(BRAND, "symbol.svg"), 512, os.path.join(BRAND, "symbol.png"), tmp)
 print("icons written to", ICONS)
