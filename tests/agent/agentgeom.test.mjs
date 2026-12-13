@@ -2,7 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  centered,
   layoutToPoints,
+  marginSpan,
   pageSizes,
   rectToFractions,
   rectToPoints,
@@ -69,4 +71,19 @@ test("layout reports come back in points", () => {
     runs_over: [[0, 0, 306, 396]],
   });
   assert.equal("runs_over" in layoutToPoints(letter, { rect: [0, 0, 1, 1] }), false);
+});
+
+test("centred on the page and between margins", () => {
+  // A 100 pt box at x 72 on a Letter page: centred, its left edge is at 256.
+  const r = rectToFractions(letter, [72, 100, 172, 140]);
+  const c = rectToPoints(letter, centered(r, [0, 1]));
+  assert.ok(Math.abs(c[0] - 256) < 1e-6 && Math.abs(c[2] - 356) < 1e-6, String(c));
+  assert.equal(c[1], 100);
+  // Margins 50 left and 150 right: the middle is at (50 + 462) / 2 = 256.
+  const m = rectToPoints(letter, centered(r, marginSpan(letter, [50, 20, 150, 20], 72)));
+  assert.ok(Math.abs((m[0] + m[2]) / 2 - 256) < 1e-6, String(m));
+  // No margins: 72 on each side, the page's middle.
+  assert.deepEqual(marginSpan(letter, null, 72), [72 / 612, 1 - 72 / 612]);
+  // Margins wider than the page: the whole page.
+  assert.deepEqual(marginSpan(letter, [400, 0, 400, 0], 72), [0, 1]);
 });

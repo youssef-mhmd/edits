@@ -49,6 +49,89 @@ function handlersFor(h: AgentHost): Record<string, Handler> {
     ...contentTools(h),
     ...documentTabTools(h),
     ...writerTools(h),
+    batch: (a, ctx) => batch(h, a, ctx),
+  };
+}
+
+/** Tools `batch` takes (M14): edits of one document's content, no saves or page changes. Keep in step with tools.rs. */
+export const BATCHABLE = [
+  "annotate",
+  "annotation_update",
+  "annotation_remove",
+  "paragraph_set",
+  "item_add",
+  "item_set",
+  "items_set",
+  "object_set",
+  "link_set",
+  "field_set",
+  "scan_set",
+  "bookmark_edit",
+  "properties_set",
+  "sign",
+];
+const MAX_BATCH = 100;
+
+/**
+ * Several edits of one tab in one call, as one undo step (M14). They run in
+ * order in one turn of the edit queue, so nothing else comes between them;
+ * if one fails, those before it are taken back and the call fails.
+ */
+async function batch(h: AgentHost, a: Args, ctx: Ctx) {
+  const tab = a.tab as number;
+  const edits = a.edits;
+  if (!Array.isArray(edits) || !edits.length) throw new AgentError("`edits` must list {tool, args}");
+  if (edits.length > MAX_BATCH) throw new AgentError(`at most ${MAX_BATCH} edits in one batch`);
+  const list = edits.map((e, i) => {
+    const o = (e && typeof e === "object" ? e : {}) as { tool?: unknown; args?: unknown };
+    if (typeof o.tool !== "string" || !BATCHABLE.includes(o.tool))
+      throw new AgentError(`edits[${i}].tool must be one of ${BATCHABLE.join(", ")}`);
+    const args = (o.args ?? {}) as Args;
+    if (typeof args !== "object" || Array.isArray(args))
+      throw new AgentError(`edits[${i}].args must be an object`);
+    if (args.tab !== undefined && args.tab !== tab)
+      throw new AgentError(`edits[${i}]: a batch edits one tab; leave out \`tab\` or give ${tab}`);
+    return { tool: o.tool, args };
+  });
+  // The host's own keys (`_cwd`) go to every edit.
+  const own = Object.fromEntries(Object.entries(a).filter(([k]) => k.startsWith("_")));
+  const refuse = () => {
+    throw new AgentError("saves and rewrites cannot be in a batch");
+  };
+  const results = await h.batch(tab, async (edit) => {
+    const inner: AgentHost = {
+      ...h,
+      edit: (_id, fn) => edit(fn),
+      saveTab: refuse,
+      saveCopy: refuse,
+      rewrite: refuse,
+      batch: refuse,
+    };
+    const hs = handlersFor(inner);
+    const out: unknown[] = [];
+    for (const [i, e] of list.entries()) {
+      try {
+        out.push(await hs[e.tool]({ ...e.args, ...own, tab }, ctx));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new AgentError(`edits[${i}] (${e.tool}): ${msg}. Nothing in the batch was changed`);
+      }
+      ctx.progress(i + 1, list.length, e.tool);
+    }
+    return out;
+  });
+  // Each answer without the tab's state, which is given once, after all.
+  const bare = results.map((r) => {
+    if (!r || typeof r !== "object") return r;
+    const rest = { ...(r as Record<string, unknown>) };
+    for (const k of ["tab", "dirty", "can_undo", "can_redo"]) delete rest[k];
+    return rest;
+  });
+  const t = h.tabs().find((x) => x.id === tab);
+  return {
+    results: bare,
+    tab,
+    ...(t ? { dirty: t.dirty, can_undo: t.canUndo, can_redo: t.canRedo } : {}),
   };
 }
 
@@ -72,6 +155,8 @@ function callHost(h: AgentHost, id: number): AgentHost {
   return {
     ...h,
     saveTab: (tab, path) => h.saveTab(tab, path, turn()),
+    saveCopy: (tab, path) => h.saveCopy(tab, path, turn()),
+    batch: (tab, run) => h.batch(tab, run, turn()),
     edit: (tab, fn) => h.edit(tab, fn, turn()),
     rewrite: (tab, fn) => h.rewrite(tab, fn, turn()),
   };

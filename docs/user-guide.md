@@ -112,7 +112,11 @@ Lists the agent reads, such as a page's paragraphs or a form's fields, are short
 
 When an agent adds a text box, a table or a note, or rewrites a paragraph, edits tells it what was drawn: the box the text took, how many lines it has, whether a line was broken because it was too long, and how far it ran past the box it was given. A rewritten paragraph also says what other text it now runs over. The agent can ask for a box to grow to fit its text, or for the text to get smaller (down to 6 points) to fit the box.
 
-An agent can move or resize one item, or move a paragraph, without sending everything again. A moved paragraph keeps its lines and its font. It can also delete a paragraph or an item. Each move or delete is one step to undo.
+An agent can move or resize one item, or move a paragraph, without sending everything again. A moved paragraph keeps its lines and its font. It can also delete a paragraph or an item. Each move or delete is one step to undo. It can centre a text box, an item, a note or a paragraph across the page or between the margins. Documents made in edits have their own margins; for other files the margins are one inch (72 points) on each side.
+
+An agent can make many changes in one go, for example fill in twenty text boxes or rewrite several paragraphs. They are one step to undo. If one of them fails, none is made. It can find a paragraph or an item by its text, so it does not have to read the page again after saving. When it highlights several places at once, it can make one highlight for each, so you can remove them one by one.
+
+An agent can save a copy of a file under another name while the tab stays on the file you opened. It can also open a PNG or JPEG picture: edits makes a PDF of it next to the picture, with the same name, and opens that.
 
 While you are typing in a paragraph or text box, the agent's text edits are turned away, and it tries again once you finish. Replacing a file, such as saving over one that exists, needs the agent to ask for it.
 

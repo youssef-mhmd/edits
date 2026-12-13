@@ -6,7 +6,15 @@
     {"type": "paragraph", "content": [{"type": "text", "text": "This paragraph was written by an agent."}]},
     {"type": "bullet_list", "content": [{"type": "list_item", "content": [{"type": "paragraph", "content": [{"type": "text", "marks": [{"type": "strong"}], "text": "First point"}]}]}]}
   ]}}, "expect": {"json": {"dirty": true, "can_undo": true}}},
+  {"call": "writer_set", "args": {"tab": "${w.tab}", "doc": {"type": "doc", "content": [
+    {"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "تقرير الوكيل"}]},
+    {"type": "paragraph", "attrs": {"shade": "grey"}, "content": [{"type": "text", "text": "This paragraph was written by an agent."}]},
+    {"type": "bullet_list", "content": [{"type": "list_item", "content": [{"type": "paragraph", "content": [{"type": "text", "marks": [{"type": "strong"}], "text": "First point"}]}]}]}
+  ]}}, "expect": {"json": {"ignored": ["paragraph.shade"]}}},
   {"call": "writer_set", "args": {"tab": "${w.tab}", "doc": {"type": "doc", "content": [{"type": "blob"}]}}, "expect": {"error": "blob"}},
+  {"call": "writer_set", "args": {"tab": "${w.tab}", "doc": {"type": "doc", "content": [{"type": "code_block", "content": [{"type": "text", "text": "x", "marks": [{"type": "bold"}]}]}]}}, "expect": {"error": "mark \"bold\""}},
+  {"call": "writer_set", "args": {"tab": "${w.tab}", "doc": {"type": "doc", "content": [{"type": "code_block"}]}}, "expect": {"error": "Marks: strong"}},
+  {"call": "writer_get", "args": {"tab": "${w.tab}"}, "expect": {"json": {"marks": {"$contains": "font (family)"}}}},
   {"call": "writer_set", "args": {"tab": "${w.tab}", "doc": {"type": "doc", "content": [{"type": "text", "text": "loose"}]}}, "expect": {"error": "Invalid content"}},
   {"call": "writer_get", "args": {"tab": "${w.tab}"}, "expect": {"json": {"$contains": "تقرير الوكيل"}}},
   {"call": "writer_save", "args": {"tab": "${w.tab}"}, "expect": {"error": "path"}},

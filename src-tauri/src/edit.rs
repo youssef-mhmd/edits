@@ -156,7 +156,7 @@ pub struct LayoutView {
 }
 
 /// A user-space box (left, bottom, right, top) in page fractions.
-fn fraction_rect(engine: &Engine, doc: DocId, page: u32, r: [f32; 4]) -> Result<[f32; 4], String> {
+pub(crate) fn fraction_rect(engine: &Engine, doc: DocId, page: u32, r: [f32; 4]) -> Result<[f32; 4], String> {
     let f = engine
         .to_fractions(doc, page, vec![[r[0], r[1]], [r[2], r[3]], [r[0], r[3]], [r[2], r[1]]])
         .map_err(|e| e.to_string())?;
@@ -657,6 +657,26 @@ pub async fn edit_undo(app: tauri::AppHandle, doc: DocId) -> Result<Changed, Str
     .await
 }
 
+/// Starts a group of changes that undo as one step (agents' batch, M14).
+#[tauri::command]
+pub async fn edit_group_begin(app: tauri::AppHandle, doc: DocId) -> Result<(), String> {
+    with_session(app, doc, move |_, s| {
+        s.begin_group();
+        Ok(())
+    })
+    .await
+}
+
+/// Ends the group; with `keep` false its changes are taken back for good.
+#[tauri::command]
+pub async fn edit_group_end(app: tauri::AppHandle, doc: DocId, keep: bool) -> Result<Changed, String> {
+    with_session(app, doc, move |engine, s| {
+        let pages = s.end_group(keep).map_err(|e| e.to_string())?;
+        changed(engine, doc, s, pages, None)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn edit_redo(app: tauri::AppHandle, doc: DocId) -> Result<Changed, String> {
     with_session(app, doc, move |engine, s| {
@@ -686,6 +706,19 @@ pub async fn save_doc(app: tauri::AppHandle, doc: DocId, path: Option<String>) -
         s.take_redraw();
         saved_elsewhere(&before, s);
         engine.reload(doc, Some(target.clone())).map_err(|e| e.to_string())?;
+        Ok(Saved { status: s.status(), path: target.display().to_string(), ms: t.elapsed().as_secs_f64() * 1000.0 })
+    })
+    .await
+}
+
+/// Writes the document as it is now to `path`, a new file, and stays on its
+/// own file with its changes unsaved (Save a copy, agents M14).
+#[tauri::command]
+pub async fn save_copy(app: tauri::AppHandle, doc: DocId, path: String) -> Result<Saved, String> {
+    with_session(app, doc, move |_, s| {
+        let t = std::time::Instant::now();
+        let target = PathBuf::from(path);
+        s.save_copy(&target).map_err(|e| format!("could not save a copy to {}: {e}", target.display()))?;
         Ok(Saved { status: s.status(), path: target.display().to_string(), ms: t.elapsed().as_secs_f64() * 1000.0 })
     })
     .await

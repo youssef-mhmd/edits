@@ -78,3 +78,20 @@ export function layoutToPoints<D extends Drawn>(page: PageSize, d: D): D {
   if (d.runs_over) out.runs_over = d.runs_over.map(pts);
   return out;
 }
+
+/** `rect` (fractions) moved across so that it is in the middle of `span` (M14). */
+export function centered(rect: number[], span: [number, number]): number[] {
+  const dx = (span[0] + span[1]) / 2 - (rect[0] + rect[2]) / 2;
+  return [rect[0] + dx, rect[1], rect[2] + dx, rect[3]];
+}
+
+/**
+ * The left and right margins of `page` as fractions: `margins` (left, top,
+ * right, bottom, points) or `fallback` points on each side; the whole page
+ * when they leave no room.
+ */
+export function marginSpan(page: PageSize, margins: number[] | null, fallback: number): [number, number] {
+  const [l, r] = margins ? [margins[0], margins[2]] : [fallback, fallback];
+  const span: [number, number] = [l / page.w, 1 - r / page.w];
+  return span[1] > span[0] ? span : [0, 1];
+}

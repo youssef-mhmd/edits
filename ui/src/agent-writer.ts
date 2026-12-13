@@ -9,6 +9,8 @@ import {
   type Handler,
 } from "./agent-util";
 import type { Writer } from "./writer/writer";
+import { checkDoc, markNames, nodeNames, unknownMessage } from "./writer/check";
+import { schema } from "./writer/schema";
 
 function writerOf(h: AgentHost, a: Args): { id: number; w: Writer; path: string } {
   const tab = tabOf(h, a);
@@ -31,20 +33,32 @@ export function writerTools(h: AgentHost): Record<string, Handler> {
     writer_open: async (a) => state(h, await h.openWriter(edoc(pathArg(a)))),
     writer_get: async (a) => {
       const { id, w } = writerOf(h, a);
-      return { doc: w.content(), setup: w.setup, ...state(h, id) };
+      return {
+        doc: w.content(),
+        setup: w.setup,
+        nodes: nodeNames(schema),
+        marks: markNames(schema),
+        ...state(h, id),
+      };
     },
     writer_set: async (a) => {
       const { id, w } = writerOf(h, a);
       if (!a.doc || typeof a.doc !== "object")
         throw new AgentError("`doc` must be the document as writer_get gives it");
+      // Names checked first, so a wrong one is answered with the right ones.
+      const { unknown, ignored } = checkDoc(schema, a.doc);
+      if (unknown.length) throw new AgentError(unknownMessage(schema, unknown));
       try {
         w.setContent(a.doc);
       } catch (e) {
-        throw new AgentError(`the document does not fit: ${e instanceof Error ? e.message : String(e)}`);
+        throw new AgentError(
+          `the document does not fit: ${e instanceof Error ? e.message : String(e)}. ` +
+            `Nodes: ${nodeNames(schema).join("; ")}. Marks: ${markNames(schema).join("; ")}.`,
+        );
       }
       // Status follows the editor's next report.
       w.refreshStatus();
-      return state(h, id);
+      return { ...state(h, id), ...(ignored.length ? { ignored } : {}) };
     },
     writer_save: async (a) => {
       const { id, path: own } = writerOf(h, a);

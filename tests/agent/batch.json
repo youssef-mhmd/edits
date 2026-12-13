@@ -1,0 +1,38 @@
+[
+  {"copy": ["corpus/files/word/report-calibri.pdf", "b.pdf"]},
+  {"call": "open", "args": {"path": "b.pdf"}, "save": "a"},
+  {"call": "paragraphs", "args": {"tab": "${a.tab}", "page": 1}, "save": "p"},
+  {"call": "batch", "args": {"tab": "${a.tab}", "edits": [
+    {"tool": "paragraph_set", "args": {"page": 1, "find": "${p.paragraphs.0.text}", "text": "Batch title"}},
+    {"tool": "item_add", "args": {"page": 1, "type": "text", "rect": [72, 600, 272, 630], "text": "Grade: A"}},
+    {"tool": "item_add", "args": {"page": 1, "type": "text", "rect": [72, 640, 272, 670], "text": "Grade: B"}},
+    {"tool": "annotate", "args": {"page": 1, "kind": "square", "rect": [72, 700, 200, 760]}},
+    {"tool": "properties_set", "args": {"title": "Batched"}}
+  ]}, "save": "b",
+   "expect": {"json": {"results": {"$length": 5, "1": {"layout": {"lines": 1}}}, "dirty": true, "can_undo": true}}},
+  {"assert": "saved.b.results.every((r) => !(\"can_undo\" in r) && !(\"tab\" in r))", "label": "edit answers without the tab state"},
+  {"call": "items", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"json": {"items": {"$length": 2}}}},
+  {"call": "undo", "args": {"tab": "${a.tab}"}, "expect": {"json": {"can_undo": false, "can_redo": true}}},
+  {"call": "items", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"json": {"items": {"$length": 0}}}},
+  {"call": "annotations", "args": {"tab": "${a.tab}"}, "expect": {"json": {"$length": 0}}},
+  {"call": "paragraphs", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"json": {"paragraphs": {"0": {"text": "${p.paragraphs.0.text}"}}}}},
+  {"call": "redo", "args": {"tab": "${a.tab}"}, "expect": {"json": {"can_undo": true, "can_redo": false}}},
+  {"call": "paragraphs", "args": {"tab": "${a.tab}", "page": 1, "find": "batch title"}, "expect": {"json": {"paragraphs": {"$length": 1}}}},
+  {"call": "properties", "args": {"tab": "${a.tab}"}, "expect": {"json": {"title": "Batched"}}},
+
+  {"call": "batch", "args": {"tab": "${a.tab}", "edits": [
+    {"tool": "item_add", "args": {"page": 1, "type": "rect", "rect": [300, 300, 400, 400]}},
+    {"tool": "paragraph_set", "args": {"page": 1, "find": "zzz-not-there", "bold": true}}
+  ]}, "expect": {"error": "edits[1] (paragraph_set)"}},
+  {"call": "items", "args": {"tab": "${a.tab}", "page": 1}, "expect": {"json": {"items": {"$length": 2}}}},
+  {"call": "status", "args": {"tab": "${a.tab}"}, "expect": {"json": {"can_redo": false, "can_undo": true}}},
+  {"call": "undo", "args": {"tab": "${a.tab}"}, "expect": {"json": {"can_undo": false}}},
+  {"call": "redo", "args": {"tab": "${a.tab}"}},
+
+  {"call": "batch", "args": {"tab": "${a.tab}", "edits": [{"tool": "save", "args": {}}]}, "expect": {"error": "edits[0].tool"}},
+  {"call": "batch", "args": {"tab": "${a.tab}", "edits": [{"tool": "item_add", "args": {"page": 1}}]}, "expect": {"error": "edits[0] (item_add)"}},
+  {"call": "batch", "args": {"tab": "${a.tab}", "edits": [{"tool": "annotation_remove", "args": {"tab": 999, "id": 1}}]}, "expect": {"error": "one tab"}},
+  {"call": "batch", "args": {"tab": "${a.tab}", "edits": []}, "expect": {"error": "edits"}},
+  {"call": "page_image", "args": {"tab": "${a.tab}", "page": 1, "width": 800}, "shot": "batch"},
+  {"call": "close", "args": {"tab": "${a.tab}", "discard": true}}
+]

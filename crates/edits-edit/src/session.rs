@@ -231,6 +231,9 @@ pub struct Session {
     next_id: AnnotId,
     next_seq: u64,
     saved_at: u64,
+    /// An open group of changes that undo as one step (agents' batch, M14):
+    /// `Some(None)` before its first change, then the step's number.
+    group: Option<Option<u64>>,
     /// Objects new annotations got in the last update built.
     assigned: HashMap<AnnotId, Ref>,
     /// The update to append to the base; None when there is nothing to save.
@@ -321,6 +324,7 @@ impl Session {
             next_id: 0,
             next_seq: 0,
             saved_at: 0,
+            group: None,
             assigned: HashMap::new(),
             tail: None,
             base_pages: n,
@@ -581,9 +585,37 @@ impl Session {
 
     fn push(&mut self, c: Command) {
         self.drop_live();
-        self.next_seq += 1;
-        self.undo.push((self.next_seq, c));
+        match self.group {
+            // In an open group whose step is still the last: the same step.
+            Some(Some(seq)) if self.undo.last().is_some_and(|u| u.0 == seq) => self.undo.push((seq, c)),
+            _ => {
+                self.next_seq += 1;
+                self.undo.push((self.next_seq, c));
+                if let Some(g) = &mut self.group {
+                    *g = Some(self.next_seq);
+                }
+            }
+        }
         self.redo.clear();
+    }
+
+    /// Starts a group: the changes until `end_group` are one undo step
+    /// (agents' batch, M14).
+    pub fn begin_group(&mut self) {
+        self.group = Some(None);
+    }
+
+    /// Ends the group `begin_group` started. With `keep` false its changes
+    /// are taken back and cannot be redone (a batch that failed part way);
+    /// returns the pages to draw again.
+    pub fn end_group(&mut self, keep: bool) -> Result<Vec<u32>, EditError> {
+        let Some(Some(seq)) = self.group.take() else { return Ok(Vec::new()) };
+        if keep || self.undo.last().is_none_or(|u| u.0 != seq) {
+            return Ok(Vec::new());
+        }
+        let pages = self.undo()?;
+        self.redo.retain(|r| r.0 != seq);
+        Ok(pages)
     }
 
     /// Adds an annotation; returns its id and the page to draw again.
@@ -641,20 +673,33 @@ impl Session {
     }
 
     /// Undoes the last command; returns the pages to draw again.
+    /// A step is every command with the same number (a group's are many).
     pub fn undo(&mut self) -> Result<Vec<u32>, EditError> {
-        let Some((seq, c)) = self.undo.pop() else { return self.closed_live() };
+        let Some(&(seq, _)) = self.undo.last() else { return self.closed_live() };
         self.drop_live();
-        self.redo.push((seq, c));
-        let keys = self.apply(c, true);
+        let mut keys = Vec::new();
+        while let Some(&(s, c)) = self.undo.last()
+            && s == seq
+        {
+            self.undo.pop();
+            self.redo.push((s, c));
+            keys.extend(self.apply(c, true));
+        }
         self.rebuild()?;
         Ok(self.indexes(&keys))
     }
 
     pub fn redo(&mut self) -> Result<Vec<u32>, EditError> {
-        let Some((seq, c)) = self.redo.pop() else { return self.closed_live() };
+        let Some(&(seq, _)) = self.redo.last() else { return self.closed_live() };
         self.drop_live();
-        self.undo.push((seq, c));
-        let keys = self.apply(c, false);
+        let mut keys = Vec::new();
+        while let Some(&(s, c)) = self.redo.last()
+            && s == seq
+        {
+            self.redo.pop();
+            self.undo.push((s, c));
+            keys.extend(self.apply(c, false));
+        }
         self.rebuild()?;
         Ok(self.indexes(&keys))
     }
@@ -791,13 +836,40 @@ impl Session {
         Ok(len)
     }
 
+    /// Writes the document as it is now to `target`, a file other than its
+    /// own, and goes on working on its own file (Save a copy, agents M14):
+    /// the session, its history and what is unsaved are unchanged. A
+    /// paragraph open for typing is left out, as a save would. Returns the
+    /// bytes written.
+    pub fn save_copy(&self, target: &Path) -> Result<u64, EditError> {
+        if same_file(target, &self.path) {
+            return Err(EditError::Pages("a copy cannot replace the document's own file: save it instead".into()));
+        }
+        let (mut objects, _) = self.objects_for(self.order(), false)?;
+        let info = self.info_objects(&mut objects);
+        let tail =
+            if objects.is_empty() { None } else { Some(Arc::new(write::update_with_info(&self.base, &objects, info))) };
+        if self.pages_changed()
+            && self.drops_base_pages()
+            && let Ok(len) = self.write_whole(tail.clone().unwrap_or_default(), target)
+        {
+            return Ok(len);
+        }
+        self.append_tail(tail.as_deref().map(Vec::as_slice), target)
+    }
+
     /// Writes base plus update to `target` through a temporary file.
     fn append_to(&self, target: &Path) -> Result<u64, EditError> {
+        self.append_tail(self.tail.as_deref().map(Vec::as_slice), target)
+    }
+
+    /// Writes base plus `tail` to `target` through a temporary file.
+    fn append_tail(&self, tail: Option<&[u8]>, target: &Path) -> Result<u64, EditError> {
         let tmp = temp_path_for(target);
         let result = (|| -> Result<u64, EditError> {
             std::fs::copy(&self.path, &tmp)?;
             let mut f = std::fs::OpenOptions::new().append(true).open(&tmp)?;
-            if let Some(t) = &self.tail {
+            if let Some(t) = tail {
                 f.write_all(t)?;
             }
             f.sync_all()?;
@@ -818,6 +890,14 @@ fn pages_of(p: &[u32]) -> Vec<u32> {
     v.sort_unstable();
     v.dedup();
     v
+}
+
+/// True if `a` and `b` name the same file (either may not exist yet).
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
 }
 
 /// Where a save of `path` is written before it replaces `path`, so a crash
@@ -1194,6 +1274,84 @@ mod tests {
         s2.import(0).unwrap();
         assert_eq!(s2.list(0).len(), 1);
         assert_eq!(s2.list(0)[0].annot.rect[0], 10.0);
+    }
+
+    #[test]
+    fn a_group_is_one_undo_step_and_a_failed_one_leaves_nothing() {
+        let path = temp_pdf("group.pdf");
+        let mut s = Session::open(&path).unwrap();
+        let (before, _) = s.add(highlight()).unwrap();
+        s.begin_group();
+        let (a, _) = s.add(highlight()).unwrap();
+        let mut moved = s.get(a).unwrap().clone();
+        moved.translate(5.0, 0.0);
+        s.change(a, moved).unwrap();
+        s.duplicate_pages(&[0]).unwrap();
+        s.end_group(true).unwrap();
+        // The file's own square and two highlights.
+        assert_eq!(s.page_keys().len(), 2);
+        assert_eq!(seen(&s).len(), 3);
+        // One undo takes the whole group; the change before it stays.
+        s.undo().unwrap();
+        assert_eq!(s.page_keys().len(), 1);
+        assert_eq!(seen(&s).len(), 2);
+        assert!(s.get(before).is_some() && s.status().can_undo);
+        // One redo brings all of it back, in order.
+        s.redo().unwrap();
+        assert_eq!(s.page_keys().len(), 2);
+        let x0 = highlight().rect[0] + 5.0;
+        assert!(seen(&s).iter().any(|x| (x.rect[0] - x0).abs() < 1e-3), "the move came back");
+        assert!(!s.status().can_redo);
+        // A change after the group is its own step.
+        s.add(highlight()).unwrap();
+        s.undo().unwrap();
+        assert_eq!(s.page_keys().len(), 2);
+        // A group given up: its changes go, and redo cannot bring them back.
+        let at = s.status();
+        s.begin_group();
+        s.add(highlight()).unwrap();
+        s.delete_pages(&[1]).unwrap();
+        let pages = s.end_group(false).unwrap();
+        assert!(!pages.is_empty());
+        assert_eq!(s.page_keys().len(), 2);
+        assert!(!s.status().can_redo && s.status().can_undo == at.can_undo);
+        // An empty group changes nothing.
+        s.begin_group();
+        assert!(s.end_group(false).unwrap().is_empty());
+        assert_eq!(s.page_keys().len(), 2);
+    }
+
+    #[test]
+    fn a_copy_leaves_the_session_on_its_own_file() {
+        let path = temp_pdf("copy-src.pdf");
+        let copy = path.with_file_name("copy-out.pdf");
+        let _ = std::fs::remove_file(&copy);
+        let original = std::fs::read(&path).unwrap();
+        let mut s = Session::open(&path).unwrap();
+        s.add(highlight()).unwrap();
+        let before = s.status();
+        s.save_copy(&copy).unwrap();
+        // The copy has the change; the session and its own file do not move.
+        let c = Session::open(&copy).unwrap();
+        assert_eq!(seen(&c).len(), 2, "the copy has the highlight");
+        assert_eq!(s.path(), path.as_path());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let after = s.status();
+        assert!(after.dirty && after.can_undo == before.can_undo);
+        assert_eq!(seen(&s).len(), 2);
+        // Its own file is refused.
+        assert!(s.save_copy(&path).is_err());
+        // Deleted pages: the copy is written whole and has one page fewer.
+        let two = path.with_file_name("copy-two.pdf");
+        let mut src = Session::open(&path).unwrap();
+        src.duplicate_pages(&[0]).unwrap();
+        src.save(&two).unwrap();
+        let mut t = Session::open(&two).unwrap();
+        t.delete_pages(&[0]).unwrap();
+        let out = two.with_file_name("copy-one.pdf");
+        t.save_copy(&out).unwrap();
+        assert_eq!(PdfFile::open(std::fs::read(&out).unwrap()).unwrap().pages().unwrap().len(), 1);
+        assert_eq!(PdfFile::open(std::fs::read(&two).unwrap()).unwrap().pages().unwrap().len(), 2);
     }
 
     #[test]

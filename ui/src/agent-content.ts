@@ -6,6 +6,7 @@ import {
   itemsPage,
   itemsSet,
   linkSet,
+  paragraphsPage,
   objectSet,
   paragraphJoin,
   paragraphSet,
@@ -21,6 +22,8 @@ import {
 } from "./api";
 import {
   AgentError,
+  centered,
+  centerSpan,
   color,
   fitArg,
   notEditing,
@@ -34,6 +37,7 @@ import {
   type Handler,
 } from "./agent-util";
 import { layoutToPoints, rectToPoints } from "./agentgeom";
+import { itemText, pickByText } from "./agentfind";
 import type { Viewer } from "./viewer";
 
 const STYLE: TextStyle = {
@@ -126,6 +130,31 @@ function moveArg(a: Args): [number, number] | null {
   return [m[0], m[1]];
 }
 
+/** An optional `occurrence` (from 1). */
+function occurrenceArg(a: Args): number | undefined {
+  return a.occurrence === undefined || a.occurrence === null ? undefined : (a.occurrence as number);
+}
+
+/** A paragraph's id: `id`, or the paragraph on the page with the text `find` (M14). */
+async function paragraphId(v: Viewer, page: number, a: Args): Promise<string> {
+  if (typeof a.id === "string" && a.id) return a.id;
+  if (typeof a.find !== "string")
+    throw new AgentError("give the paragraph's `id` (see paragraphs) or `find`: its text");
+  const list = await paragraphsPage(v.info.doc, page);
+  try {
+    return pickByText(
+      list,
+      (p) => p.text,
+      (p) => p.id,
+      a.find,
+      "paragraph",
+      occurrenceArg(a),
+    ).id;
+  } catch (e) {
+    throw new AgentError(`page ${page + 1}: ${(e as Error).message}`);
+  }
+}
+
 /** Bookmark path from the agent (positions from 1) as indexes. */
 function bpath(a: Args, key: string): number[] {
   const p = a[key];
@@ -162,9 +191,10 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       const size = v.info.pages[page];
       const move = moveArg(a);
       const shift: [number, number] | null = move ? [move[0] / size.w, move[1] / size.h] : null;
-      if (text === null && !hasStyle && !shift)
+      const center = await centerSpan(v, page, a);
+      if (text === null && !hasStyle && !shift && !center)
         throw new AgentError(
-          "give `text`, `move`, `delete` or a style (family, bold, italic, size, color, align, script)",
+          "give `text`, `move`, `center`, `delete` or a style (family, bold, italic, size, color, align, script)",
         );
       let range: [number, number] | null = null;
       if (a.start !== undefined || a.end !== undefined) {
@@ -179,10 +209,15 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
         if (!hasStyle) throw new AgentError("`start` and `end` need a style to apply");
         range = [s as number, e as number];
       }
+      const id = await paragraphId(v, page, a);
       const c = await h.edit(tab.id, (doc) =>
-        paragraphSet(doc, page, String(a.id), text, hasStyle ? style : null, range, true, shift),
+        paragraphSet(doc, page, id, text, hasStyle ? style : null, range, true, shift, center),
       );
-      return { ...(c.layout ? { layout: layoutToPoints(size, c.layout) } : {}), ...status(tab.id, c) };
+      return {
+        ...(a.id === undefined ? { id } : {}),
+        ...(c.layout ? { layout: layoutToPoints(size, c.layout) } : {}),
+        ...status(tab.id, c),
+      };
     },
     paragraph_split: async (a) => {
       const { tab, v } = viewerOf(h, a);
@@ -285,7 +320,8 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       const { tab, v } = viewerOf(h, a);
       notEditing(v);
       const page = pageIndex(v, a);
-      const rect = rectFr(v, page, a.rect);
+      const span = await centerSpan(v, page, a);
+      const rect = span ? centered(rectFr(v, page, a.rect), span) : rectFr(v, page, a.rect);
       const fit = fitArg(a);
       if (fit && a.type !== "text" && a.type !== "table")
         throw new AgentError("`fit` is for text and table items only");
@@ -309,10 +345,28 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       const { tab, v } = viewerOf(h, a);
       notEditing(v);
       const page = pageIndex(v, a);
-      const id = a.id as number;
       const fit = fitArg(a);
-      const it = (await itemsPage(v.info.doc, page)).find((x) => x.id === id);
-      if (!it) throw new AgentError(`there is no item ${id} on page ${page + 1}; see items`);
+      const all = await itemsPage(v.info.doc, page);
+      let it: ItemView | undefined;
+      if (typeof a.id === "number") {
+        it = all.find((x) => x.id === a.id);
+        if (!it) throw new AgentError(`there is no item ${a.id} on page ${page + 1}; see items`);
+      } else if (typeof a.find === "string") {
+        // By its text (M14): text boxes and tables.
+        try {
+          it = pickByText(
+            all,
+            (x) => itemText(x.kind),
+            (x) => x.id,
+            a.find,
+            "item",
+            occurrenceArg(a),
+          );
+        } catch (e) {
+          throw new AgentError(`page ${page + 1}: ${(e as Error).message}`);
+        }
+      } else throw new AgentError("give the item's `id` (see items) or `find`: its text");
+      const id = it.id;
       if (fit && it.kind.type !== "text" && it.kind.type !== "table")
         throw new AgentError("`fit` is for text and table items only");
       if (a.delete === true) {
@@ -329,8 +383,10 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
           rect[2] + move[0] / size.w,
           rect[3] + move[1] / size.h,
         ];
-      if (a.rect === undefined && !move)
-        throw new AgentError("give `rect` (a new box), `move` ([dx, dy] points) or `delete: true`");
+      const span = await centerSpan(v, page, a);
+      if (span) rect = centered(rect, span);
+      if (a.rect === undefined && !move && !span)
+        throw new AgentError("give `rect` (a new box), `move` ([dx, dy] points), `center` or `delete: true`");
       const c = (await h.edit(tab.id, (doc) => itemSet(doc, page, id, rect, fit ?? null))) as ItemsChanged;
       const made = c.items.find((x) => x.id === id);
       return {

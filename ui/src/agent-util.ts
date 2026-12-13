@@ -3,8 +3,9 @@
  * gives handlers, and checks for agents' arguments.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { OcrOptions, Saved, Changed, Fit } from "./api";
-import { rectToFractions, toFractions } from "./agentgeom";
+import { docMargins, type OcrOptions, type Saved, type Changed, type Fit } from "./api";
+import { marginSpan, rectToFractions, toFractions } from "./agentgeom";
+export { centered } from "./agentgeom";
 import type { Viewer } from "./viewer";
 import type { Writer } from "./writer/writer";
 
@@ -51,6 +52,8 @@ export interface AgentHost {
   closeTab(id: number, discard: boolean): Promise<void>;
   /** Saves after the edits before it. `gate` (see `edit`) runs first. */
   saveTab(id: number, path: string | null, gate?: Gate): Promise<void>;
+  /** Writes a copy to `path` after the edits before it; the tab stays on its own file (M14). */
+  saveCopy(id: number, path: string, gate?: Gate): Promise<void>;
   activate(id: number): Promise<void>;
   /**
    * Runs an edit after the ones before it and shows its result. When its turn
@@ -58,6 +61,16 @@ export interface AgentHost {
    * and the edit is refused while the reader is editing text on that tab.
    */
   edit(id: number, fn: (doc: number) => Promise<Changed>, gate?: Gate): Promise<Changed>;
+  /**
+   * Runs `run` as one turn of the edit queue (agents' batch, M14): the edits
+   * it makes with the `edit` it is given are one undo step, and when it
+   * throws they are taken back. `gate` runs first, as for `edit`.
+   */
+  batch<T>(
+    id: number,
+    run: (edit: (fn: (doc: number) => Promise<Changed>) => Promise<Changed>) => Promise<T>,
+    gate?: Gate,
+  ): Promise<T>;
   /** After undo or redo: fields and bookmarks read again. */
   afterHistory(id: number): void;
   /** The author name for new comments. */
@@ -182,6 +195,23 @@ export function color(args: Args, key: string, fallback: number[]): number[] {
   if (!Array.isArray(c) || c.length !== 3 || !c.every((x) => typeof x === "number" && x >= 0 && x <= 1))
     throw new AgentError(`\`${key}\` must be [r, g, b] with each from 0 to 1`);
   return c as number[];
+}
+
+/** Margins of documents edits did not make (points): one inch on each side. */
+export const DEFAULT_MARGIN = 72;
+
+/**
+ * An optional `center` (M14): "page" or "margins". Gives the left and right
+ * edges to centre between on page index `page`, as page fractions: the
+ * page's, or its margins (the document's own, from new_document, else
+ * `DEFAULT_MARGIN`).
+ */
+export async function centerSpan(v: Viewer, page: number, a: Args): Promise<[number, number] | null> {
+  const c = a.center;
+  if (c === undefined || c === null) return null;
+  if (c !== "page" && c !== "margins") throw new AgentError("`center` must be page or margins");
+  if (c === "page") return [0, 1];
+  return marginSpan(v.info.pages[page], await docMargins(v.info.doc), DEFAULT_MARGIN);
 }
 
 /** An optional `fit`: "grow" or "shrink" (M14). */

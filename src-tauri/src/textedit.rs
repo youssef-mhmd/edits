@@ -245,7 +245,8 @@ pub async fn scan_set(
 /// Gives paragraph `id` on `page` new text, a new look, or both (one undo
 /// step). With `range` (UTF-16 start and end in the new text), the look
 /// changes only there; alignment is always the paragraph's. `shift` moves
-/// the whole paragraph, in page fractions as shown (agents, M14).
+/// the whole paragraph, in page fractions as shown; `center` centres it
+/// between two edges as shown, left and right in page fractions (agents, M14).
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn paragraph_set(
@@ -258,17 +259,31 @@ pub async fn paragraph_set(
     range: Option<[u32; 2]>,
     report: Option<bool>,
     shift: Option<[f32; 2]>,
+    center: Option<[f32; 2]>,
 ) -> Result<Changed, String> {
     with_session(app, doc, move |engine, s| {
-        // A move as shown (page fractions) is made a move in user space.
-        let style = match shift.filter(|d| d.iter().all(|v| v.is_finite()) && *d != [0.0; 2]) {
-            Some([dx, dy]) => {
-                let u = engine.to_user_space(doc, page, vec![[0.0, 0.0], [dx, dy]]).map_err(|e| e.to_string())?;
-                let d = [u[1][0] - u[0][0], u[1][1] - u[0][1]];
-                Some(StylePatch { shift: Some(d), ..style.unwrap_or_default() })
-            }
+        // A move as shown (page fractions) made a move in user space.
+        let user_shift = |[dx, dy]: [f32; 2]| -> Result<[f32; 2], String> {
+            let u = engine.to_user_space(doc, page, vec![[0.0, 0.0], [dx, dy]]).map_err(|e| e.to_string())?;
+            Ok([u[1][0] - u[0][0], u[1][1] - u[0][1]])
+        };
+        let mut style = match shift.filter(|d| d.iter().all(|v| v.is_finite()) && *d != [0.0; 2]) {
+            Some(d) => Some(StylePatch { shift: Some(user_shift(d)?), ..style.unwrap_or_default() }),
             None => style,
         };
+        // Centred between `center`'s left and right edges as shown: its lines
+        // centred (unless an alignment is given), then the whole paragraph
+        // moved so that the box its lines take is in the middle.
+        if let Some([l, r]) = center.filter(|c| c.iter().all(|v| v.is_finite()) && c[1] > c[0]) {
+            let mut st = style.unwrap_or_default();
+            st.align.get_or_insert_with(|| "center".into());
+            let b = s.paragraph_box(page, &id, text.as_deref(), Some(&st)).map_err(|e| e.to_string())?;
+            let f = crate::edit::fraction_rect(engine, doc, page, b)?;
+            let [dx, dy] = user_shift([(l + r) / 2.0 - (f[0] + f[2]) / 2.0, 0.0])?;
+            let [x, y] = st.shift.unwrap_or([0.0; 2]);
+            st.shift = Some([x + dx, y + dy]);
+            style = Some(st);
+        }
         match (style, range) {
             (Some(style), Some([a, b])) => s.set_paragraph_range(page, &id, text.as_deref(), &style, Some((a, b))),
             (None, Some(_)) => return Err("a range needs a style to apply".to_string()),

@@ -85,9 +85,16 @@ static CATALOG: &[Tool] = &[
         "open",
         Front,
         false,
-        "Opens a PDF or .edoc in a new tab; returns its tab id, page count and page size (points), and sizes per run of pages when they vary. silent: read only, no tab.",
+        "Opens a PDF, .edoc or picture in a new tab; returns its tab id, page count and page size (points), and sizes per run of pages when they vary. silent: read only, no tab.",
         [
-            ("path", "string", true, "File path; relative paths are from the agent's folder."),
+            (
+                "path",
+                "string",
+                true,
+                "File path; relative paths are from the agent's folder. A PNG or JPEG is first made a one-page PDF beside it with the same name (answered as made)."
+            ),
+            ("pdf_path", "string", false, "Pictures: where the PDF goes instead."),
+            ("overwrite", "boolean", false, "Pictures: allow replacing an existing PDF."),
             ("password", "string", false, "Password for a protected file."),
             (
                 "silent",
@@ -101,7 +108,7 @@ static CATALOG: &[Tool] = &[
         "new_document",
         Front,
         true,
-        "Creates a new PDF of blank pages at path and opens it in a new tab.",
+        "Creates a new PDF of blank pages at path and opens it in a new tab; answers as open does.",
         [
             ("path", "string", true, "Where to save the new file."),
             ("size", "enum:a4|a5|a3|letter|legal", false, "Page size (default a4)."),
@@ -122,10 +129,16 @@ static CATALOG: &[Tool] = &[
         "save",
         Front,
         true,
-        "Saves a tab to its own file, or to path (Save As).",
+        "Saves a tab to its own file, or to path (Save As: the tab moves to path), or a copy to path (the tab stays).",
         [
             TAB,
             ("path", "string", false, "Save to this file instead."),
+            (
+                "copy",
+                "boolean",
+                false,
+                "With path: write a copy there; the tab stays on its own file and its changes stay unsaved."
+            ),
             ("overwrite", "boolean", false, "Allow replacing an existing file at path."),
         ]
     ),
@@ -207,7 +220,7 @@ static CATALOG: &[Tool] = &[
         Rust,
         false,
         "A page's paragraphs: id, text, box, lines, style, and spans (looks of parts of the text, UTF-16 ranges) when it has several. Ids are for paragraph_set.",
-        [TAB, PAGE, FULL]
+        [TAB, PAGE, ("find", "string", false, "Only paragraphs with this text (case and spaces aside)."), FULL]
     ),
     tool!(
         "objects",
@@ -253,6 +266,12 @@ static CATALOG: &[Tool] = &[
             ("occurrence", "integer", false, "Which match, from 1 (default 1)."),
             ("all", "boolean", false, "Every match on the page."),
             ("rects", "array<array<number>>", false, "Markup boxes [x0, y0, x1, y1] in points, one per line."),
+            (
+                "each",
+                "boolean",
+                false,
+                "With rects: one annotation per box, each removable alone (default: one annotation for all, as for one passage over several lines)."
+            ),
             ("rect", "array<number>", false, "The box [x0, y0, x1, y1] in points (note: its top left)."),
             ("line", "array<number>", false, "A line's ends [x1, y1, x2, y2] in points."),
             ("ink", "array<array<array<number>>>", false, "Freehand strokes: lists of [x, y] points."),
@@ -261,7 +280,12 @@ static CATALOG: &[Tool] = &[
             ("opacity", "number", false, "0 to 1."),
             ("width", "number", false, "Line width in points."),
             ("arrow", "boolean", false, "An arrow head on a line."),
-            ("contents", "string", false, "The note's or text box's text."),
+            (
+                "contents",
+                "string",
+                false,
+                "The note's or text box's text. Taken literally: no HTML entities or markup (write & not &amp;)."
+            ),
             ("font_size", "number", false, "Text size in points."),
             ("label", "string", false, "A stamp's word (default APPROVED)."),
             (
@@ -271,6 +295,12 @@ static CATALOG: &[Tool] = &[
                 "freetext: grow (the box grows; reported as grew, not overflow) or shrink (smaller text, down to 6 pt, to fit the box's height)."
             ),
             ("image_path", "string", false, "A picture stamp: PNG or JPEG file."),
+            (
+                "center",
+                "enum:page|margins",
+                false,
+                "freetext, square, circle, stamp: centre the box across the page or between the margins (the document's own, else 72 pt each side)."
+            ),
         ]
     ),
     tool!(
@@ -287,8 +317,14 @@ static CATALOG: &[Tool] = &[
             ("fill", "array<number>", false, "Fill [r, g, b]."),
             ("width", "number", false, "Line width in points."),
             ("opacity", "number", false, "0 to 1."),
-            ("contents", "string", false, "New text."),
+            ("contents", "string", false, "New text. Taken literally: no HTML entities or markup (write & not &amp;)."),
             ("font_size", "number", false, "Text size in points."),
+            (
+                "center",
+                "enum:page|margins",
+                false,
+                "Centre it across the page, or between the margins (the document's own, else 72 pt each side); moves it sideways only."
+            ),
         ]
     ),
     tool!(
@@ -430,7 +466,12 @@ static CATALOG: &[Tool] = &[
         [
             TAB,
             ("field", "string", true, "The field's name."),
-            ("value", "any", true, "Text; true or false; a radio state; a choice or list of choices."),
+            (
+                "value",
+                "any",
+                true,
+                "Text (taken literally); true or false; a radio state; a choice or list of choices."
+            ),
         ]
     ),
     tool!("flatten", Front, true, "Makes form fields and comments part of the pages (no longer editable).", [TAB]),
@@ -452,22 +493,35 @@ static CATALOG: &[Tool] = &[
         "paragraph_set",
         Front,
         false,
-        "Rewrites, restyles, moves or deletes a paragraph (ids from paragraphs). One undo step. Answers with layout, as item_add, and runs_over: boxes of other content its lines cover.",
+        "Rewrites, restyles, moves or deletes a paragraph (id from paragraphs, or find by text). One undo step. Answers with layout, as item_add, and runs_over: boxes of other content its lines cover.",
         [
             TAB,
             PAGE,
-            ("id", "string", true, "Paragraph id."),
+            ("id", "string", false, "Paragraph id (ids change when the file is saved: find does not)."),
+            (
+                "find",
+                "string",
+                false,
+                "Or the paragraph's text, or a part only it has (case and spaces aside); answers with its id."
+            ),
+            ("occurrence", "integer", false, "With find: which of the paragraphs that have it, from 1."),
             (
                 "text",
                 "string",
                 false,
-                "The new text (lines wrap by themselves). layout.overflow: how far it now runs below or wider than before."
+                "The new text (lines wrap by themselves). layout.overflow: how far it now runs below or wider than before. Taken literally: no HTML entities or markup (write & not &amp;)."
             ),
             (
                 "move",
                 "array<number>",
                 false,
                 "Move the whole paragraph by [dx, dy] points (x right, y down); its lines and line breaks stay as they are."
+            ),
+            (
+                "center",
+                "enum:page|margins",
+                false,
+                "Centre its lines across the page, or between the margins (the document's own, else 72 pt each side); sets align center unless align is given."
             ),
             ("delete", "boolean", false, "Delete the paragraph's text (the same as text \"\"); undo brings it back."),
             ("family", "string", false, "Font family (see fonts)."),
@@ -510,7 +564,17 @@ static CATALOG: &[Tool] = &[
         Front,
         false,
         "Corrects a recognised line on a scanned page (paragraphs with scan true).",
-        [TAB, PAGE, ("id", "string", true, "Paragraph id."), ("text", "string", true, "The right text."),]
+        [
+            TAB,
+            PAGE,
+            ("id", "string", true, "Paragraph id."),
+            (
+                "text",
+                "string",
+                true,
+                "The right text. Taken literally: no HTML entities or markup (write & not &amp;)."
+            ),
+        ]
     ),
     tool!(
         "object_set",
@@ -568,10 +632,15 @@ static CATALOG: &[Tool] = &[
             PAGE,
             ("type", "enum:text|image|rect|ellipse|line|arrow|table", true, "What to add."),
             ("rect", "array<number>", true, "Its box [x0, y0, x1, y1] in points (a line goes corner to corner)."),
-            ("text", "string", false, "text: the text."),
+            (
+                "text",
+                "string",
+                false,
+                "text: the text; \\n starts a new line. Taken literally: no HTML entities or markup (write & not &amp;)."
+            ),
             ("style", "object", false, "text, table: {font, bold, italic, size, color, align, rtl, line_height}."),
             ("path", "string", false, "image: a PNG or JPEG file."),
-            ("cells", "array<array<string>>", false, "table: rows of cells."),
+            ("cells", "array<array<string>>", false, "table: rows of cells, taken literally."),
             ("widths", "array<number>", false, "table: column widths in points."),
             ("heights", "array<number>", false, "table: row heights in points."),
             ("header", "boolean", false, "table: shade the first row (default true)."),
@@ -587,6 +656,12 @@ static CATALOG: &[Tool] = &[
                 false,
                 "text, table: grow (reported as grew, not overflow) or shrink (smaller text, down to 6 pt, to fit rect's height)."
             ),
+            (
+                "center",
+                "enum:page|margins",
+                false,
+                "Centre it across the page, or between the margins (the document's own, else 72 pt each side); moves it sideways only."
+            ),
         ]
     ),
     tool!(
@@ -597,10 +672,23 @@ static CATALOG: &[Tool] = &[
         [
             TAB,
             PAGE,
-            ("id", "integer", true, "Item id."),
+            ("id", "integer", false, "Item id."),
+            (
+                "find",
+                "string",
+                false,
+                "Or a text box's or table's text, or a part only it has (case and spaces aside)."
+            ),
+            ("occurrence", "integer", false, "With find: which of the items that have it, from 1."),
             ("rect", "array<number>", false, "Its new box [x0, y0, x1, y1] in points."),
             ("move", "array<number>", false, "Or move it by [dx, dy] points (x right, y down); with rect, from rect."),
             ("fit", "enum:grow|shrink", false, "text, table: as in item_add."),
+            (
+                "center",
+                "enum:page|margins",
+                false,
+                "Centre it across the page, or between the margins (the document's own, else 72 pt each side); moves it sideways only."
+            ),
             ("delete", "boolean", false, "Delete the item."),
         ]
     ),
@@ -617,6 +705,21 @@ static CATALOG: &[Tool] = &[
                 "array<object>",
                 true,
                 "The items: {id, rect, group, kind, fit}; id 0 for new ones; fit grow or shrink as in item_add."
+            ),
+        ]
+    ),
+    tool!(
+        "batch",
+        Front,
+        true,
+        "Several edits of one tab in one call, in order, as one undo step. If one fails, none is made. Answers with each edit's answer (results) and the tab's state.",
+        [
+            TAB,
+            (
+                "edits",
+                "array<object>",
+                true,
+                "Up to 100 {tool, args}: tool one of annotate, annotation_update, annotation_remove, paragraph_set, item_add, item_set, items_set, object_set, link_set, field_set, scan_set, bookmark_edit, properties_set, sign; args as that tool takes them, without tab."
             ),
         ]
     ),
@@ -756,7 +859,7 @@ static CATALOG: &[Tool] = &[
         "writer_get",
         Front,
         false,
-        "A writer tab's document as ProseMirror JSON (nodes: doc, heading, paragraph, bullet_list, list_item, table...).",
+        "A writer tab's document as ProseMirror JSON, with the node and mark names it allows (nodes, marks).",
         [TAB]
     ),
     tool!(
@@ -770,7 +873,7 @@ static CATALOG: &[Tool] = &[
                 "doc",
                 "object",
                 true,
-                "{type: \"doc\", content: [{type: \"heading\", attrs: {level: 1}, content: [{type: \"text\", text}]}, ...]}."
+                "{type: \"doc\", content: [{type: \"heading\", attrs: {level: 1}, content: [{type: \"text\", text}]}, ...]}. Nodes: doc, paragraph and heading (attrs level 1-3, align start|left|center|right|justify, dir ltr|rtl), bullet_list, ordered_list (order), list_item, table, table_row, table_header, table_cell (colspan, rowspan, colwidth: pixels per column), image (src: a picture already in the document, width: % of the text width, align, caption), page_break, hard_break, text. Marks: strong, em, underline, strike, sup, sub, font (family), size (size, points), color (color, #rrggbb). No code block: a paragraph with a font mark and hard_break between lines. Text is taken literally (no HTML entities). Unknown names are refused; attributes the editor drops come back as ignored."
             ),
         ]
     ),
@@ -798,9 +901,50 @@ pub fn find(name: &str) -> Option<&'static Tool> {
     catalog().iter().find(|t| t.name == name)
 }
 
+/// Tools `batch` takes (M14); `agent.ts` `BATCHABLE` lists the same.
+pub const BATCHABLE: &[&str] = &[
+    "annotate",
+    "annotation_update",
+    "annotation_remove",
+    "paragraph_set",
+    "item_add",
+    "item_set",
+    "items_set",
+    "object_set",
+    "link_set",
+    "field_set",
+    "scan_set",
+    "bookmark_edit",
+    "properties_set",
+    "sign",
+];
+
 /// Checks `args` against the tool's schema: required keys and the types of
-/// top-level properties. Keys starting with `_` are the host's own.
+/// top-level properties. Keys starting with `_` are the host's own. A
+/// batch's edits are each checked against their own tool (with its tab).
 pub fn check_args(tool: &Tool, args: &Value) -> Result<(), String> {
+    check_one(tool, args)?;
+    if tool.name == "batch" {
+        for (i, e) in args["edits"].as_array().into_iter().flatten().enumerate() {
+            let name = e["tool"].as_str().unwrap_or("");
+            let sub = find(name)
+                .filter(|_| BATCHABLE.contains(&name))
+                .ok_or_else(|| format!("edits[{i}].tool must be one of {}", BATCHABLE.join(", ")))?;
+            let mut a = match &e["args"] {
+                Value::Null => json!({}),
+                Value::Object(_) => e["args"].clone(),
+                _ => return Err(format!("edits[{i}].args must be an object")),
+            };
+            if a.get("tab").is_none_or(Value::is_null) {
+                a["tab"] = args["tab"].clone();
+            }
+            check_one(sub, &a).map_err(|m| format!("edits[{i}] ({name}): {m}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn check_one(tool: &Tool, args: &Value) -> Result<(), String> {
     let Some(obj) = args.as_object() else { return Err("arguments must be an object".into()) };
     let s = (tool.schema)();
     for r in s["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -879,6 +1023,26 @@ mod tests {
         assert!(check_args(t, &serde_json::json!({"tab": 1, "page": 2.5})).unwrap_err().contains("page"));
         assert!(check_args(t, &serde_json::json!({"tab": 1, "page": 2, "y": "x"})).unwrap_err().contains("y"));
         assert!(check_args(t, &serde_json::json!([1])).is_err());
+    }
+
+    #[test]
+    fn a_batch_checks_each_edit_against_its_own_tool() {
+        let t = find("batch").unwrap();
+        let ok = serde_json::json!({"tab": 1, "edits": [
+            {"tool": "paragraph_set", "args": {"page": 1, "find": "Title", "bold": true}},
+            {"tool": "annotation_remove", "args": {"id": 3}},
+        ]});
+        assert!(check_args(t, &ok).is_ok());
+        let bad_tool = serde_json::json!({"tab": 1, "edits": [{"tool": "save", "args": {}}]});
+        assert!(check_args(t, &bad_tool).unwrap_err().contains("edits[0].tool"));
+        let missing = serde_json::json!({"tab": 1, "edits": [{"tool": "item_add", "args": {"page": 1}}]});
+        let e = check_args(t, &missing).unwrap_err();
+        assert!(e.contains("edits[0] (item_add)") && e.contains("type"), "{e}");
+        let typed = serde_json::json!({"tab": 1, "edits": [{"tool": "annotation_remove", "args": {"id": "x"}}]});
+        assert!(check_args(t, &typed).unwrap_err().contains("`id`"));
+        for name in BATCHABLE {
+            assert!(find(name).is_some_and(|x| x.route == Route::Front && !x.long), "{name}");
+        }
     }
 
     #[test]

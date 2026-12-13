@@ -8,5 +8,13 @@
   {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/mixed-sizes-rotated.pdf", "silent": true}, "save": "ms",
    "expect": {"json": {"silent": true, "sizes_vary": true}}},
   {"assert": "same(saved.m.page_sizes, saved.ms.page_sizes) && same(saved.m.page_size, saved.ms.page_size) && saved.m.page_sizes.length > 1",
-   "label": "a tab and a silent open give the same sizes exactly"}
+   "label": "a tab and a silent open give the same sizes exactly"},
+  {"copy": ["src-tauri/icons/128x128.png", "pic.png"]},
+  {"call": "open", "args": {"path": "pic.png"}, "save": "p",
+   "expect": {"json": {"pages": 1, "made": {"$contains": "pic.pdf"}, "page_size": {"width": {"$min": 1}}}}},
+  {"assert": "Math.abs(saved.p.page_size.width - saved.p.page_size.height) < 0.5", "label": "the page is the shape of the square picture"},
+  {"call": "open", "args": {"path": "pic.png"}, "expect": {"error": "overwrite"}},
+  {"call": "open", "args": {"path": "pic.png", "pdf_path": "other.pdf"}, "expect": {"json": {"made": {"$contains": "other.pdf"}}}},
+  {"call": "open", "args": {"path": "pic.png", "silent": true}, "expect": {"error": "picture"}},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/latin-text-20p.pdf", "pdf_path": "x.pdf"}, "expect": {"error": "pictures"}}
 ]

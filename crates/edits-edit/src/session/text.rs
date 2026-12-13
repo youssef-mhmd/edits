@@ -2108,6 +2108,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_paragraph_centred_by_its_box_sits_in_the_middle() {
+        let src = b"BT /F1 18 Tf 72 700 Td (A title) Tj ET BT /F1 10 Tf 72 640 Td (Body text) Tj ET";
+        let path = temp("text-centre.pdf", &pdf_with(src, HELV));
+        let mut s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().into_iter().find(|p| p.text == "A title").unwrap();
+        let center = StylePatch { align: Some("center".into()), ..Default::default() };
+        let b = s.paragraph_box(0, &p.id, None, Some(&center)).unwrap();
+        assert!(b[2] > b[0] && b[3] > b[1], "{b:?}");
+        // The page is 612 wide: its middle is 306.
+        let dx = 306.0 - (b[0] + b[2]) / 2.0;
+        let patch = StylePatch { shift: Some([dx, 0.0]), ..center };
+        s.set_paragraph(0, &p.id, None, Some(&patch)).unwrap();
+        let c = s.paragraph_box(0, &p.id, None, None).unwrap();
+        assert!(((c[0] + c[2]) / 2.0 - 306.0).abs() < 0.1, "{c:?}");
+        assert!((c[1] - b[1]).abs() < 0.01, "the same height: {c:?} {b:?}");
+        // A box asked for new text is that text's.
+        let longer = s.paragraph_box(0, &p.id, Some("A much longer title"), None).unwrap();
+        assert!(longer[2] - longer[0] > c[2] - c[0]);
+    }
+
+    #[test]
     fn a_move_and_back_is_no_change_and_undo_restores() {
         let src = b"BT /F1 10 Tf 72 700 Td (A title) Tj ET";
         let path = temp("text-move-back.pdf", &pdf_with(src, HELV));

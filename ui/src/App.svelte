@@ -23,6 +23,9 @@
     editRedo,
     editUndo,
     saveDoc,
+    saveCopy,
+    editGroupBegin,
+    editGroupEnd,
     userName,
     recoveryOffer,
     recoveryRestore,
@@ -1037,6 +1040,32 @@
         dirty: r.status.dirty,
         canUndo: r.status.can_undo,
         canRedo: r.status.can_redo,
+      });
+    },
+    batch: (id, run, gate) =>
+      queued(async () => {
+        const v = await agentTurn(id, gate);
+        const doc = v.info.doc;
+        await editGroupBegin(doc);
+        let ok = false;
+        try {
+          const r = await run(async (fn) => {
+            const c = await fn(doc);
+            changed(id, c);
+            return c;
+          });
+          ok = true;
+          return r;
+        } finally {
+          // A batch that failed part way is taken back whole.
+          const c = await editGroupEnd(doc, ok).catch(() => null);
+          if (c) changed(id, c);
+        }
+      }),
+    async saveCopy(id, path, gate) {
+      await queued(async () => {
+        const v = await agentTurn(id, gate);
+        return saveCopy(v.info.doc, normalize(path));
       });
     },
     activate: (id) => activate(id),

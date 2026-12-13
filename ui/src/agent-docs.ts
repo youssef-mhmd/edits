@@ -1,5 +1,5 @@
 /** Agent tools for documents: tabs, open, save, close, undo, go to (M12). */
-import { editRedo, editUndo } from "./api";
+import { editRedo, editUndo, imagesToPdf } from "./api";
 import { pageSizes } from "./agentgeom";
 import {
   AgentError,
@@ -43,11 +43,26 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
   return {
     list_tabs: async () => h.tabs().map(tabInfo),
     open: async (a) => {
-      const path = pathArg(a);
+      let path = pathArg(a);
+      // A picture (M14) is made a one-page PDF the shape of the picture first,
+      // beside it with the same name, or at pdf_path.
+      let made: string | null = null;
+      if (/\.(png|jpe?g)$/i.test(path)) {
+        const target = a.pdf_path !== undefined ? pathArg(a, "pdf_path") : path.replace(/\.[^.\\]+$/, ".pdf");
+        if (!/\.pdf$/i.test(target)) throw new AgentError("`pdf_path` must end in .pdf");
+        await checkOverwrite(a, target);
+        made = path = await imagesToPdf([path], target, null);
+      } else if (a.pdf_path !== undefined) throw new AgentError("`pdf_path` is for pictures (PNG, JPEG)");
       const id = await h.openTab(path, typeof a.password === "string" ? a.password : null);
       const t = h.tabs().find((x) => x.id === id);
       const sizes = t?.viewer ? pageSizes(t.viewer.info.pages) : {};
-      return { tab: id, pages: t?.viewer?.pageCount ?? null, name: t?.name, ...sizes };
+      return {
+        tab: id,
+        pages: t?.viewer?.pageCount ?? null,
+        name: t?.name,
+        ...(made ? { made } : {}),
+        ...sizes,
+      };
     },
     new_document: async (a) => {
       const path = pathArg(a);
@@ -59,7 +74,8 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
         throw new AgentError("`pages` must be 1 to 500");
       const m = ((a.margin_mm as number) ?? 20) * MM;
       const id = await h.newDocument(path, [sw * MM, sh * MM], pages, [m, m, m, m]);
-      return { tab: id, pages };
+      const t = h.tabs().find((x) => x.id === id);
+      return { tab: id, pages, ...(t?.viewer ? pageSizes(t.viewer.info.pages) : {}) };
     },
     close: async (a) => {
       const t = tabOf(h, a);
@@ -73,6 +89,13 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
     save: async (a) => {
       const t = tabOf(h, a);
       const path = a.path === undefined ? null : pathArg(a);
+      if (a.copy === true) {
+        // A copy (M14): the tab stays on its own file, its changes unsaved.
+        if (!path) throw new AgentError("`copy` needs `path`");
+        await checkOverwrite(a, path);
+        await h.saveCopy(t.id, path);
+        return { copy: path, ...tabStatus(t.id) };
+      }
       if (path) await checkOverwrite(a, path, t.path);
       await h.saveTab(t.id, path);
       return tabStatus(t.id);

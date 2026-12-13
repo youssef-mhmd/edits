@@ -12,6 +12,8 @@ import {
 } from "./api";
 import {
   AgentError,
+  centered,
+  centerSpan,
   color,
   fitArg,
   matchRects,
@@ -29,6 +31,8 @@ import type { Viewer } from "./viewer";
 
 const MARKUP = ["highlight", "underline", "strikeout", "squiggly"];
 const KINDS = [...MARKUP, "note", "freetext", "square", "circle", "line", "ink", "stamp"];
+/** Kinds drawn in a box, which `center` can place. */
+const BOXED = ["freetext", "square", "circle", "stamp"];
 /** A note's icon, points. */
 const NOTE = 24;
 
@@ -68,14 +72,24 @@ export function commentTools(h: AgentHost): Record<string, Handler> {
     // Only text boxes fit their text; checked before anything is added.
     const fit = fitArg(a);
     if (fit && kind !== "freetext") throw new AgentError("`fit` is for freetext only");
+    const span = await centerSpan(v, page, a);
+    if (span && !BOXED.includes(kind)) throw new AgentError(`\`center\` is for ${BOXED.join(", ")} only`);
+    if (a.each === true && !(MARKUP.includes(kind) && Array.isArray(a.rects)))
+      throw new AgentError("`each` is for markup given `rects`");
+    const box = async () => {
+      const b = await boxOf(v, page, a);
+      return b && span ? centered(b, span) : b;
+    };
     const size = v.info.pages[page];
     let adds: NewAnnot[];
     if (MARKUP.includes(kind)) {
       // Text markup: one rectangle per line, from the matched text or given.
       if (a.match !== undefined) adds = (await matchRects(v, page, a)).map((rects) => ({ ...base, rects }));
-      else if (Array.isArray(a.rects) && a.rects.length)
-        adds = [{ ...base, rects: (a.rects as unknown[]).map((r) => rectFr(v, page, r, "rects")) }];
-      else throw new AgentError("markup needs `match` (text on the page) or `rects`");
+      else if (Array.isArray(a.rects) && a.rects.length) {
+        const rects = (a.rects as unknown[]).map((r) => rectFr(v, page, r, "rects"));
+        // `each` (M14): one annotation per box, so each can be removed alone.
+        adds = a.each === true ? rects.map((r) => ({ ...base, rects: [r] })) : [{ ...base, rects }];
+      } else throw new AgentError("markup needs `match` (text on the page) or `rects`");
     } else if (kind === "note") {
       // A note's icon goes at the top right of the matched text, or at `rect`'s top left.
       const b = await boxOf(v, page, a);
@@ -89,7 +103,7 @@ export function commentTools(h: AgentHost): Record<string, Handler> {
         },
       ];
     } else if (kind === "freetext" || kind === "square" || kind === "circle") {
-      const b = await boxOf(v, page, a);
+      const b = await box();
       if (!b) throw new AgentError(`${kind} needs \`rect\` or \`match\``);
       if (kind === "freetext" && typeof a.contents !== "string")
         throw new AgentError("freetext needs `contents`");
@@ -112,7 +126,7 @@ export function commentTools(h: AgentHost): Record<string, Handler> {
       adds = [{ ...base, ink: (a.ink as unknown[]).map((s) => pointsFr(v, page, s, "ink")) }];
     } else {
       // stamp: a word, or a picture
-      const b = await boxOf(v, page, a);
+      const b = await box();
       if (!b) throw new AgentError("a stamp needs `rect` or `match`");
       if (typeof a.image_path === "string") adds = [{ ...base, rect: b, image_path: a.image_path }];
       else
@@ -164,9 +178,16 @@ export function commentTools(h: AgentHost): Record<string, Handler> {
       if (typeof a.contents === "string") style.contents = a.contents;
       if (typeof a.font_size === "number") style.font_size = a.font_size;
       if (Object.keys(style).length) last = await h.edit(tab.id, (doc) => annotStyle(doc, an.id, style));
+      // Centred last, as its box is now.
+      const span = await centerSpan(v, an.page, a);
+      if (span) {
+        const now = await find(v, a);
+        const dx = centered(now.rect, span)[0] - now.rect[0];
+        last = await h.edit(tab.id, (doc) => annotMove(doc, an.id, dx, 0));
+      }
       if (!last)
         throw new AgentError(
-          "nothing to change: pass move, rect, color, fill, width, opacity, contents or font_size",
+          "nothing to change: pass move, rect, center, color, fill, width, opacity, contents or font_size",
         );
       return { id: an.id, ...status(tab.id, last) };
     },

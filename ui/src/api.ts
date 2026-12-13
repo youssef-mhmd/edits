@@ -307,7 +307,12 @@ export interface Saved {
 export const annotRemove = (doc: number, id: number) => invoke<Changed>("annot_remove", { doc, id });
 export const editUndo = (doc: number) => invoke<Changed>("edit_undo", { doc });
 export const editRedo = (doc: number) => invoke<Changed>("edit_redo", { doc });
+/** Changes until `editGroupEnd` undo as one step; `keep` false takes them back for good (agents' batch, M14). */
+export const editGroupBegin = (doc: number) => invoke<void>("edit_group_begin", { doc });
+export const editGroupEnd = (doc: number, keep: boolean) => invoke<Changed>("edit_group_end", { doc, keep });
 export const saveDoc = (doc: number, path: string | null = null) => invoke<Saved>("save_doc", { doc, path });
+/** Writes the document as it is now to `path`; the tab stays on its own file, its changes unsaved (agents, M14). */
+export const saveCopy = (doc: number, path: string) => invoke<Saved>("save_copy", { doc, path });
 
 // ------------------------------------------------------------------ document (M10)
 export interface Permissions {
@@ -796,7 +801,9 @@ export const paragraphSet = (
   report = false,
   /** Moves the whole paragraph by [dx, dy] in page fractions (agents, M14). */
   shift: [number, number] | null = null,
-) => invoke<Changed>("paragraph_set", { doc, page, id, text, style, range, report, shift });
+  /** Centres it between these left and right edges, page fractions (agents, M14). */
+  center: [number, number] | null = null,
+) => invoke<Changed>("paragraph_set", { doc, page, id, text, style, range, report, shift, center });
 /** One change of the open paragraph: its whole new text, then a format of
  * a range of it (UTF-16). A format over all of the text changes the whole
  * block; one with `start == end` sets the look of text typed there (an

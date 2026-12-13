@@ -136,6 +136,11 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
                 _ => json_of(&crate::items::items_page(a, doc, p).await?)?,
             };
             to_points(&mut v, &sizes, Some(p as usize));
+            if tool.name == "paragraphs"
+                && let Some(f) = args["find"].as_str()
+            {
+                keep_with_text(&mut v, f);
+            }
             json!({"page": p + 1, tool.name: v})
         }
         "properties" => json_of(&crate::document::doc_properties(a, doc).await?)?,
@@ -147,6 +152,20 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
         shorten(tool.name, &mut out);
     }
     Ok(Content::Json(out))
+}
+
+/// Text as agents' `find` compares it: lower case, runs of space made one
+/// (`agentfind.ts` `normText` does the same, with NFC too).
+fn norm_text(s: &str) -> String {
+    s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Keeps the entries of `list` whose `text` has `find` in it (M14).
+fn keep_with_text(list: &mut Value, find: &str) {
+    let want = norm_text(find);
+    if let Value::Array(l) = list {
+        l.retain(|e| e["text"].as_str().is_some_and(|t| norm_text(t).contains(&want)));
+    }
 }
 
 /// Listings are short unless the agent asks for `full`: rarely needed fields
@@ -553,6 +572,23 @@ mod tests {
 
     const LETTER: PageSize = PageSize { w: 612.0, h: 792.0 };
     const WIDE: PageSize = PageSize { w: 792.0, h: 612.0 };
+
+    #[test]
+    fn paragraphs_found_by_text_without_case_or_extra_spaces() {
+        let mut v = json!([
+            {"id": "0.1", "text": "Quarterly  Report"},
+            {"id": "0.2", "text": "The report\ncovers it"},
+            {"id": "0.3", "text": "مرحبا بالعالم"},
+        ]);
+        let mut a = v.clone();
+        keep_with_text(&mut a, "REPORT covers");
+        assert_eq!(a, json!([{"id": "0.2", "text": "The report\ncovers it"}]));
+        keep_with_text(&mut v, "report");
+        assert_eq!(v.as_array().unwrap().len(), 2);
+        let mut ar = json!([{"id": "1", "text": "مرحبا بالعالم"}]);
+        keep_with_text(&mut ar, "بالعالم");
+        assert_eq!(ar.as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn rects_scale_by_their_page() {

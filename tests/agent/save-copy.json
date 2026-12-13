@@ -1,0 +1,18 @@
+[
+  {"copy": ["corpus/files/word/report-calibri.pdf", "s.pdf"]},
+  {"call": "open", "args": {"path": "s.pdf"}, "save": "a"},
+  {"call": "annotate", "args": {"tab": "${a.tab}", "page": 1, "kind": "square", "rect": [72, 700, 200, 760]}},
+  {"call": "save", "args": {"tab": "${a.tab}", "path": "copy.pdf", "copy": true},
+   "expect": {"json": {"copy": {"$contains": "copy.pdf"}, "dirty": true, "can_undo": true}}},
+  {"call": "list_tabs", "args": {}, "expect": {"json": {"$contains": "s.pdf", "$lacks": "copy.pdf"}}},
+  {"call": "open", "args": {"path": "copy.pdf", "silent": true}, "save": "c"},
+  {"call": "annotations", "args": {"tab": "${c.tab}"}, "expect": {"json": {"$length": 1}}},
+  {"call": "annotate", "args": {"tab": "${a.tab}", "page": 1, "kind": "circle", "rect": [300, 700, 400, 760]}},
+  {"call": "annotations", "args": {"tab": "${a.tab}"}, "expect": {"json": {"$length": 2}}},
+  {"call": "save", "args": {"tab": "${a.tab}", "path": "copy.pdf", "copy": true}, "expect": {"error": "overwrite"}},
+  {"call": "save", "args": {"tab": "${a.tab}", "path": "s.pdf", "copy": true, "overwrite": true}, "expect": {"error": "own file"}},
+  {"call": "save", "args": {"tab": "${a.tab}", "copy": true}, "expect": {"error": "needs `path`"}},
+  {"call": "undo", "args": {"tab": "${a.tab}"}},
+  {"call": "undo", "args": {"tab": "${a.tab}"}, "expect": {"json": {"can_undo": false, "dirty": false}}},
+  {"call": "close", "args": {"tab": "${a.tab}"}}
+]

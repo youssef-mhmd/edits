@@ -392,15 +392,15 @@ Agents' MCP tools made to fit the work agents did with them in real tasks: fewer
 - [x] `open` gives each page's size *(`tests/agent/open-sizes.json`; `agentgeom.test.mjs`, unit tests in `agent::host`)*
 - [x] Stage 2: layout reports. `item_add`, `items_set`, `annotate` (text boxes) and `paragraph_set` say what was drawn: the box after layout, line count, wrapped, overflow, and for paragraphs what the new lines run over; `fit` grow or shrink for text boxes, tables and notes *(`tests/agent/layout-report.json`; unit tests in `report`, `session::items`, `session::live`, `model`; `agentgeom.test.mjs`)*
 - [x] Move or change one item, or move a paragraph, without sending its contents again: `item_set` (`rect` or `move`), `paragraph_set` `move`; `object_set` already moved and resized and now says so *(`tests/agent/move.json`; unit tests in `session::text`)*
-- [ ] Several edits in one call, as one undo step
-- [ ] Find paragraphs and items by their text, since paragraph ids change on saving
+- [x] Several edits in one call, as one undo step: `batch` takes up to 100 edits of one tab (comments, paragraphs, items, objects, links, fields, scan lines, bookmarks, properties, signatures) and runs them in one turn of the edit queue; if one fails, those before it are taken back (`Session::begin_group`, `end_group`; undo and redo take every command of a step) *(`tests/agent/batch.json`; unit tests in `session`, `agent::tools`)*
+- [x] Find paragraphs and items by their text, since paragraph ids change on saving: `find` (and `occurrence`) on `paragraph_set` and `item_set`, which answer with the id; `paragraphs` `find` lists only those with the text *(`tests/agent/find.json`; `agentfind.test.mjs`, unit test in `agent::direct`)*
 - [x] Delete actions for text and items: `paragraph_set` `delete` (text "" still works), `item_set` `delete`; objects, links and comments already had theirs *(`tests/agent/delete.json`; unit test in `session::text`)*
-- [ ] Centre text boxes, items and paragraphs on the page or between the margins
-- [ ] Highlights: one annotation per box
-- [ ] Writer: the allowed node and mark names in the descriptions and errors
-- [ ] Tool descriptions say text is taken literally
-- [ ] Save a copy: the tab stays on its own file
-- [ ] `open` takes PNG and JPEG pictures
+- [x] Centre text boxes, items and paragraphs on the page or between the margins: `center: "page"` or `"margins"` on `item_add`, `item_set`, `annotate`, `annotation_update` and `paragraph_set` (margins: the document's /EditsMargins, else 72 pt) *(`tests/agent/center.json`; `agentgeom.test.mjs`, unit test in `session::text`)*
+- [x] Highlights: one annotation per box: `annotate` `each` with `rects` *(`tests/agent/comment.json`)*
+- [x] Writer: the allowed node and mark names in the descriptions and errors: `writer_set` names unknown nodes and marks with the allowed ones and answers `ignored` for attributes the editor drops; `writer_get` gives `nodes` and `marks` *(`tests/agent/writer.json`; `writercheck.test.mjs`)*
+- [x] Tool descriptions say text is taken literally (text arguments, and the server's instructions)
+- [x] Save a copy: the tab stays on its own file: `save` `copy` with `path` (`Session::save_copy`) *(`tests/agent/save-copy.json`; unit test in `session`)*
+- [x] `open` takes PNG and JPEG pictures: made a one-page PDF beside the picture (or at `pdf_path`) and opened, answered as `made`; `new_document` answers with page sizes as `open` does *(`tests/agent/open-sizes.json`)*
 
 Later (not in M14):
 - Open, fill and export Word (.docx) files.

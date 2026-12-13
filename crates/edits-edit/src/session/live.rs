@@ -418,6 +418,23 @@ impl Session {
         Laid { set, kept, changed, caret, reach: got }
     }
 
+    /// The box (left, bottom, right, top, user space) paragraph `id` on the
+    /// page at `index` would take with `text` and `style`, as `paragraph_set`
+    /// would set it, its lines' ink only: for centring it (agents, M14).
+    /// Reads only; the paragraph's box when it would draw nothing.
+    pub fn paragraph_box(
+        &self,
+        index: u32,
+        id: &str,
+        text: Option<&str>,
+        style: Option<&StylePatch>,
+    ) -> Result<[f32; 4], EditError> {
+        let (mut live, block) = self.live_of(index, id)?;
+        live.cur = live.base.with(text, style);
+        let Laid { caret, .. } = self.lay(&live);
+        Ok(union(line_boxes(&caret).into_iter()).unwrap_or(block.bbox))
+    }
+
     /// How paragraph `id` on the page at `index` is drawn now (agents,
     /// M14): its lines' box, how many lines, whether one was broken by the
     /// width, how far it runs past the box the file gave it (down, and wider
@@ -625,14 +642,14 @@ impl Session {
         }
         debug_assert!(live.list.get(live.at).is_some_and(|e| e.hole && e.id == live.base.id));
         self.redraw.insert(live.key);
-        let seq = self.next_seq;
+        let steps = self.undo.len();
         // The page by its key: its index is the one it has now.
         let r = match self.index_of(live.key) {
             Some(index) => self.change_paragraph(index, &live.id, |_| Ok(live.cur.clone())),
             None => Err(EditError::Pages("the paragraph's page is gone".into())),
         };
         // Nothing pushed: the page is built again without the hole.
-        if r.is_err() || self.next_seq == seq {
+        if r.is_err() || self.undo.len() == steps {
             self.rebuild()?;
         }
         r
