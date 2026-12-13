@@ -11,6 +11,14 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+mod fields;
+mod history;
+mod paras;
+
+pub use fields::DocxField;
+pub use paras::DocxPara;
+/// WordCraft's document model, for building documents in tests and tools.
+pub use wordcraft_doc as model;
 pub use wordcraft_doc::Document;
 
 /// Why a Word document could not be read, written or laid out.
@@ -26,12 +34,16 @@ pub enum DocxError {
     Password,
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    /// A change that cannot be made: a paragraph or field that is not there, a value refused.
+    #[error("{0}")]
+    Edit(String),
 }
 
 /// A Word document open in edits.
 #[derive(Clone)]
 pub struct DocxDoc {
     pub(crate) doc: Document,
+    pub(crate) history: history::History,
 }
 
 /// Runs `f`, answering a panic inside WordCraft as an error.
@@ -56,13 +68,18 @@ impl DocxDoc {
             let doc = wordcraft_docx::read_with_password(bytes, password).map_err(|e| {
                 if wordcraft_docx::is_encrypted(bytes) { DocxError::Password } else { DocxError::Read(e.to_string()) }
             })?;
-            Ok(DocxDoc { doc })
+            Ok(DocxDoc::from_document(doc))
         })
     }
 
     /// A new document of plain paragraphs, one per line of `text`.
     pub fn from_text(text: &str) -> DocxDoc {
-        DocxDoc { doc: wordcraft_doc::edit::Fragment::from_text(text).to_document() }
+        DocxDoc::from_document(wordcraft_doc::edit::Fragment::from_text(text).to_document())
+    }
+
+    /// A document from WordCraft's model, as if just opened (nothing to undo, not changed).
+    pub fn from_document(doc: Document) -> DocxDoc {
+        DocxDoc { doc, history: history::History::default() }
     }
 
     /// The document as a `.docx` package.
