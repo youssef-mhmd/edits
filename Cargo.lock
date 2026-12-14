@@ -1680,6 +1680,7 @@ name = "edits"
 version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
+ "edits-compare",
  "edits-core",
  "edits-docx",
  "edits-edit",

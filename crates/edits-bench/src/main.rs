@@ -36,6 +36,7 @@
 
 mod app;
 mod check;
+mod compare;
 mod content_check;
 mod core_bench;
 mod corpus;
@@ -240,6 +241,9 @@ fn main() -> ExitCode {
         },
         "docx-check" => {
             docx::check(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
+        }
+        "compare-fixtures" => {
+            compare::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/compare")))
         }
         "docx-fixtures" => {
             docx::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))

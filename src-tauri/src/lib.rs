@@ -6,6 +6,7 @@
 
 pub mod agent;
 mod bench;
+mod compare;
 mod document;
 mod docx;
 mod edit;
@@ -256,6 +257,7 @@ pub fn run() {
         .manage(textedit::Readers::default())
         .manage(ocr::OcrState::default())
         .manage(export::ExportState::default())
+        .manage(compare::CompareState::default())
         .manage(writer::WriterState::default())
         .manage(docx::DocxState::default())
         .manage(agent::host::AgentState::default())
@@ -322,6 +324,8 @@ pub fn run() {
             document::compress_doc,
             export::export_doc,
             export::export_cancel,
+            compare::compare_files,
+            compare::compare_cancel,
             state::load_signatures,
             state::save_signatures,
             state::picture_data_url,
