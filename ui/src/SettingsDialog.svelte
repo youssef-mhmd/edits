@@ -235,17 +235,18 @@
     background: var(--bar);
     color: var(--text);
     border: 1px solid var(--edge);
-    border-radius: var(--r-panel);
-    box-shadow: 0 16px 48px var(--popup-shadow);
+    border-radius: 12px;
+    box-shadow:
+      0 0 0 1px var(--edge),
+      0 24px 60px var(--popup-shadow);
     overflow: hidden;
   }
   .head {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 12px 12px 12px 16px;
-    background: var(--title-bg);
-    color: var(--title-text);
+    padding: 14px 14px 10px 20px;
+    color: var(--text);
   }
   .logo {
     display: grid;
@@ -257,7 +258,7 @@
     flex: 1;
     margin: 0;
     font-size: 16px;
-    font-weight: 600;
+    font-weight: 700;
   }
   .close {
     display: grid;
@@ -270,21 +271,21 @@
     color: inherit;
   }
   .close:hover:not(:disabled) {
-    background: var(--title-hover);
+    background: var(--hover);
   }
   .body {
     display: grid;
     gap: 8px;
-    padding: 12px 16px;
+    padding: 4px 20px 14px;
     overflow: auto;
   }
   .card {
     display: grid;
     gap: 8px;
     padding: 12px 16px;
-    background: var(--ribbon);
+    background: var(--raised);
     border-radius: var(--r-panel);
-    box-shadow: 0 1px 2px var(--ribbon-shadow);
+    box-shadow: 0 0 0 1px var(--edge);
   }
   fieldset {
     display: grid;
@@ -300,10 +301,10 @@
     align-items: center;
     gap: 8px;
     padding: 0;
-    font-weight: 600;
+    font-weight: 700;
   }
   legend {
-    margin-bottom: 8px;
+    margin-bottom: 10px;
   }
   /* The radios and the switch stay real inputs; their look is drawn here. */
   .tile input,
@@ -324,8 +325,8 @@
     display: grid;
     justify-items: center;
     gap: 8px;
-    padding: 8px 8px 8px;
-    border: 1.5px solid var(--edge);
+    padding: 12px 8px 10px;
+    border: 1px solid var(--edge);
     border-radius: var(--r-panel);
     cursor: pointer;
     transition:
@@ -333,22 +334,21 @@
       background-color var(--dur-fast) var(--ease);
   }
   .tile:hover {
-    background: var(--control-hover);
+    background: var(--hover);
   }
   .tile.on {
     border-color: var(--accent);
     background: var(--accent-soft);
-    color: var(--accent);
-    font-weight: 600;
+    color: var(--accent-text);
+    font-weight: 700;
+    box-shadow: 0 0 0 1px var(--accent);
   }
   .tile-art {
     display: grid;
     place-content: center;
     width: 100%;
-    height: 34px;
-    border-radius: var(--r-control);
-    background: var(--bar);
-    color: var(--text);
+    height: 28px;
+    color: inherit;
   }
   .tile:has(input:focus-visible),
   .seg label:has(input:focus-visible) {
@@ -358,27 +358,28 @@
   .seg {
     display: flex;
     gap: 4px;
-    padding: 4px;
+    padding: 3px;
     border-radius: var(--r-panel);
-    background: var(--bar);
+    background: var(--hover);
   }
   .seg label {
     position: relative;
     flex: 1;
-    padding: 8px 8px;
+    padding: 6px 8px;
     border-radius: var(--r-control);
+    color: var(--text-2);
     text-align: center;
     cursor: pointer;
     transition: background-color var(--dur-fast) var(--ease);
   }
   .seg label:hover {
-    background: var(--control-hover);
+    color: var(--text);
   }
   .seg label.on {
-    background: var(--ribbon);
-    color: var(--accent);
-    font-weight: 600;
-    box-shadow: 0 1px 3px var(--ribbon-shadow);
+    background: var(--raised);
+    color: var(--accent-text);
+    font-weight: 700;
+    box-shadow: 0 0 0 1px var(--edge);
   }
   .row {
     display: flex;
@@ -459,12 +460,11 @@
     width: 44px;
     height: 44px;
     border-radius: var(--r-panel);
-    background: linear-gradient(135deg, var(--brand-light), var(--brand-dark));
-    color: var(--on-accent);
+    background: var(--bg);
   }
   .about-mark :global(svg) {
-    width: 26px;
-    height: 26px;
+    width: 30px;
+    height: 30px;
   }
   .link {
     min-height: 0;
@@ -482,7 +482,7 @@
     overflow: auto;
     margin: 0;
     padding: 8px;
-    background: var(--ribbon);
+    background: var(--bg);
     border-radius: var(--r-panel);
     font-size: 11px;
     white-space: pre-wrap;
@@ -490,7 +490,8 @@
   .actions {
     display: flex;
     justify-content: flex-end;
-    padding: 0 16px 16px;
+    padding: 12px 20px 16px;
+    border-top: 1px solid var(--line-soft);
   }
   button {
     min-height: 32px;
@@ -504,7 +505,7 @@
     transition: background-color var(--dur-fast) var(--ease);
   }
   button:hover:not(:disabled) {
-    background: var(--control-hover);
+    background: var(--hover);
   }
   button:disabled {
     opacity: 0.5;

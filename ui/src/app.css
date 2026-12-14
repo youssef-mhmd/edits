@@ -97,7 +97,8 @@
   --tab-shadow: rgb(0 0 0 / 0.3);
   --tab-border: rgb(255 250 240 / 0.06);
   --tab-text: #c4c1b9;
-  --field-bg: #262523;
+  --field-bg: #1c1b19;
+  --scroll: rgb(255 250 240 / 0.2);
   --kbd: #2d2b28;
   --close-hover: #c42b1c;
   --guide: #ff3d9a;
@@ -174,6 +175,7 @@
   --tab-border: #e7e3db;
   --tab-text: #4a5068;
   --field-bg: #f1eee8;
+  --scroll: rgb(20 26 51 / 0.22);
   --kbd: #f1eee8;
   --close-hover: #c42b1c;
   --guide: #e0007a;
@@ -196,6 +198,11 @@
 
 * {
   box-sizing: border-box;
+  /* Thin scrollbars in the theme's colour, without arrow buttons. */
+  scrollbar-width: thin;
+}
+:root {
+  scrollbar-color: var(--scroll) transparent;
 }
 
 /* Every control shows a focus ring when reached by keyboard and darkens

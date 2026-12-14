@@ -557,6 +557,8 @@ Design: docs/superpowers/specs/2026-12-14-ui-redesign-design.md. Plan: docs/supe
 - [x] Our own icon set in place of Kubai: 98 icons on a 24 grid, one 1.75 stroke, square ends; coral only for a cursor, yellow only on the highlighter (`scripts/gen-icons.mjs`, `--sheet` for a contact sheet)
 - [x] Themes Paper (light) and Graphite (dark); IBM Plex Sans Arabic as the interface's type, preloaded *(found only at layout it cost the first page 10 ms; preloaded, `edits-bench app` on latin-text-2000p against M16, four interleaved sets of 5: first page median 316 vs 324 ms, cold start 225 vs 232 ms, sharp after scroll, zoom and memory unchanged)*
 - [x] Title bar, ribbon, sidebar, status bar and floating bars restyled; the caret is coral *(`tests/ui/look.json` shoots both themes in English and Arabic; design, shell, annotate, navigate, compare, docx, textedit, organize, items and agent scenarios pass; `design.json` finds no control without a hover rule)*
+- [x] Graphite one step darker (bars `#1C1B19` on `#161513`); spacing and surfaces evened out: Settings and dialogs on raised cards with 12 px corners and no gradients, the tool hint on the status bar instead of a loose ribbon row, status bar edges in line with the ribbon, thin scrollbars in the theme's colour
+- [x] Home page rebuilt: a greeting and one line, opening a file as the large panel, four ways to make something new with a line each, recent files as a quiet list with a one-line empty state *(`writer.json` and the recent list's hooks kept; `edits-bench app` against M16, three interleaved sets: first page 583 vs 590 ms, cold start 445 vs 453 ms, the rest unchanged)*
 - [ ] Named groups under the ribbon's commands (Mark up, Approve...)
 
 ## After 1.0

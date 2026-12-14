@@ -85,16 +85,18 @@
   }
   .dlg {
     display: grid;
-    gap: 12px;
+    gap: 14px;
     width: min(440px, 92vw);
     max-height: 90vh;
     overflow: auto;
-    padding: 16px 24px;
+    padding: 20px 24px;
     background: var(--bar);
     color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: var(--r-panel);
-    box-shadow: 0 8px 32px var(--popup-shadow);
+    border: 0;
+    border-radius: 12px;
+    box-shadow:
+      0 0 0 1px var(--edge),
+      0 24px 60px var(--popup-shadow);
   }
   .dlg.wide {
     width: min(620px, 94vw);
@@ -102,7 +104,7 @@
   h1 {
     margin: 0;
     font-size: 16px;
-    font-weight: 600;
+    font-weight: 700;
   }
   .body {
     display: grid;
