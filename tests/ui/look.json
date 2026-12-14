@@ -1,0 +1,65 @@
+[
+  {
+    "wait": 2500,
+    "eval": "document.querySelector('.rtab[data-tab=comment]').click()",
+    "log": "[document.documentElement.dataset.theme, getComputedStyle(document.body).fontFamily.split(',')[0], document.fonts.check('13px \"IBM Plex Sans Arabic\"')]"
+  },
+  {
+    "eval": "document.querySelector('.panel[data-tab=comment] button').click()",
+    "wait": 300,
+    "shot": "look-1-graphite",
+    "log": "[getComputedStyle(document.querySelector('.titlebar')).backgroundColor, getComputedStyle(document.querySelector('.tab.active'), '::before').backgroundColor]"
+  },
+  {
+    "key": ",",
+    "code": "Comma",
+    "ctrl": true,
+    "vk": 188,
+    "wait": 300
+  },
+  {
+    "eval": "document.querySelector('input[type=radio][value=light]').click()",
+    "wait": 200,
+    "shot": "look-2-settings-paper"
+  },
+  {
+    "eval": "[...document.querySelectorAll('.dialog button')].find(b => b.classList.contains('primary')).click()",
+    "wait": 300,
+    "shot": "look-3-paper",
+    "log": "[document.documentElement.dataset.theme, getComputedStyle(document.querySelector('.titlebar')).backgroundColor]"
+  },
+  {
+    "key": ",",
+    "code": "Comma",
+    "ctrl": true,
+    "vk": 188,
+    "wait": 300
+  },
+  {
+    "eval": "document.querySelector('input[type=radio][value=ar]').click()",
+    "wait": 200
+  },
+  {
+    "eval": "[...document.querySelectorAll('.dialog button')].find(b => b.classList.contains('primary')).click()",
+    "wait": 300,
+    "shot": "look-4-paper-arabic",
+    "log": "[document.documentElement.dir, getComputedStyle(document.querySelector('.tab.active'), '::before').insetInlineStart]"
+  },
+  {
+    "key": ",",
+    "code": "Comma",
+    "ctrl": true,
+    "vk": 188,
+    "wait": 300
+  },
+  {
+    "eval": "document.querySelector('input[type=radio][value=dark]').click()",
+    "wait": 200
+  },
+  {
+    "eval": "[...document.querySelectorAll('.dialog button')].find(b => b.classList.contains('primary')).click()",
+    "wait": 300,
+    "shot": "look-5-graphite-arabic",
+    "log": "document.documentElement.dataset.theme"
+  }
+]

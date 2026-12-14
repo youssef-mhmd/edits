@@ -461,9 +461,9 @@
     display: flex;
     gap: 2px;
     margin: 8px;
-    padding: 2px;
+    padding: 3px;
     border-radius: var(--r-panel);
-    background: var(--control-hover);
+    background: var(--hover);
   }
   /* Icons; the open panel's tab also shows its name and takes the room. */
   .tabs button {
@@ -489,9 +489,10 @@
   }
   .tabs button[aria-selected="true"] {
     flex: 1 1 auto;
-    background: var(--bar);
+    background: var(--raised);
     color: var(--text);
-    box-shadow: 0 1px 2px var(--ribbon-shadow);
+    font-weight: 700;
+    box-shadow: 0 0 0 1px var(--edge);
   }
   .thumbs,
   .comments,
@@ -530,12 +531,20 @@
   .thumb:hover .img {
     outline-color: var(--border);
   }
+  /* The current page: an accent ring with a soft halo, its number in an
+     accent pill. */
   .thumb.current .img {
     outline-color: var(--accent);
+    box-shadow:
+      var(--page-elev),
+      0 0 0 6px var(--accent-soft);
   }
   .thumb.current .label {
-    color: var(--text);
-    font-weight: 600;
+    padding: 0 7px;
+    border-radius: 9px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 700;
   }
   .thumb:focus-visible .img {
     outline-color: var(--accent);
@@ -559,7 +568,7 @@
     cursor: pointer;
   }
   .bmbar button:hover:not(:disabled) {
-    background: var(--control-hover);
+    background: var(--hover);
   }
   .bmbar button:disabled {
     color: var(--muted);

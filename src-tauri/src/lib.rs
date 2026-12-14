@@ -403,7 +403,7 @@ pub fn run() {
                     _ => matches!(w.theme(), Ok(tauri::Theme::Light)),
                 };
                 if light {
-                    let _ = w.set_background_color(Some(tauri::window::Color(0xe4, 0xe4, 0xe9, 0xff)));
+                    let _ = w.set_background_color(Some(tauri::window::Color(0xf6, 0xf4, 0xf0, 0xff)));
                 }
             }
             Ok(())

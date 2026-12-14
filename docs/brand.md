@@ -35,8 +35,8 @@ The app icon and the file icons are kept apart on purpose: the app is a tile, fi
 | Cobalt | `#2B4EE6` | 43 78 230 | The left page, the app tile, the interface accent, the DOCX band and edge |
 | Page light | `#7F95F2` | 127 149 242 | The right page on light backgrounds |
 | Page pale | `#C3CDF9` | 195 205 249 | The right page on the cobalt tile |
-| Cobalt light | `#4466F5` | 68 102 245 | The light theme's title bar gradient (interface only) |
-| Cobalt dark | `#1F37C2` | 31 55 194 | The light theme's title bar gradient (interface only) |
+| Cobalt light | `#4466F5` | 68 102 245 | The symbol's left page on dark (interface only) |
+| Cobalt dark | `#1F37C2` | 31 55 194 | Accent text on Paper (interface only) |
 | Coral | `#FF6A3D` | 255 106 61 | The cursor only |
 | PDF red | `#E0262B` | 224 38 43 | The PDF band, edge and corner only |
 | Ink | `#141A33` | 20 26 51 | The name, text on light backgrounds, the EDOC band and edge |
@@ -46,6 +46,15 @@ White on cobalt has a contrast of 6.3:1. Coral is never used for text. In the in
 ## Type
 
 The name is IBM Plex Sans Arabic Bold (OFL), turned into outlines, so no font is needed to show it. The same family is the one edits embeds in PDFs, and it covers Arabic for an Arabic name later.
+
+## The interface
+
+Two themes, both quiet so the page is the brightest thing on screen:
+
+- **Paper** (light): warm off-white bars `#FBFAF7` on `#F6F4F0`, pages on `#EDEAE4`, text in Ink. Cobalt is the accent.
+- **Graphite** (dark): warm greys, bars `#252422` on `#1E1D1B`, pages on `#171614`. The accent is Page light (`#7F95F2`), since cobalt is too dark to read on grey.
+
+Cobalt marks what is chosen: the open ribbon tab's underline, the tool in use, the current page. Coral is the cursor: the text caret, the edge of the document tab in front, and the caret drawn in text icons. The interface is set in IBM Plex Sans Arabic (Regular and Bold). The icons are edits' own: one 1.75 stroke on a 24 grid with square ends and sharp corners, like the cursor's serifs (`scripts/gen-icons.mjs`).
 
 ## Use
 

@@ -99,7 +99,7 @@
     display: flex;
     gap: 2px;
     padding: 4px;
-    background: var(--bar);
+    background: var(--raised);
     color: var(--text);
     border: 1px solid var(--edge);
     border-radius: var(--r-panel);
@@ -126,6 +126,6 @@
     white-space: nowrap;
   }
   button:hover {
-    background: var(--control-hover);
+    background: var(--hover);
   }
 </style>

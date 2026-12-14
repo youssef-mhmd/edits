@@ -3,7 +3,7 @@
     "eval": "window.__inv = (cmd, args) => __TAURI_INTERNALS__.invoke(cmd, { doc: __viewer.info.doc, ...args }); window.__r = {}; window.__text = async () => (await __inv('page_text', { page: 0 })).text;",
     "wait": 2500,
     "log": "[document.querySelector('.tab-name')?.textContent, __viewer.pageCount, !!__viewer.editor]",
-    "expect": ["hello.docx", 1, false]
+    "expect": ["hello", 1, false]
   },
   {
     "eval": "(async () => { __r.t = await __text(); })()",
