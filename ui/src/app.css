@@ -29,6 +29,8 @@
   --brand-light: #4466f5;
   --brand-dark: #1f37c2;
   --brand-cursor: #ff6a3d;
+  /* The highlighter icon's stroke. */
+  --hl-stroke: #ffd43b;
   --bar: #26272c;
   --ribbon: #2f3036;
   --ribbon-shadow: rgb(0 0 0 / 0.35);
@@ -97,6 +99,7 @@
   --brand-light: #4466f5;
   --brand-dark: #1f37c2;
   --brand-cursor: #ff6a3d;
+  --hl-stroke: #f2c200;
   --bar: #f5f6f8;
   --ribbon: #ffffff;
   --ribbon-shadow: rgb(20 30 60 / 0.1);
