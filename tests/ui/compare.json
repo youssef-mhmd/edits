@@ -1,0 +1,59 @@
+[
+  {
+    "eval": "window.__btn = (label) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label); window.__marks = () => [...document.querySelectorAll('.marks .cmp')]; window.__inside = () => __marks().every((m) => { const p = m.closest('.page') ?? m.parentElement.parentElement; const a = m.getBoundingClientRect(), b = p.getBoundingClientRect(); return a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1; }); window.__cmpOld = __file.replace(/new\\.pdf$/, 'old.pdf'); __viewer.setZoom(1); __viewer.goToPage(0);",
+    "wait": 1500
+  },
+  {
+    "eval": "__btn('Document').click()",
+    "wait": 200,
+    "log": "!!__btn('Compare…')",
+    "expect": true
+  },
+  {
+    "eval": "window.__r = null; __compareWith(__cmpOld).then((r) => (window.__r = r))",
+    "wait": 4000,
+    "log": "[__r && [__r.inserted, __r.deleted, __r.replaced], !!document.querySelector('.cmp-panel')]",
+    "expect": [[1, 1, 1], true],
+    "shot": "compare-1-panel"
+  },
+  {
+    "eval": "",
+    "log": "[__marks().length > 0, __marks().some((m) => m.classList.contains('rep')), __marks().some((m) => m.classList.contains('ins')), __marks().some((m) => m.classList.contains('del') && m.classList.contains('bar'))]",
+    "expect": [true, true, true, true]
+  },
+  {
+    "eval": "document.querySelector('.cmp-panel [aria-label=\"Next change\"]').click()",
+    "wait": 400,
+    "log": "[document.querySelectorAll('.cmp-panel .change.current').length, document.querySelectorAll('.marks .cmp.current').length > 0]",
+    "expect": [1, true],
+    "shot": "compare-2-next"
+  },
+  {
+    "eval": "__viewer.rotate(1)",
+    "wait": 800,
+    "log": "[__marks().length > 0, __inside()]",
+    "expect": [true, true],
+    "shot": "compare-3-rotated"
+  },
+  {
+    "eval": "__viewer.rotate(-1); __btn('Swap').click()",
+    "wait": 2500,
+    "log": "[document.querySelectorAll('.tab').length, !!document.querySelector('.cmp-panel'), __marks().length > 0]",
+    "expect": [2, true, true],
+    "shot": "compare-4-swapped"
+  },
+  {
+    "eval": "[...document.querySelectorAll('.cmp-panel .change')].find((b) => b.textContent.includes('Removed')).click()",
+    "wait": 1200,
+    "log": "[...document.querySelectorAll('.marks .cmp.del.current')].filter((m) => !m.classList.contains('bar')).length > 0",
+    "expect": true,
+    "shot": "compare-4b-removed"
+  },
+  {
+    "eval": "document.querySelector('.cmp-panel button[title=\"End the comparison\"]').click()",
+    "wait": 400,
+    "log": "[__marks().length, !!document.querySelector('.cmp-panel')]",
+    "expect": [0, false],
+    "shot": "compare-5-closed"
+  }
+]

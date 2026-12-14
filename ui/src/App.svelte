@@ -103,6 +103,8 @@
     type DocxAnswer,
     type DocxOpened,
     needsPassword,
+    compareCancel,
+    compareFiles,
     openDoc,
     outline as loadOutline,
     startup,
@@ -123,6 +125,7 @@
   import { Viewer, type FitMode, type Tool, type ViewMode, type ViewState } from "./viewer";
   import { benchNoFile, benchWithFile } from "./bench";
   import Sidebar from "./Sidebar.svelte";
+  import type { Compared, CompareProgress, CompareView } from "./compare";
   import PageGrid, { type InsertKind } from "./PageGrid.svelte";
   import CropDialog from "./CropDialog.svelte";
   import SplitDialog, { type Part } from "./SplitDialog.svelte";
@@ -181,6 +184,20 @@
     writer: Writer | null;
     /** A Word document (M15), shown through a PDF laid out from it: never marked up as a PDF. */
     docx: boolean;
+    /**
+     * A comparison shown on this tab (M16): the other file, which side this
+     * tab's file is, the answer and the selected change. On screen only.
+     */
+    compare?: TabCompare | null;
+  }
+
+  interface TabCompare {
+    other: string;
+    /** The other file's password, if it has one, so Swap can open it. */
+    otherPw: string | null;
+    side: "old" | "new";
+    result: Compared;
+    current: number;
   }
 
   const STAMP_WORDS = ["معتمد", "مسودة", "سري", "APPROVED", "DRAFT", "CONFIDENTIAL", "RECEIVED"];
@@ -251,14 +268,15 @@
   let error = $state("");
   let recent: RecentEntry[] = $state.raw([]);
   let sidebarOpen = $state(false);
-  let sidebarPanel: "pages" | "bookmarks" | "comments" = $state("pages");
+  let sidebarPanel: "pages" | "bookmarks" | "comments" | "changes" = $state("pages");
   let findOpen = $state(false);
   let findBar: SearchBar | null = $state(null);
   let searchOptions: SearchOptions = $state(settings().searchOptions);
   let bench = false;
   let initialPath: string | null = $state(null);
   // Set while asking for a password; `path` null means the launch file.
-  let pwPrompt: { path: string | null; wrong: boolean } | null = $state(null);
+  /** A protected file's password asked for: to open `path`, or for `then` (a file to compare). */
+  let pwPrompt: { path: string | null; wrong: boolean; then?: (pw: string) => void } | null = $state(null);
   let password = $state("");
   let pwField: HTMLInputElement | null = $state(null);
   let transport: Transport = $state.raw(transports.protocol);
@@ -984,6 +1002,10 @@
     const state = old.viewState();
     const isActive = tabId === activeId;
     old.destroy();
+    if (tab.compare) {
+      patchTab(tabId, { compare: null });
+      if (tabId === activeId && sidebarPanel === "changes") sidebarPanel = "pages";
+    }
     const v = makeViewer(tabId, info);
     v.restore(state);
     if (!isActive) v.setActive(false);
@@ -1034,6 +1056,7 @@
     const t = tabs[i];
     if (t.viewer) {
       if (!bench) remember(t.path, t.name, t.viewer.pageCount, t.viewer.viewState());
+      void compareCancel(t.viewer.info.doc).catch(() => {});
       void closeDoc(t.viewer.info.doc);
       t.viewer.destroy();
     }
@@ -2049,8 +2072,129 @@
 
   function submitPassword(e: SubmitEvent) {
     e.preventDefault();
-    if (pwPrompt) void open(pwPrompt.path, password);
+    if (pwPrompt?.then) {
+      const then = pwPrompt.then;
+      pwPrompt = null;
+      then(password);
+      password = "";
+    } else if (pwPrompt) void open(pwPrompt.path, password);
   }
+
+  // ------------------------------------------------------------ compare (M16)
+
+  /** Picks the older version of the active document and compares the two. */
+  async function openCompare() {
+    if (!active?.viewer) return;
+    const r = await pickFile({ title: t("cmp.pickOlder"), filters: pdfFilter });
+    if (typeof r === "string") await compareWith(r);
+  }
+
+  /**
+   * Compares the active document (the newer version) with the file at
+   * `older` and shows the changes on its pages; the answer, or null when it
+   * failed, was cancelled or waits for a password.
+   */
+  async function compareWith(older: string, pw: string | null = null): Promise<Compared | null> {
+    const tab = active;
+    const v = tab?.viewer;
+    if (!tab || !v) return null;
+    const path = normalize(older);
+    const doc = v.info.doc;
+    cmpMod ??= await import("./compare");
+    const reading = (done: number, total: number) =>
+      (notice = { text: t("cmp.reading", { done, total }), path: null, sticky: true });
+    reading(0, 0);
+    const off = await listen<CompareProgress>("compare-progress", (e) => {
+      if (e.payload.doc === doc) reading(e.payload.done, e.payload.total);
+    });
+    let r: Compared;
+    try {
+      r = await compareFiles(doc, path, pw);
+    } catch (e) {
+      notice = null;
+      if (needsPassword(e)) {
+        pwPrompt = { path, wrong: pw !== null, then: (p) => void compareWith(path, p) };
+        password = "";
+        await tick();
+        pwField?.focus();
+      } else error = `${nameOf(path)}: ${e}`;
+      return null;
+    } finally {
+      off();
+    }
+    notice = null;
+    if (!r.complete || !tabs.some((x) => x.id === tab.id && x.viewer === v)) return null;
+    showCompare(tab.id, { other: path, otherPw: pw, side: "new", result: r, current: -1 });
+    if (r.old_words === 0 && r.new_words === 0) notice = { text: t("cmp.noText"), path: null };
+    else if (!r.changes.length) notice = { text: t("cmp.identical"), path: null };
+    else if (r.no_text_old.length || r.no_text_new.length)
+      notice = { text: t("cmp.noTextPages", { n: r.no_text_old.length + r.no_text_new.length }), path: null };
+    return r;
+  }
+
+  /** Compare's code (M16), loaded on first use: nothing of it at start-up. */
+  let cmpMod: typeof import("./compare") | null = null;
+
+  /** Shows `c` on the tab's pages and in the Changes panel. */
+  function showCompare(tabId: number, c: TabCompare) {
+    const v = tabs.find((x) => x.id === tabId)?.viewer;
+    if (!v || !cmpMod) return;
+    patchTab(tabId, { compare: c });
+    v.setCompare(cmpMod.marksFor(c.result, c.side), c.current);
+    if (tabId === activeId) {
+      sidebarOpen = true;
+      sidebarPanel = "changes";
+    }
+  }
+
+  /** Ends the tab's comparison: its marks go and the Changes panel closes. */
+  function endCompare(tabId: number) {
+    const tab = tabs.find((x) => x.id === tabId);
+    if (!tab?.compare) return;
+    tab.viewer?.setCompare(null);
+    patchTab(tabId, { compare: null });
+    if (tabId === activeId && sidebarPanel === "changes") sidebarPanel = "pages";
+  }
+
+  function pickChange(i: number) {
+    const tab = active;
+    if (!tab?.compare || !tab.viewer) return;
+    patchTab(tab.id, { compare: { ...tab.compare, current: i } });
+    tab.viewer.showChange(i);
+  }
+
+  /** Shows the comparison on the other file's tab (opened as Open would). */
+  async function swapCompare() {
+    const tab = active;
+    const c = tab?.compare;
+    if (!tab || !c) return;
+    const v = await open(c.other, c.otherPw);
+    const other = tabs.find((x) => x.viewer === v);
+    if (!v || !other || other.id === tab.id) return;
+    endCompare(tab.id);
+    showCompare(other.id, {
+      other: tab.path,
+      otherPw: null,
+      side: c.side === "new" ? "old" : "new",
+      result: c.result,
+      current: c.current,
+    });
+    if (c.current >= 0) v.showChange(c.current);
+  }
+
+  const compareView: CompareView | null = $derived.by(() => {
+    const c = active?.compare;
+    if (!c) return null;
+    return {
+      result: c.result,
+      side: c.side,
+      other: nameOf(c.other),
+      current: c.current,
+      onpick: pickChange,
+      onswap: () => void swapCompare(),
+      onclose: () => active && endCompare(active.id),
+    };
+  });
 
   // The status bar's zoom slider runs from 20% to 500%, with 100% in the middle.
   function greeting() {
@@ -2085,10 +2229,10 @@
     updateSettings({ sidebarOpen });
   }
 
-  function setPanel(p: "pages" | "bookmarks" | "comments") {
+  function setPanel(p: "pages" | "bookmarks" | "comments" | "changes") {
     sidebarPanel = p;
     if (p === "comments") void loadComments();
-    else updateSettings({ sidebarPanel: p });
+    else if (p !== "changes") updateSettings({ sidebarPanel: p });
   }
 
   function scrollBy(dy: number) {
@@ -2348,6 +2492,8 @@
   }
 
   onMount(() => {
+    // UI scenarios start a comparison without the file dialog.
+    (window as unknown as { __compareWith: typeof compareWith }).__compareWith = compareWith;
     // Measured as "usable window" in bench mode: first frame after mount.
     let windowReady = 0;
     requestAnimationFrame(() => (windowReady = performance.timeOrigin + performance.now()));
@@ -2905,6 +3051,9 @@
               <button class="big" onclick={() => void openCompress()} title={t("compress.buttonTitle")}>
                 <Icon name="compress" />{t("compress.button")}
               </button>
+              <button class="big" onclick={() => void openCompare()} title={t("cmp.buttonTitle")}>
+                <Icon name="twoPage" />{t("cmp.button")}
+              </button>
               <span class="sep"></span>
               <button class="big" onclick={() => (exportOpen = true)} title={t("export.buttonTitle")}>
                 <Icon name="exportImage" />{t("export.button")}
@@ -3167,9 +3316,10 @@
           {viewer}
           {page}
           outline={active.outline}
-          panel={sidebarPanel}
+          panel={sidebarPanel === "changes" && !compareView ? "pages" : sidebarPanel}
           onpanel={setPanel}
           {comments}
+          compare={compareView}
           selected={selAnnot?.id ?? null}
           oncomment={showComment}
           editable={!!viewer?.editor}

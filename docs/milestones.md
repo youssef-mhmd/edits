@@ -444,7 +444,7 @@ The reader compares the open PDF with an older version and sees what changed: wo
 
 - [x] `crates/edits-compare`: words with boxes from edits' page text, tatweel ignored, diff by `pdfcraft-compare` (git dependency, MIT OR Apache-2.0, no further dependencies; NOTICE credits it). Two 89-page documents with nothing in common diff in 0.03 s, every other word different in 0.05 s (release), so no cap is needed *(7 unit tests in `edits-compare`)*
 - [x] Command `compare_files`: the older file read beside the open one off the interface thread, with progress (`compare-progress`) and cancel (`compare_cancel`); a protected older file answers "needs a password" *(4 unit tests in `compare`, on the engine)*
-- [ ] Marks on the newer document's pages, the Changes panel (list, previous and next, counts, close) and Swap *(`tests/ui/compare.json`)*
+- [x] Marks on the newer document's pages (green added, red removed, amber changed; a removed passage is a bar between the words around it), the Changes panel (list, previous and next, counts, close) and Swap (the other file in its own tab, with the same marks seen from it) *(`tests/ui/compare.json`, 8 checks, rotation included; `design.json` finds no control without a hover rule)*. Compare's code and panel load on first use: `edits-bench app` on latin-text-2000p against M15, four interleaved sets of 5, first page median 610 vs 622 ms, cold start 464 vs 467 ms (both builds over the 600 ms first-page target on this machine, as before)
 - [ ] Agent tool `compare` *(`tests/agent/compare.json`; `agent-fuzz`)*
 - [ ] `edits-bench compare-fixtures` (made) and `compare-check`: pairs with known changes, counts and time
 - [ ] Speed: `edits-bench core` and `app` unchanged

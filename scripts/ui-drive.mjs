@@ -72,6 +72,8 @@ const evaluate = async (expression) => {
 await sleep(1500);
 // Scenarios that write files put them in the output folder.
 await evaluate(`window.__out = ${JSON.stringify(resolve(outDir).replaceAll("\\", "/"))}`);
+// The file opened, for scenarios that open a file beside it.
+if (pdf) await evaluate(`window.__file = ${JSON.stringify(resolve(pdf))}`);
 let mcp = null;
 const mcpOut = [];
 let failed = false;

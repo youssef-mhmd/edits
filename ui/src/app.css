@@ -21,6 +21,10 @@
 :root,
 :root[data-theme="dark"] {
   --bg: #1c1d21;
+  /* Compare (M16): added, removed and changed words. */
+  --cmp-ins: rgb(46 170 90);
+  --cmp-del: rgb(220 60 60);
+  --cmp-rep: rgb(230 160 30);
   --brand: #2b4ee6;
   --brand-light: #4466f5;
   --brand-dark: #1f37c2;
@@ -86,6 +90,9 @@
 
 :root[data-theme="light"] {
   --bg: #e8eaee;
+  --cmp-ins: rgb(30 150 70);
+  --cmp-del: rgb(205 40 40);
+  --cmp-rep: rgb(215 140 10);
   --brand: #2b4ee6;
   --brand-light: #4466f5;
   --brand-dark: #1f37c2;
@@ -257,6 +264,37 @@ body,
 .marks > .hit.current {
   background: rgb(255 130 0 / 0.55);
   outline: 2px solid rgb(230 100 0);
+}
+
+/* Compare (M16): marks on the words a comparison found changed. */
+.marks > .cmp {
+  border-bottom: 2px solid;
+}
+.marks > .cmp.ins {
+  background: color-mix(in srgb, var(--cmp-ins) 28%, transparent);
+  border-color: var(--cmp-ins);
+}
+.marks > .cmp.del {
+  background: color-mix(in srgb, var(--cmp-del) 24%, transparent);
+  border-color: var(--cmp-del);
+}
+.marks > .cmp.rep {
+  background: color-mix(in srgb, var(--cmp-rep) 30%, transparent);
+  border-color: var(--cmp-rep);
+}
+/* Where words were taken out: a bar between the words around them. */
+.marks > .cmp.bar {
+  width: 3px !important;
+  margin-left: -1.5px;
+  border: 0;
+  background: var(--cmp-del);
+}
+.marks > .cmp.ins.bar {
+  background: var(--cmp-ins);
+}
+.marks > .cmp.current {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .marks > .sel {

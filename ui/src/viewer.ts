@@ -60,6 +60,19 @@ const PRIO_PREVIEW_NEAR = 2000;
 const PRIO_TILE = 1000;
 const PRIO_BACKGROUND = 1;
 
+/** One box of a compared change (M16), in unrotated page fractions. */
+export type CompareMark = {
+  page: number;
+  rect: [number, number, number, number];
+  kind: "inserted" | "deleted" | "replaced";
+  /** The change's index in the comparison. */
+  change: number;
+  /** A deletion's place: a thin bar, not a box. */
+  bar?: boolean;
+};
+
+const CMP_CLASS = { inserted: "ins", deleted: "del", replaced: "rep" } as const;
+
 export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 8;
 
@@ -345,6 +358,9 @@ export class Viewer {
   private dragging = false;
   private hits = new Map<number, [number, number][]>();
   private currentHit: Hit | null = null;
+  /** Compare marks (M16) by page, and the change shown as current (-1: none). */
+  private cmp = new Map<number, CompareMark[]>();
+  private cmpCurrent = -1;
   dpr = window.devicePixelRatio || 1;
   /** Called when the reader clicks a link to a web address. */
   onExternalLink: (uri: string) => void = () => {};
@@ -1675,11 +1691,16 @@ export class Viewer {
     this.currentHit = h;
     if (old && this.views.has(old.page)) this.drawMarks(old.page);
     const t = await this.loadText(h.page);
-    const rects = rangeRects(t, h.start, h.end).map((r) => rotateRect(r, this._rotation));
-    if (this._mode === "single" && this.single !== h.page) this.goToPage(h.page);
-    const b = this.boxes.get(h.page);
-    if (!b || !rects.length) return this.goToPage(h.page);
-    const [l, top, r, bot] = rects[0];
+    this.scrollToRect(h.page, rangeRects(t, h.start, h.end)[0] ?? null);
+    if (this.views.has(h.page)) this.drawMarks(h.page);
+  }
+
+  /** Brings `rect` (unrotated page fractions) of `page` into view, or the page itself. */
+  private scrollToRect(page: number, rect: [number, number, number, number] | null) {
+    if (this._mode === "single" && this.single !== page) this.goToPage(page);
+    const b = this.boxes.get(page);
+    if (!b || !rect) return this.goToPage(page);
+    const [l, top, r, bot] = rotateRect(rect, this._rotation);
     const w = b.pw / this.dpr;
     const ht = b.ph / this.dpr;
     const y0 = b.y + top * ht;
@@ -1690,12 +1711,42 @@ export class Viewer {
     const x1 = b.x + r * w;
     if (x0 < s.scrollLeft || x1 > s.scrollLeft + s.clientWidth) s.scrollLeft = x0 - s.clientWidth / 3;
     this.schedule();
-    if (this.views.has(h.page)) this.drawMarks(h.page);
+  }
+
+  /**
+   * Shows a comparison's marks (M16), or none; `current` is the change shown
+   * as selected. Marks are on screen only.
+   */
+  setCompare(marks: CompareMark[] | null, current = -1) {
+    const pages = new Set(this.cmp.keys());
+    this.cmp = new Map();
+    for (const m of marks ?? []) {
+      const list = this.cmp.get(m.page);
+      if (list) list.push(m);
+      else this.cmp.set(m.page, [m]);
+      pages.add(m.page);
+    }
+    this.cmpCurrent = current;
+    for (const p of pages) if (this.views.has(p)) this.drawMarks(p);
+  }
+
+  /** Makes change `change` the current one and scrolls its first mark into view. */
+  showChange(change: number) {
+    const old = this.cmpCurrent;
+    this.cmpCurrent = change;
+    let first: CompareMark | null = null;
+    for (const [p, list] of this.cmp) {
+      const mine = list.some((m) => m.change === change);
+      const was = list.some((m) => m.change === old);
+      if ((mine || was) && this.views.has(p)) this.drawMarks(p);
+      for (const m of list) if (m.change === change && (!first || m.page < first.page)) first = m;
+    }
+    if (first) this.scrollToRect(first.page, first.rect);
   }
 
   private pageHasMarks(i: number): boolean {
     const o = this.ordered();
-    return this.hits.has(i) || (!!o && i >= o[0].page && i <= o[1].page);
+    return this.hits.has(i) || this.cmp.has(i) || (!!o && i >= o[0].page && i <= o[1].page);
   }
 
   /** Redraws page `i`'s selection and search highlights. */
@@ -1703,19 +1754,24 @@ export class Viewer {
     const v = this.views.get(i);
     if (!v) return;
     v.marks.replaceChildren();
+    const box = (r: [number, number, number, number], cls: string) => {
+      const [l, top, rt, bot] = rotateRect(r, this._rotation);
+      const d = document.createElement("div");
+      d.className = cls;
+      d.style.left = `${l * 100}%`;
+      d.style.top = `${top * 100}%`;
+      d.style.width = `${(rt - l) * 100}%`;
+      d.style.height = `${(bot - top) * 100}%`;
+      v.marks.append(d);
+    };
+    for (const m of this.cmp.get(i) ?? []) {
+      const cls = `cmp ${CMP_CLASS[m.kind]}${m.bar ? " bar" : ""}${m.change === this.cmpCurrent ? " current" : ""}`;
+      box(m.rect, cls);
+    }
     const t = this.texts.get(i);
     if (!t) return;
     const add = (start: number, end: number, cls: string) => {
-      for (const r of rangeRects(t, start, end)) {
-        const [l, top, rt, bot] = rotateRect(r, this._rotation);
-        const d = document.createElement("div");
-        d.className = cls;
-        d.style.left = `${l * 100}%`;
-        d.style.top = `${top * 100}%`;
-        d.style.width = `${(rt - l) * 100}%`;
-        d.style.height = `${(bot - top) * 100}%`;
-        v.marks.append(d);
-      }
+      for (const r of rangeRects(t, start, end)) box(r, cls);
     };
     for (const [s, e] of this.hits.get(i) ?? []) {
       const cur = this.currentHit && this.currentHit.page === i && this.currentHit.start === s;

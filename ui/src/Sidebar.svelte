@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { CompareView } from "./compare";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   // Side panel: page thumbnails and the bookmark tree for the active tab.
@@ -13,8 +14,8 @@
     /** Current page, 0-based. */
     page: number;
     outline: OutlineItem[] | null;
-    panel: "pages" | "bookmarks" | "comments";
-    onpanel: (p: "pages" | "bookmarks" | "comments") => void;
+    panel: SidePanel;
+    onpanel: (p: SidePanel) => void;
     /** Every annotation of the document; null while loading. */
     comments: AnnotView[] | null;
     selected: number | null;
@@ -22,9 +23,30 @@
     /** Bookmarks can be changed; each change goes through `onbookmark`. */
     editable: boolean;
     onbookmark: (op: BookmarkOp) => void;
+    /** The tab's comparison (M16), shown in the Changes panel; null when none. */
+    compare: CompareView | null;
   }
-  let { viewer, page, outline, panel, onpanel, comments, selected, oncomment, editable, onbookmark }: Props =
-    $props();
+
+  type SidePanel = "pages" | "bookmarks" | "comments" | "changes";
+  let {
+    viewer,
+    page,
+    outline,
+    panel,
+    onpanel,
+    comments,
+    selected,
+    oncomment,
+    editable,
+    onbookmark,
+    compare,
+  }: Props = $props();
+  const tabList = $derived([
+    ["pages", "pages", t("side.pages")],
+    ["comments", "comment", t("side.comments")],
+    ["bookmarks", "bookmark", t("side.bookmarks")],
+    ...(compare ? [["changes", "twoPage", t("cmp.panel")]] : []),
+  ] as [SidePanel, string, string][]);
 
   const css = (c: number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(" ")})`;
   /** "D:20261127101500Z" as a short local date. */
@@ -220,7 +242,7 @@
     e.preventDefault();
   }
 
-  async function showPanel(p: "pages" | "bookmarks" | "comments") {
+  async function showPanel(p: SidePanel) {
     onpanel(p);
     await tick();
   }
@@ -295,7 +317,7 @@
 
 <aside class="sidebar" aria-label={t("side.label")}>
   <div class="tabs" role="tablist">
-    {#each [["pages", "pages", t("side.pages")], ["comments", "comment", t("side.comments")], ["bookmarks", "bookmark", t("side.bookmarks")]] as const as [id, icon, name] (id)}
+    {#each tabList as [id, icon, name] (id)}
       <button
         role="tab"
         aria-selected={panel === id}
@@ -338,6 +360,8 @@
         {/each}
       </div>
     </div>
+  {:else if panel === "changes" && compare}
+    {#await import("./ComparePanel.svelte") then m}<m.default {...compare} />{/await}
   {:else if panel === "comments"}
     <div class="comments">
       {#if comments === null}

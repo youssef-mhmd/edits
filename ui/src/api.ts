@@ -1,6 +1,7 @@
 // Calls into the Rust side.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { Compared } from "./compare";
 
 export interface PageSize {
   w: number;
@@ -398,6 +399,10 @@ export interface ExportProgress {
 export const exportDoc = (doc: number, target: string, stem: string, options: ExportOptions) =>
   invoke<{ files: string[]; complete: boolean }>("export_doc", { doc, target, stem, options });
 export const exportCancel = (doc: number) => invoke<void>("export_cancel", { doc });
+/** Compares the open document `doc` with the older file (M16); progress as `compare-progress`. */
+export const compareFiles = (doc: number, older: string, password: string | null) =>
+  invoke<Compared>("compare_files", { doc, older, password });
+export const compareCancel = (doc: number) => invoke<void>("compare_cancel", { doc });
 export type CompressLevel = "lossless" | "balanced" | "small";
 export interface Compressed {
   before: number;
