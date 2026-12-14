@@ -84,6 +84,18 @@ Text does not flow from one page to the next.
 
 Protect, apply redactions, remove hidden data and compress save the file straight away.
 
+## Compare two PDFs
+
+Open the newer version, then choose **Compare** on the Document tab and pick the older version. edits reads both and marks what changed on the newer file's pages:
+
+- **Green:** words added.
+- **Red:** words removed. A red bar shows where they were.
+- **Amber:** words changed.
+
+The **Changes** panel in the sidebar lists every change with its page and its words before and after. Click one, or use the arrows, to go to it. **Swap** opens the older file and shows the same changes on its pages. **Close** ends the comparison. It also ends when you close the tab or change its pages.
+
+Words are compared, not their look: a change of font or colour is not marked. Arabic is compared by whole words, and a tatweel (ـ) does not count as a change. Scanned pages have no words to compare; recognise their text first (OCR). Marks are on the screen only: nothing is written into either file.
+
 ## Word documents
 
 edits opens Word documents (`.docx`). Their pages are laid out as Word would set them, and you can read, search, zoom and print them like a PDF. A long document takes a moment to lay out the first time.

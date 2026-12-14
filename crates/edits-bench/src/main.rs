@@ -242,6 +242,9 @@ fn main() -> ExitCode {
         "docx-check" => {
             docx::check(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
         }
+        "compare-check" => {
+            compare::check(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/compare")))
+        }
         "compare-fixtures" => {
             compare::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/compare")))
         }
