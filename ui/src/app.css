@@ -17,16 +17,18 @@
 }
 
 /* The interface's type: IBM Plex Sans Arabic, the brand's face, bundled
-   (scripts/gen-ui-fonts.py), Latin and Arabic in one family. */
+   (scripts/gen-ui-fonts.py), Latin and Arabic in one family. index.html
+   preloads both files, so the shell is laid out once, with the font: found
+   only at layout, it cost the first page 10 ms (edits-bench app). */
 @font-face {
   font-family: "IBM Plex Sans Arabic";
-  src: url("./fonts/IBMPlexSansArabic-Regular.woff2") format("woff2");
+  src: url("/fonts/IBMPlexSansArabic-Regular.woff2") format("woff2");
   font-weight: 400;
   font-display: block;
 }
 @font-face {
   font-family: "IBM Plex Sans Arabic";
-  src: url("./fonts/IBMPlexSansArabic-Bold.woff2") format("woff2");
+  src: url("/fonts/IBMPlexSansArabic-Bold.woff2") format("woff2");
   font-weight: 700;
   font-display: block;
 }

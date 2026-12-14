@@ -550,6 +550,15 @@ Print as Acrobat's Print dialog lays out sheets: fit, actual size, shrink, custo
 
 ---
 
+## Paper: the interface in the brand
+
+Design: docs/superpowers/specs/2026-12-14-ui-redesign-design.md. Plan: docs/superpowers/plans/2026-12-14-ui-redesign.md.
+
+- [x] Our own icon set in place of Kubai: 98 icons on a 24 grid, one 1.75 stroke, square ends; coral only for a cursor, yellow only on the highlighter (`scripts/gen-icons.mjs`, `--sheet` for a contact sheet)
+- [x] Themes Paper (light) and Graphite (dark); IBM Plex Sans Arabic as the interface's type, preloaded *(found only at layout it cost the first page 10 ms; preloaded, `edits-bench app` on latin-text-2000p against M16, four interleaved sets of 5: first page median 316 vs 324 ms, cold start 225 vs 232 ms, sharp after scroll, zoom and memory unchanged)*
+- [x] Title bar, ribbon, sidebar, status bar and floating bars restyled; the caret is coral *(`tests/ui/look.json` shoots both themes in English and Arabic; design, shell, annotate, navigate, compare, docx, textedit, organize, items and agent scenarios pass; `design.json` finds no control without a hover rule)*
+- [ ] Named groups under the ribbon's commands (Mark up, Approve...)
+
 ## After 1.0
 
 See PRD section 6. First in line: macOS (Apple Silicon) and Linux builds.
