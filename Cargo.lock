@@ -1725,6 +1725,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "edits-compare"
+version = "1.1.0"
+dependencies = [
+ "edits-core",
+ "pdfcraft-compare",
+]
+
+[[package]]
 name = "edits-core"
 version = "1.1.0"
 dependencies = [
@@ -4562,6 +4570,11 @@ dependencies = [
  "memchr",
  "ryu",
 ]
+
+[[package]]
+name = "pdfcraft-compare"
+version = "0.23.1"
+source = "git+https://github.com/storytold/pdfcraft?rev=80acbd07015bf99c396e170c260bbf323f1605fe#80acbd07015bf99c396e170c260bbf323f1605fe"
 
 [[package]]
 name = "pdfium-render"

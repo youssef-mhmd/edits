@@ -1,0 +1,15 @@
+[package]
+name = "edits-compare"
+description = "Compare two PDFs word by word: words from edits' reader, diff by pdfcraft-compare"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+edits-core = { workspace = true }
+pdfcraft-compare = { workspace = true }
+
+[lints]
+workspace = true

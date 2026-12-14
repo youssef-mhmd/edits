@@ -442,7 +442,7 @@ Later (not in M15):
 
 The reader compares the open PDF with an older version and sees what changed: words added, removed and replaced, marked on the pages, listed and stepped through. Agents get the same list. The first PdfCraft import (PRD 6, item 4): its `pdfcraft-compare` diff over edits' own words, so Arabic compares by real words in reading order. Design: `docs/superpowers/specs/2026-12-14-compare-design.md`.
 
-- [ ] `crates/edits-compare`: words with boxes from edits' page text, tatweel ignored, diff by `pdfcraft-compare` (git dependency, MIT OR Apache-2.0, no further dependencies)
+- [x] `crates/edits-compare`: words with boxes from edits' page text, tatweel ignored, diff by `pdfcraft-compare` (git dependency, MIT OR Apache-2.0, no further dependencies; NOTICE credits it). Two 89-page documents with nothing in common diff in 0.03 s, every other word different in 0.05 s (release), so no cap is needed *(7 unit tests in `edits-compare`)*
 - [ ] Command `compare_files`: the older file read beside the open one off the interface thread, with progress and cancel
 - [ ] Marks on the newer document's pages, the Changes panel (list, previous and next, counts, close) and Swap *(`tests/ui/compare.json`)*
 - [ ] Agent tool `compare` *(`tests/agent/compare.json`; `agent-fuzz`)*
