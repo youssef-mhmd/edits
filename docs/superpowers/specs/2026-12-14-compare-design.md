@@ -14,7 +14,8 @@ export with the redaction audit, then measuring, form JavaScript, XFA and print 
 
 - Document tab → **Compare**. The open document is the newer version; a file dialog picks the older
   one. A **Swap** button in the result turns it the other way round.
-- A new tab, "Changes: <name>", shows the newer document with the changes marked: added words green,
+- The newer document's own tab shows the changes marked (tabs are one per file, so a second tab of
+  the same file is not possible): added words green,
   removed words red (a mark where they were, the removed text in the list and on hover), replaced
   words amber.
 - The sidebar shows a numbered list of changes: kind, page, and the old and new text. Clicking one
@@ -22,6 +23,8 @@ export with the redaction audit, then measuring, form JavaScript, XFA and print 
 - Identical text says so. A page with no text (a scan) is named in a notice: compare needs text, so
   recognise the scan first.
 - The marks are on screen only. Nothing is written into either file.
+- Close in the Changes panel ends the comparison; so do closing the tab and changing its pages. Swap
+  opens the older file in its own tab, as Open would, and moves the comparison there.
 
 ## Rules
 
