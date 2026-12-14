@@ -14,6 +14,8 @@ const PRIORITY: edits_core::Priority = 2400;
 const MAX_IMAGE: u32 = 2400;
 /// Search answers this many matches at most.
 const MAX_MATCHES: usize = 500;
+/// Compare answers this many changes at most (the counts cover them all).
+const MAX_CHANGES: usize = 500;
 /// `page_text` over many pages stops before its answer, as sent (compact
 /// JSON, `rpc::item`), passes this many bytes; at least one page is always
 /// given, and `remaining` names the pages left out.
@@ -28,6 +30,7 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
             let list: Vec<Value> = list.into_iter().map(|(f, ar)| json!({"family": f, "arabic": ar})).collect();
             return Ok(Content::Json(Value::from(list)));
         }
+        "compare" => return compare(app, &args, ctx).await.map(Content::Json),
         "signatures" => {
             let n = crate::state::load_signatures(app.clone()).as_array().map_or(0, Vec::len);
             return Ok(Content::Json(json!({"count": n, "note": "pass `signature` (from 1) to sign"})));
@@ -241,6 +244,101 @@ fn compact(o: &mut serde_json::Map<String, Value>) {
 
 fn json_of<T: serde::Serialize>(v: &T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+/// The `compare` tool (M16): two documents, each a tab or a silent document,
+/// compared as `compare_files` does; boxes in points of their own side's
+/// page, pages from 1.
+async fn compare(app: &tauri::AppHandle, args: &Value, ctx: CallCtx) -> Result<Value, String> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::Manager;
+    let id = |key: &str| args[key].as_u64().map(|v| v as u32).ok_or(format!("missing argument `{key}`"));
+    let st = app.state::<super::host::AgentState>();
+    let old = st.doc_of(id("old")?)?;
+    let new = st.doc_of(id("new")?)?;
+    // Never a page with a paragraph's hole in it, on either side.
+    let _r_new = crate::textedit::begin_reading(app, new).await?;
+    let _r_old = if old == new { None } else { Some(crate::textedit::begin_reading(app, old).await?) };
+    let engine = app.state::<crate::AppState>().engine.clone();
+    // Stops when the agent goes.
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut gone = ctx.gone.clone();
+    let s2 = stop.clone();
+    tauri::async_runtime::spawn(async move {
+        while !*gone.borrow() {
+            if gone.changed().await.is_err() {
+                return;
+            }
+        }
+        s2.store(true, Ordering::Relaxed);
+    });
+    let progress = ctx.progress.clone();
+    let e2 = engine.clone();
+    let s3 = stop.clone();
+    let (r, old_sizes, new_sizes) = blocking(move || {
+        let old_sizes = e2.info(old).map_err(|e| e.to_string())?.pages;
+        let new_sizes = e2.info(new).map_err(|e| e.to_string())?.pages;
+        let r = crate::compare::run_compare(&e2, new, old, &s3, |done, total| {
+            progress.report(done as u64, total as u64, &format!("page {done} of {total}"))
+        })?;
+        Ok((r, old_sizes, new_sizes))
+    })
+    .await?;
+    stop.store(true, Ordering::Relaxed);
+    if !r.complete {
+        return Err("cancelled".into());
+    }
+    let pt = |sizes: &[PageSize], v: &crate::compare::RectView| -> Value {
+        let s = sizes.get(v.page as usize).copied().unwrap_or(PageSize { w: 0.0, h: 0.0 });
+        let [l, t, rt, b] = v.rect;
+        json!([round((l * s.w) as f64), round((t * s.h) as f64), round((rt * s.w) as f64), round((b * s.h) as f64)])
+    };
+    let side = |sizes: &[PageSize], s: &crate::compare::SideView| -> Value {
+        let mut o = json!({
+            "text": s.text,
+            "page": s.page + 1,
+            "boxes": s.rects.iter().map(|v| pt(sizes, v)).collect::<Vec<_>>(),
+        });
+        if s.last_page != s.page {
+            o["last_page"] = json!(s.last_page + 1);
+        }
+        if let Some(n) = &s.near {
+            o["near"] = pt(sizes, n);
+        }
+        o
+    };
+    let changes: Vec<Value> = r
+        .changes
+        .iter()
+        .take(MAX_CHANGES)
+        .map(|c| {
+            json!({"kind": c.kind, "page": c.new.page + 1,
+                   "old": side(&old_sizes, &c.old), "new": side(&new_sizes, &c.new)})
+        })
+        .collect();
+    let pages = |v: &[u32]| v.iter().map(|p| p + 1).collect::<Vec<_>>();
+    let mut out = json!({
+        "inserted": r.inserted,
+        "deleted": r.deleted,
+        "replaced": r.replaced,
+        "identical": r.changes.is_empty() && (r.old_words > 0 || r.new_words > 0),
+        "words": {"old": r.old_words, "new": r.new_words},
+        "changes": changes,
+    });
+    if r.changes.len() > MAX_CHANGES {
+        out["more"] = json!(r.changes.len() - MAX_CHANGES);
+    }
+    if !r.no_text_old.is_empty() {
+        out["no_text_old"] = json!(pages(&r.no_text_old));
+    }
+    if !r.no_text_new.is_empty() {
+        out["no_text_new"] = json!(pages(&r.no_text_new));
+    }
+    if r.old_words == 0 && r.new_words == 0 {
+        out["note"] = json!("neither document has text to compare: run ocr on scans first");
+    }
+    Ok(out)
 }
 
 async fn blocking<R: Send + 'static>(f: impl FnOnce() -> Result<R, String> + Send + 'static) -> Result<R, String> {

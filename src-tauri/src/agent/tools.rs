@@ -237,6 +237,16 @@ static CATALOG: &[Tool] = &[
         [TAB, PAGE]
     ),
     tool!("fonts", Rust, false, "Installed font families text can be set in, and which have Arabic.", []),
+    tool!(
+        "compare",
+        Rust,
+        true,
+        "Compares two open documents word by word (Arabic-aware): what was inserted, deleted or replaced from old to new, with pages and boxes in points.",
+        [
+            ("old", "integer", true, "The older version: a tab id, or a document opened with silent: true."),
+            ("new", "integer", true, "The newer version: a tab id, or a document opened with silent: true."),
+        ]
+    ),
     tool!("properties", Rust, false, "Title, author, subject, keywords and the other document properties.", [TAB]),
     tool!(
         "hidden_data",

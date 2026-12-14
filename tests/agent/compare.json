@@ -1,0 +1,17 @@
+[
+  {"copy": ["corpus/files/compare/cmp-new.pdf", "new.pdf"]},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/compare/cmp-new.pdf", "silent": true}, "save": "n"},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/compare/cmp-old.pdf", "silent": true}, "save": "o"},
+  {"call": "compare", "args": {"old": "${o.tab}", "new": "${n.tab}"}, "save": "c",
+   "expect": {"json": {"inserted": 1, "deleted": 1, "replaced": 1, "identical": false,
+     "changes": {"$length": 3, "0": {"kind": "replaced", "page": 1, "old": {"text": "annual"}, "new": {"text": "quarterly"}}}}}},
+  {"assert": "saved.c.changes[0].new.boxes.length === 1 && saved.c.changes[0].new.boxes[0].every((v) => v >= 0) && saved.c.changes[0].new.boxes[0][2] > saved.c.changes[0].new.boxes[0][0] && saved.c.changes[0].new.boxes[0][2] <= 612", "label": "boxes in points on the page"},
+  {"assert": "saved.c.changes.some((ch) => ch.kind === 'deleted' && ch.new.boxes.length === 0 && ch.new.near && ch.old.page === 2)", "label": "a deletion has its place in the new file and its page in the old"},
+  {"call": "compare", "args": {"old": "${n.tab}", "new": "${n.tab}"}, "expect": {"json": {"identical": true, "changes": {"$length": 0}}}},
+  {"call": "open", "args": {"path": "new.pdf"}, "save": "t"},
+  {"call": "paragraph_set", "args": {"tab": "${t.tab}", "page": 1, "find": "quarterly", "text": "0. The committee reviewed the quarterly report before the meeting and agreed the budget."}},
+  {"call": "compare", "args": {"old": "${o.tab}", "new": "${t.tab}"}, "save": "e"},
+  {"assert": "saved.e.changes.some((ch) => ch.new.text === 'budget.' && ch.new.boxes.length === 1 && Math.abs(ch.new.boxes[0][1] - 89.4) < 2) && saved.e.changes.some((ch) => ch.old.text === 'plan.')", "label": "an unsaved edit is compared, with its box"},
+  {"call": "compare", "args": {"old": 99, "new": "${n.tab}"}, "expect": {"error": "no tab 99"}},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/synthetic/encrypted-aes256-user-edits.pdf", "silent": true}, "expect": {"error": "password"}}
+]
