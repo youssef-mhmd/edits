@@ -30,6 +30,9 @@
   --ribbon-shadow: rgb(0 0 0 / 0.35);
   --title-bg: #18191c;
   --title-text: #e8e8ea;
+  --logo-left: #2b4ee6;
+  --logo-right: #7f95f2;
+  --logo-cursor: #ff6a3d;
   --title-hover: rgb(255 255 255 / 0.09);
   --tabbar: #151517;
   --tab-hover: rgb(255 255 255 / 0.07);
@@ -66,7 +69,7 @@
   --close-hover: #c42b1c;
   --guide: #ff3d9a;
   --page-edit: rgb(255 255 255 / 0.96);
-  --pdf-badge: #ff6a3d;
+  --pdf-badge: #e0262b;
   --format: #c084fc;
   --hue-blue: #6aa8ff;
   --hue-green: #4ade80;
@@ -92,6 +95,9 @@
   --ribbon-shadow: rgb(20 30 60 / 0.1);
   --title-bg: linear-gradient(90deg, var(--brand-dark), var(--brand) 60%, var(--brand-light));
   --title-text: #ffffff;
+  --logo-left: #2b4ee6;
+  --logo-right: #7f95f2;
+  --logo-cursor: #ff6a3d;
   --title-hover: rgb(255 255 255 / 0.16);
   --tabbar: #dadae0;
   --tab-hover: rgb(255 255 255 / 0.16);
@@ -128,7 +134,7 @@
   --close-hover: #c42b1c;
   --guide: #e0007a;
   --page-edit: rgb(255 255 255 / 0.96);
-  --pdf-badge: #e8552b;
+  --pdf-badge: #e0262b;
   --format: #8a3ffc;
   --hue-blue: #2563eb;
   --hue-green: #16a34a;
