@@ -449,6 +449,105 @@ The reader compares the open PDF with an older version and sees what changed: wo
 - [x] `edits-bench compare-fixtures` and `compare-check`: seven pairs with known changes, all ok. Release, read and diff: `long` (89 pages, one word) 809 + 12 ms, `unrelated` (62 pages each, nothing in common) 184 + 10 ms, `cmp` (the UI pair) 32 + 0.5 ms; the 10 s limit is far off
 - [x] Speed: `edits-bench core` and `app` unchanged. `edits-core` has no change; `core` on latin-text-2000p passes (open to first page sharp 62 ms, zoom p95 23 ms, scrolled page p95 12 ms). `app` on latin-text-2000p, final build against M15 in turn: cold start 427, 443 vs 424, 430 ms; first page 564, 569 vs 559, 565 ms; scroll p95 7.1 vs 7.1 ms; memory above start over its target on both, as before. Full checks: fmt, clippy, `cargo test --workspace` (589 passed), `cargo deny check licenses`, lint, type check, release build, all 28 agent scenarios, `tests/ui/compare.json`, `design.json`, `agent.json`, `tests/close.ps1`, `text-check`. `agent::host::tests::disconnect_ends_connections_and_stop_closes_the_pipe` failed about once in ten runs: the test disconnected before the ping was answered, and checked the pipe once although its last instance closes a moment after the host stops. The test now waits for both; 0 failures in 60 runs
 
+
+## PdfCraft imports (M17 to M26)
+
+The rest of storytold's PdfCraft (`../refs/pdfcraft`, MIT OR Apache-2.0), one crate per milestone, in the order agreed after M16. Each comes in as M16's compare did: a git dependency pinned by revision, never copied into the tree; edits' own reader and session stay the source of truth; a ribbon command, an agent tool, a UI scenario, an agent scenario and an `edits-bench` check; English and Arabic interface text; `cargo deny check licenses`, `edits-bench core` and `app` before and after, with the exe size noted. A crate whose work needs a change to the file goes through the session (undo, recovery, the screen showing what will be saved), never around it. NOTICE credits each.
+
+Eight of the ten (`sign`, `preflight`, `a11y`, `xfdf`, `audit`, `measure`, `xfa`, `print`) are built on PdfCraft's object layer, `pdfcraft-cos`, and need M17 first. `export` and `js` are not, and can be done before it if wanted.
+
+## M17 "Common ground": one craft-libs for WordCraft and PdfCraft
+
+`pdfcraft-cos` needs hayro-syntax patched from craft-libs at rev 9888a585; edits' Word support (M15) needs krilla patched from craft-libs at rev 823197fc. Cargo takes one patch per crate for the whole workspace, so the two cannot both build.
+
+- [ ] Find one craft-libs revision that both WordCraft (at the rev M15 pins) and PdfCraft (at the rev in `../refs/pdfcraft`) build against, or newer revisions of both that share one; ask storytold if none does. Never fork or copy craft-libs into the tree
+- [ ] `cargo tree -d` shows one krilla and one hayro-syntax
+- [ ] A bridge crate `edits-craft`: the document as on screen (base file plus the session's update, protected files decrypted with the session's key) opened as a `pdfcraft_cos` document, read only, with a test on the corpus (every file opens or fails cleanly, never panics or hangs)
+- [ ] M15 unchanged: `docx-check` (every font at 95% or more), `tests/ui/docx.json`, `tests/agent/docx.json`; `edits-bench core` and `app` unchanged
+
+## M18 "Seal": certificate signatures (`pdfcraft-sign`)
+
+PRD 6 item 3. Sign with a certificate (PAdES B-B, `ETSI.CAdES.detached`, from a .pfx/.p12 file) and check the signatures a file already has. Today edits only places signature pictures (M5).
+
+- [ ] Signature fields listed with who signed, when, and whether each is valid, intact and covers the whole file (changes after signing named)
+- [ ] Sign: pick a certificate file and its password, a field or a box to draw; the signature is an incremental save after the session's update, so nothing signed is written again. The appearance can carry the signer's picture from `signatures.json`
+- [ ] A signed file is never rewritten by protect, redact, clean or compress without saying that the signatures will break
+- [ ] Sidebar or Document tab: a Signatures panel; agent tools `signatures_check` and `sign_certificate`
+- [ ] RSA through aws-lc-rs: check its licence (`cargo deny`) and the build on Windows; the exe size noted
+- [ ] `edits-bench sign-check`: test certificates made by the bench, signed files opened in Acrobat Reader by hand once
+
+## M19 "Archive": PDF/A checks (`pdfcraft-preflight`)
+
+PRD 6 item 5, first half. Check a file against PDF/A-2b and PDF/A-3b and list what fails, in plain words.
+
+- [ ] Document tab: PDF/A check with the level; the issues listed with their pages, in English and Arabic (the crate's wording goes through `i18n`, not shown raw)
+- [ ] Agent tool `pdfa_check`
+- [ ] `edits-bench pdfa-check` on the corpus: files that declare PDF/A, files that do not, damaged files (no panics)
+- [ ] Not in this milestone: converting to PDF/A (a later milestone if wanted)
+
+## M20 "Reach": accessibility check (`pdfcraft-a11y`)
+
+PRD 6 item 5, second half. The 32 rules of Acrobat's Accessibility Checker in its seven categories: passed, failed, needs a manual check, or skipped, with the pages and elements at fault, and the report as HTML.
+
+- [ ] Document tab: Accessibility check; results grouped by category in a panel, each finding taking the reader to its page
+- [ ] The fixes that are plain changes (document language, title shown in the title bar) offered as session edits with undo; nothing else changed
+- [ ] Arabic documents: right-to-left reading order and language checked the same way; a hand-checked Arabic Word export in the corpus as the test file
+- [ ] Agent tool `accessibility_check`; `edits-bench a11y-check` on the corpus
+
+## M21 "Flow": export to Word, HTML, RTF and Markdown (`pdfcraft-export`)
+
+PRD 6 item 6, first half. Not built on `pdfcraft-cos`: its input is pages of paragraphs (text, box, size, bold, italic) and pictures in reading order, which edits makes from its own content model (M7, M11) as it made words for compare. May be done before M17.
+
+- [ ] Pages from edits' paragraphs (`Line::logical` for Arabic, so text stays in logical order), pictures from the content model
+- [ ] Export dialog: Word (.docx), HTML, RTF, Markdown beside the PNG, JPEG and text it has
+- [ ] The .docx opens in edits' own Word view (M15) and in Word; Arabic paragraphs are right to left
+- [ ] Its craft-libs crates (docx, html, rtf, xml, zip and others) at PdfCraft's revision build beside WordCraft's; if they clash, this milestone waits for M17
+- [ ] Agent tool `export` gains the formats; `edits-bench export-check`: the Arabic and English Word sources in `corpus/files/word` round-tripped, words found in the export
+
+## M22 "Exchange": comments and form data in and out, and the redaction audit (`pdfcraft-xfdf`, `pdfcraft-audit`)
+
+Comments and form data to and from other apps (XFDF, FDF, XML, CSV), and a check that redaction really removed what it covers.
+
+- [ ] Export comments (XFDF) and form data (XFDF, FDF, XML, CSV); import them as session changes with one undo step
+- [ ] Comments from Acrobat keep their geometry, colours, authors, dates and replies; edits' own comment kinds round-trip
+- [ ] Redaction audit: covered text still there under a filled box, and redaction marks never applied, listed with pages; offered before saving a file with marks, and as a Document tab command
+- [ ] Agent tools `comments_export`, `comments_import`, `redaction_audit`
+- [ ] `edits-bench xfdf-check` (round trip on the corpus) and `audit-check` (files redacted by edits pass; a box drawn over text fails)
+
+## M23 "Rule": measuring (`pdfcraft-measure`)
+
+Calibrated distance, perimeter and area on drawings, saved as standard measurement annotations other readers show.
+
+- [ ] Comment tab: Distance, Perimeter and Area tools; a scale per page (for example 1 cm = 1 m) read from the file or set by the reader
+- [ ] Results shown while drawing and kept as line, polyline and polygon annotations with /Measure, in the session with undo
+- [ ] Agent tool `measure`; UI scenario on a drawing from the corpus
+
+## M24 "Script": JavaScript in forms (`pdfcraft-js`)
+
+Field scripts (format, keystroke, validate, calculate), button actions and document scripts, in boa (a JavaScript engine in Rust). Not built on `pdfcraft-cos`; may be done before M17.
+
+- [ ] Scripts run off the interface thread with a time limit; a script that loops or fails never hangs the app, and its error is shown once
+- [ ] Calculated fields update as the reader types; formats (dates, numbers, currency) and validation as Acrobat does them
+- [ ] A setting turns scripts off; files from the internet ask first
+- [ ] boa's licence checked, and its size: the exe size before and after noted, and `edits-bench app` start-up unchanged (the engine loads only when a file has scripts)
+- [ ] `edits-bench js-check` on forms with scripts in the corpus
+
+## M25 "Template": XFA forms (`pdfcraft-xfa`)
+
+Dynamic XFA forms show a "requires Adobe Reader" page in most readers. This crate lays out the XML template as ordinary pages and fields.
+
+- [ ] An XFA form opens as its real pages and fields (shown as a converted copy: the reader is told, and saving writes a new file, never over the original without asking)
+- [ ] Fields fill and save with edits' own form code (M5)
+- [ ] `edits-bench xfa-check` on XFA files added to the corpus (static and dynamic), damaged ones included
+
+## M26 "Press": print layouts (`pdfcraft-print`)
+
+Print as Acrobat's Print dialog lays out sheets: fit, actual size, shrink, custom scale, several pages per sheet, booklets, posters.
+
+- [ ] The print dialog gains page sizing, pages per sheet and booklet; the sheets are made by `impose` and printed as edits prints now (`print.ts`), or sent to the printer as PDF if that proves better
+- [ ] Previews of the sheets before printing
+- [ ] `edits-bench print-check`: sheets for each layout on the corpus, checked for page count and placement
+
 ---
 
 ## After 1.0
