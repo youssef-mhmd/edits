@@ -217,6 +217,9 @@ Recommendation: option 1, unless the spike shows the edit-to-preview delay is ab
 - Size: the installer grew from 38 MB to 47.5 MB (45.3 MiB; the exe from 21.5 to 55.5 MB), within the 60 MB target. Licences: Typst and its dependencies pass `cargo deny`.
 - To watch: Typst's memo cache grows with every layout and must be trimmed (`comemo::evict`); the font book reads each installed font's header once, which needs a cache for start-up; edits' own text reader doubles lam-alef with tanween in Typst's files (the reader, not the file, to be checked in Acrobat).
 
+### 8.7 Word documents
+Readers get Word files as often as PDFs. edits opens, reads, fills, changes, saves and exports them with **WordCraft's own libraries** (`wordcraft-docx` reads and writes .docx, `wordcraft-pdf` lays it out; MIT OR Apache-2.0, from the same authors as the editor WordCraft), taken as git dependencies pinned by revision, never copied in. **Decision (M15, 2026-12-13):** the workspace moves from Rust 1.88 to 1.95, which those libraries need; Tauri plugin versions stay. A Word tab shows the document laid out by WordCraft through the PDF viewer, so rendering, text, search and printing are the PDF paths; its view is never edited as a PDF. Arabic is shaped by WordCraft's layout (harfrust, a HarfBuzz port). PDFCraftTool's pdfcraft (AGPL) is never used; it is not storytold's PdfCraft (`../refs/pdfcraft`, MIT OR Apache-2.0), which may be used.
+
 ## 9. Quality
 - Test corpus: a collection of real PDFs (Arabic and Latin, scanned and digital, forms, encrypted, damaged, very large). Every file must open without a crash, and every file saved by edits must open in Chrome, Edge and Acrobat Reader.
 - Unit tests in each crate; end-to-end tests that drive the app.

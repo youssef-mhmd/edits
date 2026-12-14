@@ -84,9 +84,18 @@ Text does not flow from one page to the next.
 
 Protect, apply redactions, remove hidden data and compress save the file straight away.
 
+## Word documents
+
+edits opens Word documents (`.docx`). Their pages are laid out as Word would set them, and you can read, search, zoom and print them like a PDF. A long document takes a moment to lay out the first time.
+
+- Pages of a Word document are not marked up: comments, drawing and editing tools are for PDFs. To mark one up, save it as PDF (Save As, then choose PDF) and open the PDF.
+- Save (Ctrl S) writes the Word document. Save As writes another Word document, or a PDF of its pages.
+- Protected Word documents ask for their password.
+- An AI agent can change a Word document's text, replace words and fill its form fields (see below). Ctrl Z takes back what it did.
+
 ## Let an AI agent use edits
 
-An AI agent, such as Claude Code or Claude Desktop, can use edits for you: open files, read them, comment, fill forms, organise pages, edit text, recognise scans, protect, redact and write documents. It works in the edits window you see. Its changes go into the same undo history as yours, so Ctrl Z takes back anything it did. Nothing is saved unless you or the agent saves.
+An AI agent, such as Claude Code or Claude Desktop, can use edits for you: open files, read them, comment, fill forms, organise pages, edit text, recognise scans, protect, redact, write documents, and change and fill Word documents. It works in the edits window you see. Its changes go into the same undo history as yours, so Ctrl Z takes back anything it did. Nothing is saved unless you or the agent saves.
 
 To connect Claude Code, run this once:
 

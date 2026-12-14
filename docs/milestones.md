@@ -417,6 +417,27 @@ Later (not in M14):
 
 ---
 
+## M15 "Ledger": Word documents
+
+Open, read, fill, change, save and export Word (.docx) files, for readers and agents, built on WordCraft's own libraries (PRD 8.6). A Word tab shows the document laid out by WordCraft, through the PDF viewer; it is changed by the document's own commands, never as a PDF.
+
+- [x] WordCraft's libraries in edits: `crates/edits-docx` (`wordcraft-docx`, `wordcraft-doc`, `wordcraft-pdf`, MIT OR Apache-2.0, pinned by rev), Rust 1.95; `cargo deny` passes (IJG allowed for jpeg-encoder, both storytold repos allowed), NOTICE credits them *(unit tests in `edits-docx`)*
+- [x] Paragraphs (ids from WordCraft's paths, tables' cells too), new text in the first letter's look, removal, replace with or without case, content controls (text, check box, list) one or several in one step, undo as snapshots *(`crates/edits-docx/tests/docx.rs`: 10 tests, a protected file among them)*
+- [x] Word tabs: a view PDF per change (`<data dir>/docx-view`, old views removed), no edit session, Ctrl+Z and Ctrl+Y on the document's history, Save writes the .docx through a temp file, Save As .docx or PDF, the ribbon's edit tools say "a Word document", a laying-out notice while opening, password prompt *(`tests/ui/docx.json`; unit tests in `docx`; `tests/close.ps1`)*
+- [x] Agents: `docx_paragraphs`, `docx_set`, `docx_replace`, `docx_fields`, `docx_field_set`; `open`, `save` (.docx, copy, .pdf), `undo`, `redo` route Word tabs; every PDF edit and `batch` refused on them *(`tests/agent/docx.json`; unit test in `agent::tools`; `agent-fuzz`: every call answered)*
+- [x] `edits-bench docx-fixtures` (the corpus's Word .rtf sources through WordCraft's RTF reader, a form, an 89-page report, a protected copy, broken files) and `docx-check`: read 3–8 ms and layout 6–93 ms a page-long file, 36 ms and 315 ms for the 89-page report; every file the same after a write and a read; broken files refused with a message, none over 30 s
+- [x] Lam-alef and other ligatures read back in order from right-to-left runs PDFium reversed: the letters one glyph maps to share its box exactly, and come reversed when the run around them does (`reading.rs`); `text-check` unchanged. Before, the Arabic sources' words found in the view were 58–91%.
+- [x] Words of the Arabic sources found in the view, at least 95% in every font: Arial 100%, Times New Roman 97.5%, Simplified Arabic 97.5%, Tahoma 96.3%, Traditional Arabic 95.8%, Sakkal Majalla 95.4% (were 91.5% and 87.3% for Simplified and Traditional Arabic). Four fixes in edits' reader (`reading.rs`), none in WordCraft's files: a lam-alef's neighbour tells the run's direction only when it sits beside it (a line's first lam-alef can come after the whole line); separate glyphs whose boxes overlap, as a small alef inside a ra, read right to left by their right edges, and a cluster's box covers all its letters; a word-wide space drawn in the gap is a word break even under a kaf's tail; a glyph PDFium could not place (a box far shorter than its font, squeezed against its left edge) hides only the gap on its right. `text-check`: one line of arabic-mixed.p1 (a vowelled line) reads better and its golden was updated: two spaces inside words gone, none lost. What is left on vowelled lines is marks put on the next letter ("الجهَْلُ").
+- Speed: `edits-bench core` and `app` unchanged against release 1.1.0 run in turn on the same machine (cold start 443–452 ms against 453 ms; first page 598–614 ms against 597–604 ms; memory 280–288 MB above start against 283–289 MB: both builds miss these two gates on this machine today). The exe grew from 58.7 MB to 87.3 MB.
+
+Later (not in M15):
+- Edit a Word document's text in place, with the caret, and its styles.
+- Headers, footers, text boxes and comments of Word documents for agents.
+- Open .doc, .odt and .rtf (WordCraft reads them).
+- Search in a Word tab finds what the view's text holds; when the reader's ligature gaps above are fixed, Arabic search finds every word.
+
+---
+
 ## After 1.0
 
 See PRD section 6. First in line: macOS (Apple Silicon) and Linux builds.

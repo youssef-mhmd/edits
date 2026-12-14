@@ -134,7 +134,73 @@ fn clusters(glyphs: &[Glyph]) -> Vec<Cluster> {
             None => out.push(Cluster { glyphs: vec![i], rect: r, baseline: g.baseline, size: g.size, space: false }),
         }
     }
+    // PDFium reverses a right-to-left text object letter by letter (its order
+    // then runs right to left), which also flips the letters one glyph maps
+    // to, as a ligature's: put them back where the run around shows that.
+    // With no neighbour to tell, a lam-alef reads lam first (alef then lam is
+    // never one glyph).
+    let letters = |c: &Cluster| c.glyphs.iter().take_while(|&&g| !is_mark(glyphs[g].c)).count();
+    let mut flip = vec![false; out.len()];
+    for k in 0..out.len() {
+        let c = &out[k];
+        if letters(c) < 2 || !c.glyphs.iter().any(|&g| is_rtl(glyphs[g].c)) {
+            continue;
+        }
+        // Letters of one glyph share its box exactly; letters of glyphs that
+        // only overlap came in reading order already.
+        let r0 = glyphs[c.glyphs[0]].rect;
+        let one_glyph = c.glyphs[..letters(c)].iter().all(|&g| {
+            matches!((glyphs[g].rect, r0), (Some(a), Some(b)) if a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 0.001 * c.width().max(1.0)))
+        });
+        if !one_glyph {
+            continue;
+        }
+        // A neighbour in PDFium's order tells the run's direction only when it
+        // sits beside the ligature: a line's first cluster can come after the
+        // whole line (WordCraft's PDFs).
+        let beside = |o: &Cluster| {
+            !o.space
+                && same_line(o.baseline, o.size, c.baseline, c.size)
+                && (o.rect[0] - c.rect[2]).max(c.rect[0] - o.rect[2]) < c.size.max(o.size)
+        };
+        let before = k.checked_sub(1).map(|j| &out[j]).filter(|o| beside(o));
+        let after = out.get(k + 1).filter(|o| beside(o));
+        flip[k] = match (before, after) {
+            (Some(o), _) if (o.cx() - c.cx()).abs() > 0.01 => o.cx() > c.cx(),
+            (_, Some(o)) if (o.cx() - c.cx()).abs() > 0.01 => o.cx() < c.cx(),
+            _ => matches!(glyphs[c.glyphs[0]].c, 'ا' | 'أ' | 'إ' | 'آ') && glyphs[c.glyphs[1]].c == 'ل',
+        };
+    }
+    for (c, f) in out.iter_mut().zip(flip) {
+        let n = letters(c);
+        if f {
+            c.glyphs[..n].reverse();
+        } else if n >= 2 && c.glyphs.iter().any(|&g| is_rtl(glyphs[g].c)) {
+            // Separate glyphs whose boxes overlap (a small alef inside a ra's
+            // box): right to left, the one reaching furthest right comes
+            // first. Letters of one glyph share their box and keep their order.
+            let step = 0.02 * c.size;
+            c.glyphs[..n].sort_by_key(|&g| glyphs[g].rect.map_or(0, |r| -(r[2] / step).round() as i64));
+        }
+        // The cluster covers all its letters, not only the first one's box.
+        for &g in &c.glyphs[..n] {
+            if let Some(r) = glyphs[g].rect {
+                c.rect = [c.rect[0].min(r[0]), c.rect[1].min(r[1]), c.rect[2].max(r[2]), c.rect[3].max(r[3])];
+            }
+        }
+    }
     out
+}
+
+/// Whether the gap right of `a` (its neighbour `b` on the right) is unsure:
+/// `a`'s box is far shorter than its font size and than `b`'s box. PDFium
+/// then could not place the glyph (some separately drawn ligatures with
+/// marks) and squeezes its box against the glyph's left edge, where it
+/// starts; its ink runs on to the right, so only a gap on its right is short
+/// of ink. A gap on its left is real.
+fn ink_unsure_right(a: &Cluster, b: &Cluster) -> bool {
+    let h = |c: &Cluster| c.rect[3] - c.rect[1];
+    h(a) < 0.4 * a.size && h(a) < 0.2 * h(b)
 }
 
 /// Step 2: lines, in PDFium order. A cluster joins the newest line on its
@@ -191,17 +257,47 @@ fn space_between(glyphs: &[Glyph], a: &Cluster, b: &Cluster) -> bool {
     let size = a.size.max(b.size);
     if hi - lo <= 8 && gap < 0.5 * size {
         // Line breaks PDFium generates fall inside words too; they say nothing.
-        let between: Vec<char> = glyphs[lo + 1..hi].iter().map(|g| g.c).filter(|c| !matches!(c, '\r' | '\n')).collect();
+        let between: Vec<&Glyph> = glyphs[lo + 1..hi].iter().filter(|g| !matches!(g.c, '\r' | '\n')).collect();
+        // A drawn space as wide as a word space, lying in the gap, is one,
+        // even where a letter's tail (a kaf's) reaches over it and leaves
+        // almost no gap.
+        if between.iter().any(|g| is_wide_space_in_gap(g, a, b, size)) {
+            return true;
+        }
+        let between: Vec<char> = between.iter().map(|g| g.c).collect();
         if between.iter().any(|c| c.is_whitespace()) {
             // A drawn space between letters that touch is an artefact (Chrome
             // puts one before each separately drawn cluster); word spaces leave a gap.
+            if ink_unsure_right(a, b) {
+                return gap > 0.5 * size || drawn_space_in_gap(glyphs, a, b, size);
+            }
             return gap > 0.1 * size;
         }
         if between.iter().all(|c| is_mark(*c)) {
             return false;
         }
     }
+    if ink_unsure_right(a, b) {
+        return gap > 0.5 * size || drawn_space_in_gap(glyphs, a, b, size);
+    }
     gap > 0.15 * size
+}
+
+/// A word-wide space drawn in the gap between `a` and `b`, found next to one
+/// of their glyphs in PDFium's order.
+fn drawn_space_in_gap(glyphs: &[Glyph], a: &Cluster, b: &Cluster, size: f32) -> bool {
+    let near = a.glyphs.iter().chain(&b.glyphs).flat_map(|&g| g.saturating_sub(2)..(g + 3).min(glyphs.len()));
+    near.into_iter().any(|i| is_wide_space_in_gap(&glyphs[i], a, b, size))
+}
+
+/// A drawn space as wide as a word space whose middle lies in the gap from
+/// `a` to `b` (on the right).
+fn is_wide_space_in_gap(g: &Glyph, a: &Cluster, b: &Cluster, size: f32) -> bool {
+    g.c.is_whitespace()
+        && g.rect.is_some_and(|r| {
+            let mid = (r[0] + r[2]) / 2.0;
+            r[2] - r[0] > 0.1 * size && mid > a.rect[2] - 0.05 * size && mid < b.rect[0] + 0.05 * size
+        })
 }
 
 fn logical_line(glyphs: &[Glyph], mut line: Vec<Cluster>, text: &mut Vec<char>, source: &mut Vec<Option<usize>>) {
@@ -382,6 +478,129 @@ mod tests {
         // Lam-alef: one glyph box carrying two letters (boxes nearly equal), then a meem to its left.
         let gl = vec![g('م', [0.0, 0.0, 9.0, 12.0]), g('ل', [10.0, 0.0, 19.0, 12.0]), g('ا', [10.2, 0.0, 19.0, 12.0])];
         assert_eq!(text(&gl), "لام");
+    }
+
+    #[test]
+    fn a_ligature_in_a_run_pdfium_reversed_reads_in_order() {
+        // PDFium reverses a right-to-left text object letter by letter (its
+        // order then runs right to left), which also flips the letters one
+        // glyph maps to (WordCraft's PDFs).
+        for alef in ['ا', 'أ', 'إ'] {
+            let gl =
+                vec![g(alef, [10.0, 0.0, 19.0, 12.0]), g('ل', [10.0, 0.0, 19.0, 12.0]), g('م', [0.0, 0.0, 9.0, 12.0])];
+            assert_eq!(text(&gl), format!("ل{alef}م"));
+        }
+        // Lam-meem in a word: "المجلس" drawn as alef, lam-meem, jeem, lam, seen.
+        let gl = vec![
+            g('ا', [50.0, 0.0, 55.0, 12.0]),
+            g('م', [40.0, 0.0, 49.0, 12.0]),
+            g('ل', [40.0, 0.0, 49.0, 12.0]),
+            g('ج', [30.0, 0.0, 39.0, 12.0]),
+            g('ل', [25.0, 0.0, 29.0, 12.0]),
+            g('س', [10.0, 0.0, 24.0, 12.0]),
+        ];
+        assert_eq!(text(&gl), "المجلس");
+        // Two glyphs whose boxes overlap (lam and alef drawn apart, as in
+        // "للطلاب") come in reading order from a reversed run: kept.
+        let gl = vec![
+            g('ب', [40.0, 0.0, 49.0, 12.0]),
+            g('ل', [30.0, 0.0, 39.0, 12.0]),
+            g('ا', [31.0, 0.0, 36.0, 12.0]),
+            g('ط', [20.0, 0.0, 29.0, 12.0]),
+        ];
+        assert_eq!(text(&gl), "بلاط");
+        // A lone lam-alef, nothing beside it to tell the run's direction.
+        let gl = vec![g('ا', [10.0, 0.0, 19.0, 12.0]), g('ل', [10.0, 0.0, 19.0, 12.0])];
+        assert_eq!(text(&gl), "لا");
+    }
+
+    /// A glyph with its own size on the shared baseline at 15 pt.
+    fn gs(c: char, r: [f32; 4], size: f32) -> Glyph {
+        Glyph { c, rect: Some(r), baseline: 15.0, size }
+    }
+
+    #[test]
+    fn a_small_alef_inside_a_ra_reads_after_it() {
+        // "راجعت" (Simplified Arabic, WordCraft): the alef's box lies inside
+        // the ra's and PDFium gives the alef first. Then a yeh drawn before a
+        // zero-width space, in "الإيرادات": no space inside the word.
+        let gl = vec![
+            gs('ا', [517.33, 0.0, 520.02, 19.1], 19.1),
+            gs('ر', [516.85, 0.0, 523.65, 19.1], 19.1),
+            gs('ج', [510.46, 0.0, 517.95, 19.1], 19.1),
+        ];
+        assert_eq!(text(&gl), "راج");
+        let gl = vec![
+            gs('ي', [206.41, 0.0, 210.03, 19.1], 19.1),
+            gs(' ', [206.41, 19.1, 206.41, 19.1], 13.0),
+            gs('ا', [200.54, 0.0, 203.23, 19.1], 19.1),
+            gs('ر', [200.07, 0.0, 206.87, 19.1], 19.1),
+            gs('د', [196.17, 0.0, 201.01, 19.1], 19.1),
+        ];
+        assert_eq!(text(&gl), "يراد");
+    }
+
+    #[test]
+    fn a_lam_alef_at_a_line_start_drawn_after_the_line() {
+        // "لا شك ... حتى": PDFium gives the line's first lam-alef after its
+        // last word, at the far end. Only the sheen beside it tells the order.
+        let gl = vec![
+            gs('ش', [104.75, 0.0, 112.1, 19.1], 19.1),
+            gs('ك', [96.94, 0.0, 105.2, 19.1], 19.1),
+            gs('ح', [10.0, 0.0, 18.0, 19.1], 19.1),
+            gs('ا', [116.23, 0.0, 123.29, 19.1], 19.1),
+            gs('ل', [116.23, 0.0, 123.29, 19.1], 19.1),
+        ];
+        assert_eq!(text(&gl), "لا شك ح");
+    }
+
+    #[test]
+    fn a_drawn_space_under_a_kaf_tail_is_a_word_break() {
+        // "يقرؤون كل" (Traditional Arabic): the kaf reaches 2 pt into the
+        // space drawn after the noon.
+        let gl = vec![
+            gs('ن', [414.08, 0.0, 419.59, 17.47], 17.47),
+            gs(' ', [410.91, 0.0, 414.08, 17.47], 17.47),
+            gs('ك', [406.63, 0.0, 412.89, 17.47], 17.47),
+            gs('ل', [401.07, 0.0, 407.34, 17.47], 17.47),
+        ];
+        assert_eq!(text(&gl), "ن كل");
+        // A space drawn after the noon, outside the gap between the waw and
+        // the noon, breaks nothing there ("نُورٌ").
+        let gl = vec![
+            gs('و', [377.7, 0.0, 383.55, 20.16], 20.16),
+            gs('ر', [374.11, 0.0, 379.09, 20.16], 20.16),
+            gs(' ', [385.74, 0.0, 389.4, 20.16], 20.16),
+            gs('ن', [382.75, 0.0, 385.74, 20.16], 20.16),
+        ];
+        assert_eq!(text(&gl), "نور");
+    }
+
+    #[test]
+    fn tiny_boxes_hide_a_gap_on_their_right_only() {
+        // "قليلاً،" (WordCraft): the lam-alef with tanween is drawn apart and
+        // PDFium squeezes its boxes against the glyph's left edge, leaving a
+        // false gap to the yeh on its right.
+        let gl = vec![
+            gs('ق', [483.14, 0.0, 487.06, 19.1], 19.1),
+            gs('ل', [480.45, 0.0, 483.58, 19.1], 19.1),
+            gs('ي', [477.28, 0.0, 480.89, 19.1], 19.1),
+            gs(' ', [469.4, 19.1, 469.4, 19.1], 1.0),
+            gs('ا', [470.57, 16.0, 471.29, 18.5], 13.0),
+            gs('ل', [471.29, 16.0, 472.02, 18.5], 13.0),
+            gs('،', [465.04, 0.0, 469.18, 19.1], 19.1),
+        ];
+        assert_eq!(text(&gl), "قليلا،");
+        // A gap on a tiny box's left is real: a word break ("لله ال", from a
+        // vowelled line Word wrote, in PDFium's order).
+        let gl = vec![
+            gs('ل', [491.81, 6.0, 494.23, 14.73], 16.0),
+            gs('ا', [494.71, 0.0, 497.04, 23.9], 23.9),
+            gs('ل', [503.35, 16.0, 503.79, 17.95], 16.0),
+            gs('ل', [503.79, 16.0, 504.23, 17.95], 16.0),
+            gs('ه', [502.03, 16.0, 502.47, 17.95], 16.0),
+        ];
+        assert_eq!(text(&gl), "لله ال");
     }
 
     #[test]

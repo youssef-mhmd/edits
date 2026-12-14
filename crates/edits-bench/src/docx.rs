@@ -215,6 +215,13 @@ pub fn check(dir: &Path) -> Res<bool> {
                 let have: std::collections::HashSet<String> = words(&text).into_iter().collect();
                 let want = words(&src);
                 let found = want.iter().filter(|w| have.contains(*w)).count();
+                let missing: Vec<&String> = want.iter().filter(|w| !have.contains(*w)).take(8).collect();
+                if found * 100 < want.len() * 95 {
+                    println!("  missing words: {missing:?}");
+                    if std::env::var_os("DOCX_CHECK_TEXT").is_some() {
+                        println!("  view text: {text}");
+                    }
+                }
                 Some(found as f64 / want.len().max(1) as f64)
             }
             Err(_) => None,
@@ -246,7 +253,12 @@ pub fn check(dir: &Path) -> Res<bool> {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&tmp);
+    // DOCX_CHECK_TEXT also keeps the view PDFs, to look into.
+    if std::env::var_os("DOCX_CHECK_TEXT").is_none() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    } else {
+        println!("views kept in {}", tmp.display());
+    }
     println!("{}", if ok { "docx-check: ok" } else { "docx-check: FAILED" });
     Ok(ok)
 }
