@@ -775,6 +775,9 @@ mod tests {
         let server =
             tokio::spawn(serve(name.clone(), Arc::new(Echo), Arc::new(move |n| c2.lock().unwrap().push(n)), rx));
         let n2 = name.clone();
+        // The client says when the ping's answer is in: disconnecting before
+        // that would end the connection with the ping unanswered.
+        let (answered_tx, answered) = tokio::sync::oneshot::channel::<()>();
         let client = tokio::task::spawn_blocking(move || {
             let mut f = None;
             for _ in 0..100 {
@@ -789,17 +792,14 @@ mod tests {
             let mut r = BufReader::new(f);
             let mut s = String::new();
             r.read_line(&mut s).unwrap();
+            let _ = answered_tx.send(());
             // The next read ends when the app drops the connection.
             let mut rest = String::new();
             let n = r.read_line(&mut rest).unwrap_or(0);
             (s, n)
         });
-        for _ in 0..100 {
-            if counts.lock().unwrap().contains(&1) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(5), answered).await.expect("no answer to ping").unwrap();
+        assert!(counts.lock().unwrap().contains(&1));
         ctl.send_modify(|c| c.disconnects += 1);
         let (first, after) =
             tokio::time::timeout(Duration::from_secs(5), client).await.expect("still connected").unwrap();
@@ -807,7 +807,17 @@ mod tests {
         assert_eq!(after, 0);
         ctl.send_modify(|c| c.stopped = true);
         tokio::time::timeout(Duration::from_secs(5), server).await.expect("still serving").unwrap().unwrap();
-        assert!(std::fs::OpenOptions::new().read(true).write(true).open(&name).is_err());
+        // The last listening instance closes once its cancelled connect has
+        // completed on the runtime: shortly after `serve` returns, not at once.
+        let mut closed = false;
+        for _ in 0..50 {
+            if std::fs::OpenOptions::new().read(true).write(true).open(&name).is_err() {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(closed, "the pipe is still open a second after stop");
     }
 
     #[tokio::test(flavor = "multi_thread")]
