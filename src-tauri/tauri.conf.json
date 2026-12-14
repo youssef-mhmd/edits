@@ -36,6 +36,7 @@
       "../vendor/pdfium/licenses/": "licenses/pdfium/",
       "icons/pdf.ico": "pdf.ico",
       "icons/edoc.ico": "edoc.ico",
+      "icons/docx.ico": "docx.ico",
       "../NOTICE": "NOTICE.txt",
       "../licenses/third-party.txt": "licenses/third-party.txt",
       "../crates/edits-text/fonts/OFL.txt": "licenses/OFL-IBM-Plex.txt",
@@ -65,6 +66,13 @@
         "name": "edits.edoc",
         "description": "edits document",
         "role": "Editor"
+      },
+      {
+        "ext": ["docx"],
+        "name": "edits.docx",
+        "description": "Word document",
+        "role": "Editor",
+        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
       }
     ],
     "windows": {
