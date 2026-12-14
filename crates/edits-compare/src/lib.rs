@@ -40,6 +40,8 @@ pub struct SideRects {
     pub rects: Vec<RectOn>,
     /// For a side with no words: the box of the word beside where they would be.
     pub near: Option<RectOn>,
+    /// `near` is the word before them (the change is at the end), not the word after.
+    pub near_before: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -127,8 +129,18 @@ fn unplaced(pages: &[Page], r: [f64; 4]) -> RectOn {
     RectOn { page, rect: [r[0] / w, (r[1] - dy) / h, r[2] / w, (r[3] - dy) / h].map(|v| v as f32) }
 }
 
-fn side_of(pages: &[Page], s: &Side) -> SideRects {
+/// Whether `other` (the other side of a change) holds the last of `words`:
+/// then nothing follows the change, and its empty side's neighbour is the
+/// word before it.
+fn reaches_end(other: &Side, words: &[Word]) -> bool {
+    let (Some(r), Some(w)) = (other.rects.last(), words.last()) else { return false };
+    let w = w.rect;
+    r[0] <= w[0] + 0.01 && r[1] <= w[1] + 0.01 && r[2] >= w[2] - 0.01 && r[3] >= w[3] - 0.01
+}
+
+fn side_of(pages: &[Page], s: &Side, other: &Side, other_words: &[Word]) -> SideRects {
     SideRects {
+        near_before: s.rects.is_empty() && s.near.is_some() && reaches_end(other, other_words),
         text: s.text.clone(),
         page: s.page,
         last_page: s.last_page,
@@ -151,7 +163,11 @@ pub fn compare_pages(old: &[Page], new: &[Page]) -> Report {
         changes: c
             .changes
             .iter()
-            .map(|ch| Diff { kind: ch.kind, old: side_of(old, &ch.old), new: side_of(new, &ch.new) })
+            .map(|ch| Diff {
+                kind: ch.kind,
+                old: side_of(old, &ch.old, &ch.new, &b),
+                new: side_of(new, &ch.new, &ch.old, &a),
+            })
             .collect(),
         no_text_old,
         no_text_new,
@@ -228,6 +244,24 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].kind, Kind::Inserted);
         assert_eq!(c[0].new.page, 1);
+    }
+
+    #[test]
+    fn a_removal_at_the_end_is_placed_after_the_last_word() {
+        let r = compare_pages(&[pg("a b c d")], &[pg("a b")]);
+        assert_eq!(r.changes.len(), 1);
+        let n = &r.changes[0].new;
+        assert!(n.rects.is_empty());
+        assert!(n.near_before, "the word beside it is before it");
+        // In the middle, the neighbour is the word after.
+        let r = compare_pages(&[pg("a b c d")], &[pg("a d")]);
+        assert!(!r.changes[0].new.near_before);
+        // At the start too.
+        let r = compare_pages(&[pg("a b c d")], &[pg("c d")]);
+        assert!(!r.changes[0].new.near_before);
+        // An insertion at the end, seen from the old file.
+        let r = compare_pages(&[pg("a b")], &[pg("a b c")]);
+        assert!(r.changes[0].old.near_before);
     }
 
     #[test]

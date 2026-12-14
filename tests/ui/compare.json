@@ -10,36 +10,71 @@
     "expect": true
   },
   {
+    "eval": "window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; [...document.querySelectorAll('header button')].find((b) => b.getAttribute('aria-label') === 'Edit text on the page: point at a paragraph and click' || b.title === 'Edit text on the page: point at a paragraph and click').click(); __viewer.textEdits.paragraphs(0).then((p) => (window.__p = p.find((q) => !q.refused && q.text.includes('quarterly')))); 1",
+    "wait": 1200,
+    "log": "!!window.__p",
+    "expect": true
+  },
+  {
+    "drag": "(() => { const r = __p.lines[0].rect; const [x, y] = __pp(0, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2); return [x, y, x, y]; })()",
+    "wait": 800,
+    "log": "!!document.querySelector('.tedit.live')",
+    "expect": true
+  },
+  {
     "eval": "window.__r = null; __compareWith(__cmpOld).then((r) => (window.__r = r))",
     "wait": 4000,
-    "log": "[__r && [__r.inserted, __r.deleted, __r.replaced], !!document.querySelector('.cmp-panel')]",
-    "expect": [[1, 1, 1], true],
+    "log": "[__r && [__r.inserted, __r.deleted, __r.replaced], !!document.querySelector('.cmp-panel'), !document.querySelector('.tedit.live')]",
+    "expect": [
+      [
+        1,
+        1,
+        1
+      ],
+      true,
+      true
+    ],
     "shot": "compare-1-panel"
   },
   {
     "eval": "",
     "log": "[__marks().length > 0, __marks().some((m) => m.classList.contains('rep')), __marks().some((m) => m.classList.contains('ins')), __marks().some((m) => m.classList.contains('del') && m.classList.contains('bar'))]",
-    "expect": [true, true, true, true]
+    "expect": [
+      true,
+      true,
+      true,
+      true
+    ]
   },
   {
     "eval": "document.querySelector('.cmp-panel [aria-label=\"Next change\"]').click()",
     "wait": 400,
     "log": "[document.querySelectorAll('.cmp-panel .change.current').length, document.querySelectorAll('.marks .cmp.current').length > 0]",
-    "expect": [1, true],
+    "expect": [
+      1,
+      true
+    ],
     "shot": "compare-2-next"
   },
   {
     "eval": "__viewer.rotate(1)",
     "wait": 800,
     "log": "[__marks().length > 0, __inside()]",
-    "expect": [true, true],
+    "expect": [
+      true,
+      true
+    ],
     "shot": "compare-3-rotated"
   },
   {
     "eval": "__viewer.rotate(-1); __btn('Swap').click()",
     "wait": 2500,
     "log": "[document.querySelectorAll('.tab').length, !!document.querySelector('.cmp-panel'), __marks().length > 0]",
-    "expect": [2, true, true],
+    "expect": [
+      2,
+      true,
+      true
+    ],
     "shot": "compare-4-swapped"
   },
   {
@@ -53,7 +88,10 @@
     "eval": "document.querySelector('.cmp-panel button[title=\"End the comparison\"]').click()",
     "wait": 400,
     "log": "[__marks().length, !!document.querySelector('.cmp-panel')]",
-    "expect": [0, false],
+    "expect": [
+      0,
+      false
+    ],
     "shot": "compare-5-closed"
   }
 ]

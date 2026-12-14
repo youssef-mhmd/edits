@@ -19,8 +19,10 @@ export interface CompareSide {
   page: number;
   last_page: number;
   rects: RectOn[];
-  /** Where a change with no words on this side sits: the word after it. */
+  /** Where a change with no words on this side sits: the word after it, or before it when `near_before`. */
   near: RectOn | null;
+  /** The change is at the end: `near` is the word before it. */
+  near_before: boolean;
 }
 
 export interface CompareChange {
@@ -64,7 +66,8 @@ export function marksFor(c: Compared, side: "old" | "new"): CompareMark[] {
     if (!s.rects.length && s.near) {
       const other = side === "old" ? ch.new : ch.old;
       const [l, t, r, b] = s.near.rect;
-      const x = RTL.test(other.text) ? r : l;
+      // The start edge of the word after, or the end edge of the word before.
+      const x = RTL.test(other.text) !== s.near_before ? r : l;
       out.push({ page: s.near.page, rect: [x, t, x, b], kind: ch.kind, change, bar: true });
     }
   });

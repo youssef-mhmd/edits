@@ -265,7 +265,7 @@ async fn compare(app: &tauri::AppHandle, args: &Value, ctx: CallCtx) -> Result<V
     let stop = Arc::new(AtomicBool::new(false));
     let mut gone = ctx.gone.clone();
     let s2 = stop.clone();
-    tauri::async_runtime::spawn(async move {
+    let watcher = tauri::async_runtime::spawn(async move {
         while !*gone.borrow() {
             if gone.changed().await.is_err() {
                 return;
@@ -276,7 +276,7 @@ async fn compare(app: &tauri::AppHandle, args: &Value, ctx: CallCtx) -> Result<V
     let progress = ctx.progress.clone();
     let e2 = engine.clone();
     let s3 = stop.clone();
-    let (r, old_sizes, new_sizes) = blocking(move || {
+    let r = blocking(move || {
         let old_sizes = e2.info(old).map_err(|e| e.to_string())?.pages;
         let new_sizes = e2.info(new).map_err(|e| e.to_string())?.pages;
         let r = crate::compare::run_compare(&e2, new, old, &s3, |done, total| {
@@ -284,8 +284,10 @@ async fn compare(app: &tauri::AppHandle, args: &Value, ctx: CallCtx) -> Result<V
         })?;
         Ok((r, old_sizes, new_sizes))
     })
-    .await?;
-    stop.store(true, Ordering::Relaxed);
+    .await;
+    // The watcher ends with the call, not with the agent's connection.
+    watcher.abort();
+    let (r, old_sizes, new_sizes) = r?;
     if !r.complete {
         return Err("cancelled".into());
     }
@@ -305,6 +307,9 @@ async fn compare(app: &tauri::AppHandle, args: &Value, ctx: CallCtx) -> Result<V
         }
         if let Some(n) = &s.near {
             o["near"] = pt(sizes, n);
+            if s.near_before {
+                o["near_is_before"] = json!(true);
+            }
         }
         o
     };

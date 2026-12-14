@@ -2100,6 +2100,8 @@
     if (!tab || !v) return null;
     const path = normalize(older);
     const doc = v.info.doc;
+    // A paragraph being typed is written first: its page is read whole.
+    await v.textEdits.finish();
     cmpMod ??= await import("./compare");
     const reading = (done: number, total: number) =>
       (notice = { text: t("cmp.reading", { done, total }), path: null, sticky: true });
