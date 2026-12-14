@@ -40,7 +40,7 @@
    before the first frame (main.ts); dark is the default. */
 :root,
 :root[data-theme="dark"] {
-  --bg: #1e1d1b;
+  --bg: #161513;
   /* Compare (M16): added, removed and changed words. */
   --cmp-ins: rgb(46 170 90);
   --cmp-del: rgb(220 60 60);
@@ -52,18 +52,18 @@
   /* The highlighter icon's stroke. */
   --hl-stroke: #ffd43b;
   /* Bars (title, ribbon, sidebar, status) and what sits raised on them. */
-  --bar: #252422;
-  --ribbon: #252422;
+  --bar: #1c1b19;
+  --ribbon: #1c1b19;
   --ribbon-shadow: rgb(0 0 0 / 0.25);
-  --raised: #2e2d2a;
-  --line-soft: #312f2c;
-  --title-bg: #252422;
+  --raised: #262523;
+  --line-soft: #292725;
+  --title-bg: #1c1b19;
   --title-text: #edebe6;
   --logo-left: #4466f5;
   --logo-right: #9fb0f5;
   --logo-cursor: #ff6a3d;
   --title-hover: rgb(255 250 240 / 0.06);
-  --tabbar: #252422;
+  --tabbar: #1c1b19;
   --tab-hover: rgb(255 250 240 / 0.06);
   --text: #edebe6;
   --text-2: #c4c1b9;
@@ -73,19 +73,19 @@
   --accent-text: #a3b3f7;
   --accent-soft: rgb(127 149 242 / 0.16);
   --primary-hover: #93a6f5;
-  --control: #2e2d2a;
-  --control-hover: #383633;
-  --border: #44413d;
-  --edge: #3a3835;
+  --control: #262523;
+  --control-hover: #302e2b;
+  --border: #3d3a36;
+  --edge: #312f2c;
   --selected: rgb(127 149 242 / 0.2);
   --overlay: rgb(0 0 0 / 0.5);
   --popup-shadow: rgb(0 0 0 / 0.45);
   --page-shadow: rgb(0 0 0 / 0.45);
   --error: #ff8a80;
-  --toast-bg: #3a2420;
+  --toast-bg: #33201c;
   --toast-border: #7a3a2e;
   --toast-text: #ffd8cf;
-  --note-bg: #262a3a;
+  --note-bg: #1f2232;
   --note-border: #45507a;
   --paper: #fff;
   --field-tint: rgb(80 140 240 / 0.13);
@@ -93,12 +93,12 @@
   --field-required: rgb(220 60 60 / 0.6);
   --field-text: #000;
   --on-accent: #141a33;
-  --tab-active: #2e2d2a;
+  --tab-active: #262523;
   --tab-shadow: rgb(0 0 0 / 0.3);
   --tab-border: rgb(255 250 240 / 0.06);
   --tab-text: #c4c1b9;
-  --field-bg: #2e2d2a;
-  --kbd: #34322f;
+  --field-bg: #262523;
+  --kbd: #2d2b28;
   --close-hover: #c42b1c;
   --guide: #ff3d9a;
   --page-edit: rgb(255 255 255 / 0.96);
@@ -113,7 +113,7 @@
   --hue-teal: #2dd4bf;
   --hue-yellow: #fbbf24;
   --press: rgb(255 250 240 / 0.1);
-  --canvas: #171614;
+  --canvas: #0f0e0d;
   --page-edge: rgb(0 0 0 / 0.4);
   color-scheme: dark;
 }

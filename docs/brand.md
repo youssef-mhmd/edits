@@ -52,7 +52,7 @@ The name is IBM Plex Sans Arabic Bold (OFL), turned into outlines, so no font is
 Two themes, both quiet so the page is the brightest thing on screen:
 
 - **Paper** (light): warm off-white bars `#FBFAF7` on `#F6F4F0`, pages on `#EDEAE4`, text in Ink. Cobalt is the accent.
-- **Graphite** (dark): warm greys, bars `#252422` on `#1E1D1B`, pages on `#171614`. The accent is Page light (`#7F95F2`), since cobalt is too dark to read on grey.
+- **Graphite** (dark): warm near-blacks, bars `#1C1B19` on `#161513`, pages on `#0F0E0D`. The accent is Page light (`#7F95F2`), since cobalt is too dark to read on grey.
 
 Cobalt marks what is chosen: the open ribbon tab's underline, the tool in use, the current page. Coral is the cursor: the text caret, the edge of the document tab in front, and the caret drawn in text icons. The interface is set in IBM Plex Sans Arabic (Regular and Bold). The icons are edits' own: one 1.75 stroke on a 24 grid with square ends and sharp corners, like the cursor's serifs (`scripts/gen-icons.mjs`).
 

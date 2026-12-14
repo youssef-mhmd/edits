@@ -227,8 +227,8 @@ if (s >= 0) {
 .sheet span{font:11px "Segoe UI",sans-serif}
 .paper{background:#F6F4F0;color:#141A33;--brand-cursor:#FF6A3D;--hl-stroke:#F2C200}
 .paper .c{background:#FBFAF7;box-shadow:0 0 0 1px #E7E3DB}.paper span{color:#858A9C}
-.graphite{background:#1E1D1B;color:#EDEBE6;--brand-cursor:#FF6A3D;--hl-stroke:#FFD43B}
-.graphite .c{background:#252422;box-shadow:0 0 0 1px #3A3835}.graphite span{color:#8F8C85}
+.graphite{background:#161513;color:#EDEBE6;--brand-cursor:#FF6A3D;--hl-stroke:#FFD43B}
+.graphite .c{background:#1C1B19;box-shadow:0 0 0 1px #312F2C}.graphite span{color:#8F8C85}
 </style>
 <h2>The edits icon set</h2>
 <p class="subtitle">${NAMES.length} icons, drawn for edits: one 1.75 stroke on a 24 grid, square ends and sharp corners like the cursor's serifs in the mark. Coral only where there is a cursor; yellow only on the highlighter. Each shows at 16, 20 and 24 px, then large.</p>
