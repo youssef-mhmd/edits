@@ -7,18 +7,65 @@
 //! Myers over the words, grouped into inserted, deleted and replaced changes.
 
 use edits_core::PageText;
+pub use pdfcraft_compare::Kind;
+use pdfcraft_compare::Side;
 use pdfcraft_compare::Word;
-pub use pdfcraft_compare::{Change, Comparison, Kind, Side};
 
 /// Tatweel only stretches a letter: it never makes another word.
 const TATWEEL: char = '\u{0640}';
 
-/// A comparison and the pages with no words on either side (0-based).
+/// One page to compare: its text (boxes in page fractions from the
+/// top-left) and its size in points.
+#[derive(Clone)]
+pub struct Page {
+    pub text: PageText,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// A box on a page (0-based), in page fractions [left, top, right, bottom].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectOn {
+    pub page: usize,
+    pub rect: [f32; 4],
+}
+
+/// One side of a change: its words, the pages it runs over, and its boxes
+/// (merged per line), each on its own page.
+#[derive(Clone, Debug)]
+pub struct SideRects {
+    pub text: String,
+    pub page: usize,
+    pub last_page: usize,
+    pub rects: Vec<RectOn>,
+    /// For a side with no words: the box of the word beside where they would be.
+    pub near: Option<RectOn>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Diff {
+    pub kind: Kind,
+    pub old: SideRects,
+    pub new: SideRects,
+}
+
+/// The changes from old to new, and the pages with no words (0-based).
 pub struct Report {
-    pub comparison: Comparison,
+    pub changes: Vec<Diff>,
+    pub inserted: usize,
+    pub deleted: usize,
+    pub replaced: usize,
+    pub old_words: usize,
+    pub new_words: usize,
     pub no_text_old: Vec<usize>,
     pub no_text_new: Vec<usize>,
 }
+
+/// `pdfcraft-compare` merges a change's boxes per line with thresholds in
+/// points, and its boxes carry no page. So words go to it in points, each
+/// page moved this far down: boxes of two pages never merge, and the page
+/// comes back from where a box is.
+const PAGE_STRIDE: f64 = 1.0e6;
 
 /// The words of one page (0-based), with tatweel removed.
 pub fn words(page: usize, text: &PageText) -> Vec<Word> {
@@ -52,24 +99,63 @@ pub fn words(page: usize, text: &PageText) -> Vec<Word> {
     out
 }
 
-/// Compares the pages of an older and a newer document.
-pub fn compare_pages(old: &[PageText], new: &[PageText]) -> Report {
-    let side = |pages: &[PageText]| -> (Vec<Word>, Vec<usize>) {
-        let mut all = Vec::new();
-        let mut empty = Vec::new();
-        for (p, t) in pages.iter().enumerate() {
-            let w = words(p, t);
-            if w.is_empty() {
-                empty.push(p);
-            }
-            all.extend(w);
+/// The words of `pages`, in points, each page moved down by `PAGE_STRIDE`,
+/// and the pages with none.
+fn placed(pages: &[Page]) -> (Vec<Word>, Vec<usize>) {
+    let mut all = Vec::new();
+    let mut empty = Vec::new();
+    for (p, pg) in pages.iter().enumerate() {
+        let (w, h, dy) = (pg.width as f64, pg.height as f64, p as f64 * PAGE_STRIDE);
+        let ws = words(p, &pg.text);
+        if ws.is_empty() {
+            empty.push(p);
         }
-        (all, empty)
-    };
-    let (a, no_text_old) = side(old);
-    let (b, no_text_new) = side(new);
-    let comparison = pdfcraft_compare::compare(&a, &b);
-    Report { comparison, no_text_old, no_text_new }
+        all.extend(ws.into_iter().map(|mut x| {
+            let r = x.rect;
+            x.rect = [r[0] * w, r[1] * h + dy, r[2] * w, r[3] * h + dy];
+            x
+        }));
+    }
+    (all, empty)
+}
+
+/// A box from `placed` back on its page, in fractions.
+fn unplaced(pages: &[Page], r: [f64; 4]) -> RectOn {
+    let page = ((r[1] / PAGE_STRIDE).floor().max(0.0) as usize).min(pages.len().saturating_sub(1));
+    let (w, h) = pages.get(page).map_or((1.0, 1.0), |p| (p.width.max(1.0) as f64, p.height.max(1.0) as f64));
+    let dy = page as f64 * PAGE_STRIDE;
+    RectOn { page, rect: [r[0] / w, (r[1] - dy) / h, r[2] / w, (r[3] - dy) / h].map(|v| v as f32) }
+}
+
+fn side_of(pages: &[Page], s: &Side) -> SideRects {
+    SideRects {
+        text: s.text.clone(),
+        page: s.page,
+        last_page: s.last_page,
+        rects: s.rects.iter().map(|r| unplaced(pages, *r)).collect(),
+        near: s.near.map(|r| unplaced(pages, r)),
+    }
+}
+
+/// Compares the pages of an older and a newer document.
+pub fn compare_pages(old: &[Page], new: &[Page]) -> Report {
+    let (a, no_text_old) = placed(old);
+    let (b, no_text_new) = placed(new);
+    let c = pdfcraft_compare::compare(&a, &b);
+    Report {
+        inserted: c.count(Kind::Inserted),
+        deleted: c.count(Kind::Deleted),
+        replaced: c.count(Kind::Replaced),
+        old_words: c.old_words,
+        new_words: c.new_words,
+        changes: c
+            .changes
+            .iter()
+            .map(|ch| Diff { kind: ch.kind, old: side_of(old, &ch.old), new: side_of(new, &ch.new) })
+            .collect(),
+        no_text_old,
+        no_text_new,
+    }
 }
 
 #[cfg(test)]
@@ -87,6 +173,15 @@ mod tests {
         PageText { text: s.to_string(), boxes }
     }
 
+    /// A 600 × 800 pt page of `s`.
+    fn pg(s: &str) -> Page {
+        Page { text: pt(s), width: 600.0, height: 800.0 }
+    }
+
+    fn close(a: [f32; 4], b: [f32; 4]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+    }
+
     #[test]
     fn words_have_the_union_of_their_letters() {
         let w = words(0, &pt("ab cd"));
@@ -101,14 +196,14 @@ mod tests {
 
     #[test]
     fn tatweel_does_not_count() {
-        let r = compare_pages(&[pt("السـلام عليكم")], &[pt("السلام عليكم")]);
-        assert!(r.comparison.identical());
+        let r = compare_pages(&[pg("السـلام عليكم")], &[pg("السلام عليكم")]);
+        assert!(r.changes.is_empty());
     }
 
     #[test]
     fn one_word_replaced() {
-        let r = compare_pages(&[pt("the quick fox")], &[pt("the slow fox")]);
-        let c = &r.comparison.changes;
+        let r = compare_pages(&[pg("the quick fox")], &[pg("the slow fox")]);
+        let c = &r.changes;
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].kind, Kind::Replaced);
         assert_eq!(c[0].old.text, "quick");
@@ -117,8 +212,8 @@ mod tests {
 
     #[test]
     fn arabic_word_inserted() {
-        let r = compare_pages(&[pt("راجعت اللجنة التقرير")], &[pt("راجعت اللجنة التقرير السنوي")]);
-        let c = &r.comparison.changes;
+        let r = compare_pages(&[pg("راجعت اللجنة التقرير")], &[pg("راجعت اللجنة التقرير السنوي")]);
+        let c = &r.changes;
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].kind, Kind::Inserted);
         assert_eq!(c[0].new.text, "السنوي");
@@ -126,46 +221,76 @@ mod tests {
 
     #[test]
     fn pages_without_text_are_named() {
-        let r = compare_pages(&[pt("a b"), pt("")], &[pt("a b"), pt("c")]);
+        let r = compare_pages(&[pg("a b"), pg("")], &[pg("a b"), pg("c")]);
         assert_eq!(r.no_text_old, vec![1]);
         assert!(r.no_text_new.is_empty());
-        let c = &r.comparison.changes;
+        let c = &r.changes;
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].kind, Kind::Inserted);
         assert_eq!(c[0].new.page, 1);
+    }
+
+    #[test]
+    fn a_change_across_a_page_break_keeps_each_box_on_its_page() {
+        // "b c" on page 1 and "d" on page 2 replaced: one change, boxes on both pages.
+        let r = compare_pages(&[pg("a b c"), pg("d e")], &[pg("a X Y"), pg("Z e")]);
+        assert_eq!(r.changes.len(), 1);
+        let n = &r.changes[0].new;
+        assert_eq!((n.page, n.last_page), (0, 1));
+        let pages: Vec<usize> = n.rects.iter().map(|x| x.page).collect();
+        assert_eq!(pages, vec![0, 1]);
+        assert!(close(n.rects[0].rect, [0.02, 0.1, 0.049, 0.12]), "{:?}", n.rects[0].rect);
+        assert!(close(n.rects[1].rect, [0.0, 0.1, 0.009, 0.12]), "{:?}", n.rects[1].rect);
+    }
+
+    #[test]
+    fn words_on_two_lines_give_two_boxes() {
+        // Two lines, 0.4 of the page apart: never one box.
+        let mut two = pt("a b c d");
+        for k in 4..7 {
+            two.boxes[k * 4 + 1] = 0.5;
+            two.boxes[k * 4 + 3] = 0.52;
+        }
+        let old = Page { text: two.clone(), width: 600.0, height: 800.0 };
+        let mut t = two;
+        t.text = "w x y z".into();
+        let new = Page { text: t, width: 600.0, height: 800.0 };
+        let r = compare_pages(&[old], &[new]);
+        assert_eq!(r.changes.len(), 1);
+        assert_eq!(r.changes[0].new.rects.len(), 2, "{:?}", r.changes[0].new.rects);
     }
 
     /// 89 pages of 400 words each, nothing in common: must finish.
     #[test]
     #[cfg_attr(debug_assertions, ignore = "timed: run in release")]
     fn unrelated_documents_finish() {
-        let page = |side: &str, p: usize| -> PageText {
-            pt(&(0..400).map(|i| format!("{side}{p}w{i}")).collect::<Vec<_>>().join(" "))
+        let page = |side: &str, p: usize| -> Page {
+            pg(&(0..400).map(|i| format!("{side}{p}w{i}")).collect::<Vec<_>>().join(" "))
         };
-        let old: Vec<PageText> = (0..89).map(|p| page("a", p)).collect();
-        let new: Vec<PageText> = (0..89).map(|p| page("b", p)).collect();
+        let old: Vec<Page> = (0..89).map(|p| page("a", p)).collect();
+        let new: Vec<Page> = (0..89).map(|p| page("b", p)).collect();
         let t = std::time::Instant::now();
         let r = compare_pages(&old, &new);
         let secs = t.elapsed().as_secs_f64();
         assert!(secs < 10.0, "took {secs:.1} s");
-        assert!(!r.comparison.changes.is_empty());
+        assert!(!r.changes.is_empty());
     }
 
     /// 89 pages where every other word differs: the diff's hardest case.
     #[test]
     #[cfg_attr(debug_assertions, ignore = "timed: run in release")]
     fn interleaved_differences_finish() {
-        let page = |side: &str, p: usize| -> PageText {
+        let page = |side: &str, p: usize| -> Page {
             let w: Vec<String> =
                 (0..400).map(|i| if i % 2 == 0 { format!("p{p}w{i}") } else { format!("{side}{p}w{i}") }).collect();
-            pt(&w.join(" "))
+            pg(&w.join(" "))
         };
-        let old: Vec<PageText> = (0..89).map(|p| page("a", p)).collect();
-        let new: Vec<PageText> = (0..89).map(|p| page("b", p)).collect();
+        let old: Vec<Page> = (0..89).map(|p| page("a", p)).collect();
+        let new: Vec<Page> = (0..89).map(|p| page("b", p)).collect();
         let t = std::time::Instant::now();
         let r = compare_pages(&old, &new);
         let secs = t.elapsed().as_secs_f64();
         assert!(secs < 10.0, "took {secs:.1} s");
-        assert!(r.comparison.changes.len() > 1000);
+        assert!(r.changes.len() > 1000);
     }
 }

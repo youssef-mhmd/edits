@@ -20,16 +20,23 @@ const PRIORITY: edits_core::Priority = 2500;
 #[derive(Default)]
 pub struct CompareState(Mutex<HashMap<DocId, Arc<AtomicBool>>>);
 
+/// A box on a page (0-based), in page fractions [left, top, right, bottom].
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct RectView {
+    pub page: u32,
+    pub rect: [f32; 4],
+}
+
 #[derive(Debug, Serialize)]
 pub struct SideView {
     pub text: String,
     /// 0-based.
     pub page: u32,
     pub last_page: u32,
-    /// Page fractions [left, top, right, bottom].
-    pub rects: Vec<[f32; 4]>,
+    /// Merged per line, each on its own page.
+    pub rects: Vec<RectView>,
     /// Where a change with nothing on this side sits: beside its neighbour word.
-    pub near: Option<[f32; 4]>,
+    pub near: Option<RectView>,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,14 +75,14 @@ pub fn open_older(engine: &Engine, path: &str, password: Option<String>) -> Resu
     engine.open(path, password).map(|i| i.doc).map_err(|e| e.to_string())
 }
 
-fn side(s: &edits_compare::Side) -> SideView {
-    let f = |r: [f64; 4]| r.map(|v| v as f32);
+fn side(s: &edits_compare::SideRects) -> SideView {
+    let f = |r: &edits_compare::RectOn| RectView { page: r.page as u32, rect: r.rect };
     SideView {
         text: s.text.clone(),
         page: s.page as u32,
         last_page: s.last_page as u32,
-        rects: s.rects.iter().map(|r| f(*r)).collect(),
-        near: s.near.map(f),
+        rects: s.rects.iter().map(f).collect(),
+        near: s.near.as_ref().map(f),
     }
 }
 
@@ -88,20 +95,21 @@ pub fn run_compare(
     stop: &AtomicBool,
     progress: impl Fn(u32, u32),
 ) -> Result<Compared, String> {
-    let n_new = engine.info(newer).map_err(|e| e.to_string())?.page_count;
-    let n_old = engine.info(older).map_err(|e| e.to_string())?.page_count;
-    let total = n_new + n_old;
+    let i_new = engine.info(newer).map_err(|e| e.to_string())?;
+    let i_old = engine.info(older).map_err(|e| e.to_string())?;
+    let total = i_new.page_count + i_old.page_count;
     let mut done = 0;
-    let mut read = |doc: DocId, n: u32| -> Option<Vec<PageText>> {
-        let mut pages = Vec::with_capacity(n as usize);
-        for p in 0..n {
+    let mut read = |doc: DocId, sizes: &[edits_core::PageSize]| -> Option<Vec<edits_compare::Page>> {
+        let mut pages = Vec::with_capacity(sizes.len());
+        for (p, size) in sizes.iter().enumerate() {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
             // A page whose text cannot be read counts as a page with no text.
-            pages.push(
-                engine.page_text(doc, p, PRIORITY).unwrap_or(PageText { text: String::new(), boxes: Vec::new() }),
-            );
+            let text = engine
+                .page_text(doc, p as u32, PRIORITY)
+                .unwrap_or(PageText { text: String::new(), boxes: Vec::new() });
+            pages.push(edits_compare::Page { text, width: size.w, height: size.h });
             done += 1;
             progress(done, total);
         }
@@ -118,10 +126,9 @@ pub fn run_compare(
         no_text_old: Vec::new(),
         no_text_new: Vec::new(),
     };
-    let Some(old) = read(older, n_old) else { return Ok(cancelled()) };
-    let Some(new) = read(newer, n_new) else { return Ok(cancelled()) };
+    let Some(old) = read(older, &i_old.pages) else { return Ok(cancelled()) };
+    let Some(new) = read(newer, &i_new.pages) else { return Ok(cancelled()) };
     let r = edits_compare::compare_pages(&old, &new);
-    let c = &r.comparison;
     let kind = |k: edits_compare::Kind| match k {
         edits_compare::Kind::Inserted => "inserted",
         edits_compare::Kind::Deleted => "deleted",
@@ -129,12 +136,12 @@ pub fn run_compare(
     };
     Ok(Compared {
         complete: true,
-        inserted: c.count(edits_compare::Kind::Inserted),
-        deleted: c.count(edits_compare::Kind::Deleted),
-        replaced: c.count(edits_compare::Kind::Replaced),
-        old_words: c.old_words,
-        new_words: c.new_words,
-        changes: c
+        inserted: r.inserted,
+        deleted: r.deleted,
+        replaced: r.replaced,
+        old_words: r.old_words,
+        new_words: r.new_words,
+        changes: r
             .changes
             .iter()
             .map(|ch| ChangeView { kind: kind(ch.kind), old: side(&ch.old), new: side(&ch.new) })
@@ -219,7 +226,8 @@ mod tests {
         let c = &r.changes[0];
         assert_eq!(c.kind, "replaced");
         assert_eq!((c.old.text.as_str(), c.new.text.as_str()), ("annual", "quarterly"));
-        let b = c.new.rects[0];
+        assert_eq!(c.new.rects[0].page, 0);
+        let b = c.new.rects[0].rect;
         assert!(b[0] < b[2] && b[1] < b[3] && b[2] <= 1.0 && b[3] <= 1.0, "{b:?}");
     }
 
