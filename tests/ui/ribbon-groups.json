@@ -1,0 +1,94 @@
+[
+  {
+    "wait": 1500,
+    "shot": "ribbon-groups-en",
+    "log": "Object.fromEntries(['home','comment','insert','document','view'].map(id => { const p = document.querySelector(`.panel[data-tab=${id}]`); return [id, [p.querySelectorAll(':scope > .grp').length, [...p.querySelectorAll('.grp')].every(g => g.querySelector(':scope > .gname')?.textContent.trim()), p.querySelectorAll('button').length]]; }))",
+    "expect": {
+      "home": [4, true, 20],
+      "comment": [4, true, 13],
+      "insert": [3, true, 8],
+      "document": [4, true, 8],
+      "view": [4, true, 9]
+    }
+  },
+  {
+    "log": "[...document.querySelectorAll('.panel[data-tab] .gname')].filter(n => [...n.closest('.panel').querySelectorAll('button')].some(b => [b.textContent.trim(), b.getAttribute('aria-label')].includes(n.textContent.trim()))).map(n => n.textContent)",
+    "expect": []
+  },
+  {
+    "log": "[getComputedStyle(document.querySelector('.panel[data-tab=home] .gname')).display, document.querySelector('.ctxbar').className.match(/fit\\w+/g)]",
+    "expect": ["block", ["fit1"]]
+  },
+  {
+    "eval": "document.querySelector('.ctxbar').style.maxWidth = '800px'",
+    "wait": 400,
+    "shot": "ribbon-groups-800",
+    "log": "[getComputedStyle(document.querySelector('.panel[data-tab=home] .gname')).display, document.querySelector('.ctxbar').className.match(/fit\\w+/g)]",
+    "expect": ["block", ["fit1", "fit2"]]
+  },
+  {
+    "eval": "document.querySelector('.ctxbar').style.maxWidth = '300px'",
+    "wait": 400,
+    "log": "[getComputedStyle(document.querySelector('.panel[data-tab=home] .gname')).display, document.querySelector('.ctxbar').className.match(/fit\\w+/g)]",
+    "expect": ["none", ["fit1", "fit2", "fitn"]]
+  },
+  {
+    "eval": "document.querySelector('.ctxbar').style.maxWidth = ''",
+    "wait": 400,
+    "log": "[getComputedStyle(document.querySelector('.panel[data-tab=home] .gname')).display, document.querySelector('.ctxbar').className.match(/fit\\w+/g)]",
+    "expect": ["block", ["fit1"]]
+  },
+  {
+    "key": "F1",
+    "code": "F1",
+    "vk": 112,
+    "ctrl": true,
+    "wait": 400,
+    "log": "[document.documentElement.classList.contains('ribbon-single'), getComputedStyle(document.querySelector('.panel[data-tab=home] .gname')).display, document.querySelector('.ribbon').offsetHeight]",
+    "expect": [true, "none", 76]
+  },
+  {
+    "key": "F1",
+    "code": "F1",
+    "vk": 112,
+    "ctrl": true,
+    "wait": 400,
+    "log": "document.documentElement.classList.contains('ribbon-single')",
+    "expect": false
+  },
+  {
+    "key": "k",
+    "code": "KeyK",
+    "vk": 75,
+    "ctrl": true,
+    "wait": 400,
+    "log": "document.querySelectorAll('.palette [role=option]').length",
+    "expect": 58
+  },
+  {
+    "key": "Escape",
+    "code": "Escape",
+    "vk": 27,
+    "wait": 300,
+    "log": "!!document.querySelector('.palette')",
+    "expect": false
+  },
+  {
+    "key": ",",
+    "code": "Comma",
+    "ctrl": true,
+    "vk": 188,
+    "wait": 300
+  },
+  {
+    "eval": "document.querySelector('input[type=radio][value=ar]').click()",
+    "wait": 200
+  },
+  {
+    "eval": "[...document.querySelectorAll('.dialog button')].find(b => b.classList.contains('primary')).click()",
+    "wait": 400,
+    "shot": "ribbon-groups-ar",
+    "log": "[document.documentElement.dir, [...document.querySelectorAll('.panel[data-tab] .gname')].filter(n => [...n.closest('.panel').querySelectorAll('button')].some(b => [b.textContent.trim(), b.getAttribute('aria-label')].includes(n.textContent.trim()))).map(n => n.textContent), [...document.querySelectorAll('.panel[data-tab=home] .grp')].every(g => { const a = g.querySelector('.cmds').getBoundingClientRect(), b = g.querySelector('.gname').getBoundingClientRect(); return Math.abs((a.left + a.right) / 2 - (b.left + b.right) / 2) <= 2; })]",
+    "expect": ["rtl", [], true]
+  }
+]
