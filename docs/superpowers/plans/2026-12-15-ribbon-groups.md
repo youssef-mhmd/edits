@@ -21,7 +21,7 @@
 
 ## Review Focus
 
-- A narrow window: names fold first, then tool labels, then all labels; widening brings them back in reverse. (Task 2 test.)
+- A narrow window: tool labels fold first, then all labels, then names; widening brings them back. (Task 2 test.) *(Order changed while building; see the spec.)*
 - Single-line ribbon (Ctrl+F1): names hidden, ribbon height as before. (Task 2 test.)
 - Arabic: names right to left, centred under their group, no clash with labels. (Task 2 test.)
 - Conditional buttons (OCR only when installed, right-to-left only in two-page mode) leave no empty group and no stray separator. (Task 1: OCR stays in the File group with Print and Save; RTL stays inside Layout.)
