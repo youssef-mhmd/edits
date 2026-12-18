@@ -25,6 +25,7 @@
 //! edits-bench style-check [DIR...]              mixed-look paragraphs: a live retype keeps pixels, a forced re-set and a rewrite keep the looks
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
+//! edits-bench craft-check [DIR]                  PdfCraft's object layer on every file, with an unsaved edit (M17)
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
 //! edits-bench ocr-parity [TESTS] [IMAGES]       edits-ocr against arabic-ocr's stored output (tests/ocr)
 //! edits-bench ocr IN OUT [--correct-words]     OCR a PNG or a folder of PNGs into arabic-ocr JSON files
@@ -40,6 +41,7 @@ mod compare;
 mod content_check;
 mod core_bench;
 mod corpus;
+mod craft;
 mod docx;
 mod forms_check;
 mod group_check;
@@ -150,6 +152,7 @@ fn main() -> ExitCode {
         "text-check" => core_bench::text_check(Path::new("tests/text"), &dir_arg(&args)),
         "check" => check::run_all(&dir_arg(&args)),
         "pdf-check" => check::pdf_all(&dir_arg(&args)),
+        "craft-check" => craft::run(&dir_arg(&args)),
         "pages-check" => check::pages_all(&dir_arg(&args)),
         "protect-check" => protect::run(&dir_arg(&args)),
         "redact-check" => redact::run(&dir_arg(&args)),
@@ -264,6 +267,10 @@ fn main() -> ExitCode {
                 args.get(3).and_then(|w| w.parse().ok()).unwrap_or(800),
             ),
             _ => Err("render-png needs FILE PAGE OUT [WIDTH]".into()),
+        },
+        "craft-file" => match args.first() {
+            Some(f) => craft::file(&PathBuf::from(f)),
+            None => Err("craft-file needs a FILE".into()),
         },
         "render-file" => match args.first() {
             Some(f) => check::render_file(&PathBuf::from(f)),
