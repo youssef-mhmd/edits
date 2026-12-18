@@ -1176,6 +1176,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-pdf"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=9888a585552d872ec94734daf064f96a0a25c41e#9888a585552d872ec94734daf064f96a0a25c41e"
+dependencies = [
+ "aes",
+ "chrono",
+ "craft-stream-codecs",
+ "flate2",
+ "js-sys",
+ "md-5 0.11.0",
+ "serde",
+ "sha2 0.11.0",
+ "stringprep",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+ "zeroize",
+]
+
+[[package]]
 name = "craft-proof"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=823197fcff9ec689f6e09abca9d6976f64f06f84#823197fcff9ec689f6e09abca9d6976f64f06f84"
@@ -1203,6 +1222,17 @@ dependencies = [
 name = "craft-sheet"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=823197fcff9ec689f6e09abca9d6976f64f06f84#823197fcff9ec689f6e09abca9d6976f64f06f84"
+
+[[package]]
+name = "craft-stream-codecs"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=9888a585552d872ec94734daf064f96a0a25c41e#9888a585552d872ec94734daf064f96a0a25c41e"
+dependencies = [
+ "fax",
+ "hayro-ccitt",
+ "hayro-jbig2",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "craft-tiff"
@@ -1711,6 +1741,7 @@ version = "1.1.0"
 dependencies = [
  "edits-compare",
  "edits-core",
+ "edits-craft",
  "edits-docx",
  "edits-edit",
  "edits-ocr",
@@ -1748,6 +1779,15 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-bidi",
  "unicode-normalization",
+]
+
+[[package]]
+name = "edits-craft"
+version = "1.1.0"
+dependencies = [
+ "edits-edit",
+ "pdfcraft-cos",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2657,6 +2697,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "hayro-ccitt"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f4d0e94ddd48749f06bbe4e5389fb9799a0c45bcaf00495042076ef05e3241a"
+
+[[package]]
 name = "hayro-font"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2684,6 +2730,14 @@ dependencies = [
  "skrifa 0.37.0",
  "smallvec",
  "yoke 0.8.4",
+]
+
+[[package]]
+name = "hayro-jbig2"
+version = "0.3.0"
+source = "git+https://github.com/storytold/craft-libs?rev=9888a585552d872ec94734daf064f96a0a25c41e#9888a585552d872ec94734daf064f96a0a25c41e"
+dependencies = [
+ "hayro-ccitt",
 ]
 
 [[package]]
@@ -2904,7 +2958,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -4577,6 +4631,14 @@ dependencies = [
 name = "pdfcraft-compare"
 version = "0.23.1"
 source = "git+https://github.com/storytold/pdfcraft?rev=80acbd07015bf99c396e170c260bbf323f1605fe#80acbd07015bf99c396e170c260bbf323f1605fe"
+
+[[package]]
+name = "pdfcraft-cos"
+version = "0.23.1"
+source = "git+https://github.com/storytold/pdfcraft?rev=80acbd07015bf99c396e170c260bbf323f1605fe#80acbd07015bf99c396e170c260bbf323f1605fe"
+dependencies = [
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=9888a585552d872ec94734daf064f96a0a25c41e)",
+]
 
 [[package]]
 name = "pdfium-render"
@@ -8679,7 +8741,7 @@ source = "git+https://github.com/storytold/wordcraft?rev=7374341f4754ab27e21ed29
 dependencies = [
  "chrono",
  "craft-metafile",
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=823197fcff9ec689f6e09abca9d6976f64f06f84)",
  "image",
  "js-sys",
  "kurbo 0.13.1",

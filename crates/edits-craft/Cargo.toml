@@ -1,0 +1,16 @@
+[package]
+name = "edits-craft"
+description = "PdfCraft's object layer on the document as edits shows it: base file plus the session's update, read only"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+edits-edit = { workspace = true }
+pdfcraft-cos = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

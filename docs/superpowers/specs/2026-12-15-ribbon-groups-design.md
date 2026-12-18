@@ -10,7 +10,7 @@ The ribbon's commands are runs of buttons split by separators. A name under each
 
 - Each separator-bounded run on Home, Comment, Insert, Document and View becomes a group with a short, muted name centred under it, in English and Arabic (`i18n.svelte.ts`).
 - Buttons keep their order, labels, titles and handlers. UI tests and the command palette keep finding them as now.
-- Fitting as the window narrows: group names fold away first, then tool labels (`fit1` today), then every label (`fit2` today).
+- Fitting as the window narrows: tool labels fold first (`fit1`), then every label (`fit2`), and the group names last (`fitn`). *(Changed while building: the default 1280 px window already folds tool labels, so names folding first were never seen there, and names mostly add height, not width.)*
 - The single-line ribbon (`html.ribbon-single`, Ctrl+F1) hides the names.
 
 ## Non-goals
@@ -27,9 +27,9 @@ The ribbon's commands are runs of buttons split by separators. A name under each
 
 | Tab | Groups, in order |
 |---|---|
-| Home | Pages (Organise, Panel) · Edit (Select, Snip, Edit text, Edit object, Find) · Mark up (colours, highlight, underline, strikeout, squiggly) · File (OCR, Print, Save) |
+| Home | Organise (Pages, Panel) · Edit (Select, Snip, Edit text, Edit object, Find) · Mark up (colours, highlight, underline, strikeout, squiggly) · File (OCR, Print, Save) |
 | Comment | Annotate (note to cross) · Draw (ink to ellipse) · Approve (Sign) · Finish (Flatten) |
-| Insert | Content (text, picture, table) · Shapes (rectangle to arrow) · Links (Link) |
+| Insert | Content (text, picture, table) · Shapes (rectangle to arrow) · Navigation (Links) |
 | Document | Security (Protect) · Redaction (Mark, Apply) · Prepare (Properties, Clean, Compress, Compare) · Output (Export) |
 | View | Zoom (Fit width, Fit page) · Layout (modes, right to left) · Rotate (left, right) · History (back, forward) |
 

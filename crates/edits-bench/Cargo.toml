@@ -15,6 +15,7 @@ edits-text.workspace = true
 edits-writer.workspace = true
 edits-docx.workspace = true
 edits-compare.workspace = true
+edits-craft.workspace = true
 wordcraft-docx.workspace = true
 wordcraft-formats.workspace = true
 png = "0.18"

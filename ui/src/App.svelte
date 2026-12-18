@@ -2809,337 +2809,457 @@
           {:else}
             <!-- Home -->
             <div class="panel" data-tab="home" hidden={ribbon !== "home"}>
-              <button class="big" onclick={() => setOrganize(true)} title={t("org.openTitle")}>
-                <Icon name="pages" />{t("org.open")}
-              </button>
-              <button
-                class="big"
-                class:active={sidebarOpen}
-                aria-pressed={sidebarOpen}
-                onclick={toggleSidebar}
-                title={t("bar.panelTitle")}
-              >
-                <Icon name="panel" />{t("bar.panel")}
-              </button>
-              <span class="sep"></span>
-              <button
-                class="big"
-                class:active={tool === "select"}
-                aria-pressed={tool === "select"}
-                title={t("tool.select")}
-                aria-label={t("tool.select")}
-                onclick={() => setTool("select")}
-              >
-                <Icon name="select" /><span class="lbl">{t("rib.select")}</span>
-              </button>
-              <button
-                class="big"
-                class:active={tool === "snip"}
-                aria-pressed={tool === "snip"}
-                title={t("tool.snip")}
-                aria-label={t("tool.snip")}
-                onclick={() => setTool("snip")}
-              >
-                <Icon name="snip" /><span class="lbl">{t("rib.snip")}</span>
-              </button>
-              <button
-                class="big"
-                class:active={tool === "etext"}
-                aria-pressed={tool === "etext"}
-                title={t("tool.etext")}
-                aria-label={t("tool.etext")}
-                onclick={() => setTool("etext")}
-              >
-                <Icon name="editText" /><span class="lbl">{t("rib.etext")}</span>
-              </button>
-              <button
-                class="big"
-                class:active={tool === "eobj"}
-                aria-pressed={tool === "eobj"}
-                title={t("tool.eobj")}
-                aria-label={t("tool.eobj")}
-                onclick={() => setTool("eobj")}
-              >
-                <Icon name="editObject" /><span class="lbl">{t("rib.eobj")}</span>
-              </button>
-              <button class="big" onclick={() => void openFind()} title={t("rib.findTitle")}>
-                <Icon name="find" />{t("rib.find")}
-              </button>
-              <span class="sep"></span>
-              <span class="marks" role="group" aria-label={t("mark.color")}>
-                {#each MARKUP_COLORS.concat([{ rgb: [0, 0, 0], css: "#000" }]) as c (c.css)}
+              <div class="grp" role="group" aria-label={t("grp.organise")}>
+                <div class="cmds">
+                  <button class="big" onclick={() => setOrganize(true)} title={t("org.openTitle")}>
+                    <Icon name="pages" />{t("org.open")}
+                  </button>
                   <button
-                    class="swatch"
-                    class:active={same(currentColor, c.rgb)}
-                    aria-pressed={same(currentColor, c.rgb)}
-                    style:background={c.css}
-                    aria-label={c.css}
-                    title={t("mark.color")}
-                    onclick={() => pickColor(c.rgb)}
-                  ></button>
-                {/each}
-              </span>
-              <button
-                disabled={!hasSel}
-                onclick={() => markup("highlight")}
-                title={hasSel ? t("mark.highlight") : t("mark.hint")}
-                aria-label={t("mark.highlight")}
-              >
-                <span
-                  class="mk hl"
-                  style:background={`rgb(${markupColor.map((c) => Math.round(c * 255)).join(" ")})`}
-                >
-                  A
-                </span>
-              </button>
-              <button
-                disabled={!hasSel}
-                onclick={() => markup("underline")}
-                title={hasSel ? t("mark.underline") : t("mark.hint")}
-                aria-label={t("mark.underline")}
-              >
-                <span class="mk ul">A</span>
-              </button>
-              <button
-                disabled={!hasSel}
-                onclick={() => markup("strikeout")}
-                title={hasSel ? t("mark.strikeout") : t("mark.hint")}
-                aria-label={t("mark.strikeout")}
-              >
-                <span class="mk so">A</span>
-              </button>
-              <button
-                disabled={!hasSel}
-                onclick={() => markup("squiggly")}
-                title={hasSel ? t("mark.squiggly") : t("mark.hint")}
-                aria-label={t("mark.squiggly")}
-              >
-                <span class="mk sq">A</span>
-              </button>
+                    class="big"
+                    class:active={sidebarOpen}
+                    aria-pressed={sidebarOpen}
+                    onclick={toggleSidebar}
+                    title={t("bar.panelTitle")}
+                  >
+                    <Icon name="panel" />{t("bar.panel")}
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.organise")}</span>
+              </div>
               <span class="sep"></span>
-              {#if ocrInstalled}
-                <button
-                  class="big"
-                  onclick={() => (ocrOpen = true)}
-                  disabled={!!active?.ocr}
-                  title={t("ocr.buttonTitle")}
-                >
-                  <Icon name="ocr" />{t("ocr.button")}
-                </button>
-              {/if}
-              <button class="big" onclick={openPrint} title={t("bar.printTitle")}>
-                <Icon name="print" />{t("bar.print")}
-              </button>
-              <button
-                class="big"
-                onclick={() => saveActive(false)}
-                disabled={!active?.dirty && !editPara}
-                title={t("save.saveTitle")}
-              >
-                <Icon name="save" />{t("save.save")}
-              </button>
+              <div class="grp" role="group" aria-label={t("grp.edit")}>
+                <div class="cmds">
+                  <button
+                    class="big"
+                    class:active={tool === "select"}
+                    aria-pressed={tool === "select"}
+                    title={t("tool.select")}
+                    aria-label={t("tool.select")}
+                    onclick={() => setTool("select")}
+                  >
+                    <Icon name="select" /><span class="lbl">{t("rib.select")}</span>
+                  </button>
+                  <button
+                    class="big"
+                    class:active={tool === "snip"}
+                    aria-pressed={tool === "snip"}
+                    title={t("tool.snip")}
+                    aria-label={t("tool.snip")}
+                    onclick={() => setTool("snip")}
+                  >
+                    <Icon name="snip" /><span class="lbl">{t("rib.snip")}</span>
+                  </button>
+                  <button
+                    class="big"
+                    class:active={tool === "etext"}
+                    aria-pressed={tool === "etext"}
+                    title={t("tool.etext")}
+                    aria-label={t("tool.etext")}
+                    onclick={() => setTool("etext")}
+                  >
+                    <Icon name="editText" /><span class="lbl">{t("rib.etext")}</span>
+                  </button>
+                  <button
+                    class="big"
+                    class:active={tool === "eobj"}
+                    aria-pressed={tool === "eobj"}
+                    title={t("tool.eobj")}
+                    aria-label={t("tool.eobj")}
+                    onclick={() => setTool("eobj")}
+                  >
+                    <Icon name="editObject" /><span class="lbl">{t("rib.eobj")}</span>
+                  </button>
+                  <button class="big" onclick={() => void openFind()} title={t("rib.findTitle")}>
+                    <Icon name="find" />{t("rib.find")}
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.edit")}</span>
+              </div>
+              <span class="sep"></span>
+              <div class="grp" role="group" aria-label={t("grp.markup")}>
+                <div class="cmds">
+                  <span class="marks" role="group" aria-label={t("mark.color")}>
+                    {#each MARKUP_COLORS.concat([{ rgb: [0, 0, 0], css: "#000" }]) as c (c.css)}
+                      <button
+                        class="swatch"
+                        class:active={same(currentColor, c.rgb)}
+                        aria-pressed={same(currentColor, c.rgb)}
+                        style:background={c.css}
+                        aria-label={c.css}
+                        title={t("mark.color")}
+                        onclick={() => pickColor(c.rgb)}
+                      ></button>
+                    {/each}
+                  </span>
+                  <button
+                    disabled={!hasSel}
+                    onclick={() => markup("highlight")}
+                    title={hasSel ? t("mark.highlight") : t("mark.hint")}
+                    aria-label={t("mark.highlight")}
+                  >
+                    <span
+                      class="mk hl"
+                      style:background={`rgb(${markupColor.map((c) => Math.round(c * 255)).join(" ")})`}
+                    >
+                      A
+                    </span>
+                  </button>
+                  <button
+                    disabled={!hasSel}
+                    onclick={() => markup("underline")}
+                    title={hasSel ? t("mark.underline") : t("mark.hint")}
+                    aria-label={t("mark.underline")}
+                  >
+                    <span class="mk ul">A</span>
+                  </button>
+                  <button
+                    disabled={!hasSel}
+                    onclick={() => markup("strikeout")}
+                    title={hasSel ? t("mark.strikeout") : t("mark.hint")}
+                    aria-label={t("mark.strikeout")}
+                  >
+                    <span class="mk so">A</span>
+                  </button>
+                  <button
+                    disabled={!hasSel}
+                    onclick={() => markup("squiggly")}
+                    title={hasSel ? t("mark.squiggly") : t("mark.hint")}
+                    aria-label={t("mark.squiggly")}
+                  >
+                    <span class="mk sq">A</span>
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.markup")}</span>
+              </div>
+              <span class="sep"></span>
+              <div class="grp" role="group" aria-label={t("grp.file")}>
+                <div class="cmds">
+                  {#if ocrInstalled}
+                    <button
+                      class="big"
+                      onclick={() => (ocrOpen = true)}
+                      disabled={!!active?.ocr}
+                      title={t("ocr.buttonTitle")}
+                    >
+                      <Icon name="ocr" />{t("ocr.button")}
+                    </button>
+                  {/if}
+                  <button class="big" onclick={openPrint} title={t("bar.printTitle")}>
+                    <Icon name="print" />{t("bar.print")}
+                  </button>
+                  <button
+                    class="big"
+                    onclick={() => saveActive(false)}
+                    disabled={!active?.dirty && !editPara}
+                    title={t("save.saveTitle")}
+                  >
+                    <Icon name="save" />{t("save.save")}
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.file")}</span>
+              </div>
             </div>
             <!-- Comment: annotations -->
             <div class="panel" data-tab="comment" hidden={ribbon !== "comment"}>
-              {#each TOOLS as [id, icon, label] (id)}
-                <button
-                  class="big"
-                  class:active={tool === id}
-                  aria-pressed={tool === id}
-                  title={t(`tool.${id}` as "tool.select")}
-                  aria-label={t(`tool.${id}` as "tool.select")}
-                  onclick={() => setTool(id as Tool)}
-                >
-                  <Icon name={icon} />{#if label}<span class="lbl">{t(label)}</span>{/if}
-                </button>
-                {#if id === "cross" || id === "circle"}<span class="sep"></span>{/if}
-              {/each}
-              <span class="menu sign">
-                <button
-                  class="big"
-                  class:active={tool === "sign"}
-                  aria-pressed={tool === "sign"}
-                  aria-haspopup="menu"
-                  aria-expanded={signMenu}
-                  title={t("sig.menuTitle")}
-                  onclick={() => (signatures.length ? (signMenu = !signMenu) : (signDialog = true))}
-                >
-                  <Icon name="sign" />{t("sig.sign")}
-                </button>
-                {#if signMenu}
-                  <div class="menu-list" role="menu">
-                    {#each signatures as png (png)}
-                      <span class="sig-item">
-                        <button role="menuitem" class="sig-pick" onclick={() => chooseSignature(png)}>
-                          <img src={png} alt={t("sig.saved")} />
-                        </button>
-                        <button
-                          class="sig-forget"
-                          aria-label={t("sig.forget")}
-                          title={t("sig.forget")}
-                          onclick={() => forgetSignature(png)}
-                        >
-                          <Icon name="dismiss" size={16} />
-                        </button>
-                      </span>
-                    {/each}
+              <div class="grp" role="group" aria-label={t("grp.annotate")}>
+                <div class="cmds">
+                  {#each TOOLS.slice(0, 6) as [id, icon, label] (id)}
                     <button
-                      role="menuitem"
-                      onclick={() => {
-                        signMenu = false;
-                        signDialog = true;
-                      }}
+                      class="big"
+                      class:active={tool === id}
+                      aria-pressed={tool === id}
+                      title={t(`tool.${id}` as "tool.select")}
+                      aria-label={t(`tool.${id}` as "tool.select")}
+                      onclick={() => setTool(id as Tool)}
                     >
-                      {t("sig.new")}
+                      <Icon name={icon} />{#if label}<span class="lbl">{t(label)}</span>{/if}
                     </button>
-                  </div>
-                {/if}
-              </span>
+                  {/each}
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.annotate")}</span>
+              </div>
               <span class="sep"></span>
-              <button class="big" onclick={() => (flattenAsk = true)} title={t("flat.title")}>
-                <Icon name="flatten" />{t("flat.button")}
-              </button>
+              <div class="grp" role="group" aria-label={t("grp.draw")}>
+                <div class="cmds">
+                  {#each TOOLS.slice(6) as [id, icon, label] (id)}
+                    <button
+                      class="big"
+                      class:active={tool === id}
+                      aria-pressed={tool === id}
+                      title={t(`tool.${id}` as "tool.select")}
+                      aria-label={t(`tool.${id}` as "tool.select")}
+                      onclick={() => setTool(id as Tool)}
+                    >
+                      <Icon name={icon} />{#if label}<span class="lbl">{t(label)}</span>{/if}
+                    </button>
+                  {/each}
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.draw")}</span>
+              </div>
+              <span class="sep"></span>
+              <div class="grp" role="group" aria-label={t("grp.approve")}>
+                <div class="cmds">
+                  <span class="menu sign">
+                    <button
+                      class="big"
+                      class:active={tool === "sign"}
+                      aria-pressed={tool === "sign"}
+                      aria-haspopup="menu"
+                      aria-expanded={signMenu}
+                      title={t("sig.menuTitle")}
+                      onclick={() => (signatures.length ? (signMenu = !signMenu) : (signDialog = true))}
+                    >
+                      <Icon name="sign" />{t("sig.sign")}
+                    </button>
+                    {#if signMenu}
+                      <div class="menu-list" role="menu">
+                        {#each signatures as png (png)}
+                          <span class="sig-item">
+                            <button role="menuitem" class="sig-pick" onclick={() => chooseSignature(png)}>
+                              <img src={png} alt={t("sig.saved")} />
+                            </button>
+                            <button
+                              class="sig-forget"
+                              aria-label={t("sig.forget")}
+                              title={t("sig.forget")}
+                              onclick={() => forgetSignature(png)}
+                            >
+                              <Icon name="dismiss" size={16} />
+                            </button>
+                          </span>
+                        {/each}
+                        <button
+                          role="menuitem"
+                          onclick={() => {
+                            signMenu = false;
+                            signDialog = true;
+                          }}
+                        >
+                          {t("sig.new")}
+                        </button>
+                      </div>
+                    {/if}
+                  </span>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.approve")}</span>
+              </div>
+              <span class="sep"></span>
+              <div class="grp" role="group" aria-label={t("grp.finish")}>
+                <div class="cmds">
+                  <button class="big" onclick={() => (flattenAsk = true)} title={t("flat.title")}>
+                    <Icon name="flatten" />{t("flat.button")}
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.finish")}</span>
+              </div>
             </div>
             <!-- Insert: page content -->
             <div class="panel" data-tab="insert" hidden={ribbon !== "insert"}>
-              {#each ITEM_TOOLS as [id, icon, label] (id)}
-                <button
-                  class="big"
-                  class:active={tool === id}
-                  aria-pressed={tool === id}
-                  title={t(`tool.${id}` as "tool.select")}
-                  aria-label={t(`tool.${id}` as "tool.select")}
-                  onclick={() => setTool(id as Tool)}
-                >
-                  <Icon name={icon} /><span class="lbl">{t(label)}</span>
-                </button>
-                {#if id === "itable"}<span class="sep"></span>{/if}
-              {/each}
+              <div class="grp" role="group" aria-label={t("grp.content")}>
+                <div class="cmds">
+                  {#each ITEM_TOOLS.slice(0, 3) as [id, icon, label] (id)}
+                    <button
+                      class="big"
+                      class:active={tool === id}
+                      aria-pressed={tool === id}
+                      title={t(`tool.${id}` as "tool.select")}
+                      aria-label={t(`tool.${id}` as "tool.select")}
+                      onclick={() => setTool(id as Tool)}
+                    >
+                      <Icon name={icon} /><span class="lbl">{t(label)}</span>
+                    </button>
+                  {/each}
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.content")}</span>
+              </div>
               <span class="sep"></span>
-              <button
-                class="big"
-                class:active={tool === "elink"}
-                aria-pressed={tool === "elink"}
-                title={t("tool.elink")}
-                aria-label={t("tool.elink")}
-                onclick={() => setTool("elink")}
-              >
-                <Icon name="link" /><span class="lbl">{t("rib.elink")}</span>
-              </button>
+              <div class="grp" role="group" aria-label={t("grp.shapes")}>
+                <div class="cmds">
+                  {#each ITEM_TOOLS.slice(3) as [id, icon, label] (id)}
+                    <button
+                      class="big"
+                      class:active={tool === id}
+                      aria-pressed={tool === id}
+                      title={t(`tool.${id}` as "tool.select")}
+                      aria-label={t(`tool.${id}` as "tool.select")}
+                      onclick={() => setTool(id as Tool)}
+                    >
+                      <Icon name={icon} /><span class="lbl">{t(label)}</span>
+                    </button>
+                  {/each}
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.shapes")}</span>
+              </div>
+              <span class="sep"></span>
+              <div class="grp" role="group" aria-label={t("grp.navigation")}>
+                <div class="cmds">
+                  <button
+                    class="big"
+                    class:active={tool === "elink"}
+                    aria-pressed={tool === "elink"}
+                    title={t("tool.elink")}
+                    aria-label={t("tool.elink")}
+                    onclick={() => setTool("elink")}
+                  >
+                    <Icon name="link" /><span class="lbl">{t("rib.elink")}</span>
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.navigation")}</span>
+              </div>
             </div>
             <!-- Document: protect, clean, export -->
             <div class="panel" data-tab="document" hidden={ribbon !== "document"}>
-              <button class="big" onclick={() => void openProtect()} title={t("prot.buttonTitle")}>
-                <Icon name="lock" />{t("prot.button")}
-              </button>
+              <div class="grp" role="group" aria-label={t("grp.security")}>
+                <div class="cmds">
+                  <button class="big" onclick={() => void openProtect()} title={t("prot.buttonTitle")}>
+                    <Icon name="lock" />{t("prot.button")}
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.security")}</span>
+              </div>
               <span class="sep"></span>
-              <button
-                class="big"
-                class:active={tool === "redact"}
-                aria-pressed={tool === "redact"}
-                title={t("tool.redact")}
-                onclick={() => setTool(tool === "redact" ? "select" : "redact")}
-              >
-                <Icon name="redact" />{t("redact.mark")}
-              </button>
-              <button class="big" onclick={() => (redactAsk = true)} title={t("redact.applyTitle")}>
-                <Icon name="applyRedact" />{t("redact.apply")}
-              </button>
+              <div class="grp" role="group" aria-label={t("grp.redaction")}>
+                <div class="cmds">
+                  <button
+                    class="big"
+                    class:active={tool === "redact"}
+                    aria-pressed={tool === "redact"}
+                    title={t("tool.redact")}
+                    onclick={() => setTool(tool === "redact" ? "select" : "redact")}
+                  >
+                    <Icon name="redact" />{t("redact.mark")}
+                  </button>
+                  <button class="big" onclick={() => (redactAsk = true)} title={t("redact.applyTitle")}>
+                    <Icon name="applyRedact" />{t("redact.apply")}
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.redaction")}</span>
+              </div>
               <span class="sep"></span>
-              <button class="big" onclick={() => void openProperties()} title={t("props.buttonTitle")}>
-                <Icon name="properties" />{t("props.button")}
-              </button>
-              <button class="big" onclick={() => void openClean()} title={t("clean.buttonTitle")}>
-                <Icon name="clean" />{t("clean.button")}
-              </button>
-              <button class="big" onclick={() => void openCompress()} title={t("compress.buttonTitle")}>
-                <Icon name="compress" />{t("compress.button")}
-              </button>
-              <button class="big" onclick={() => void openCompare()} title={t("cmp.buttonTitle")}>
-                <Icon name="twoPage" />{t("cmp.button")}
-              </button>
+              <div class="grp" role="group" aria-label={t("grp.prepare")}>
+                <div class="cmds">
+                  <button class="big" onclick={() => void openProperties()} title={t("props.buttonTitle")}>
+                    <Icon name="properties" />{t("props.button")}
+                  </button>
+                  <button class="big" onclick={() => void openClean()} title={t("clean.buttonTitle")}>
+                    <Icon name="clean" />{t("clean.button")}
+                  </button>
+                  <button class="big" onclick={() => void openCompress()} title={t("compress.buttonTitle")}>
+                    <Icon name="compress" />{t("compress.button")}
+                  </button>
+                  <button class="big" onclick={() => void openCompare()} title={t("cmp.buttonTitle")}>
+                    <Icon name="twoPage" />{t("cmp.button")}
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.prepare")}</span>
+              </div>
               <span class="sep"></span>
-              <button class="big" onclick={() => (exportOpen = true)} title={t("export.buttonTitle")}>
-                <Icon name="exportImage" />{t("export.button")}
-              </button>
+              <div class="grp" role="group" aria-label={t("grp.output")}>
+                <div class="cmds">
+                  <button class="big" onclick={() => (exportOpen = true)} title={t("export.buttonTitle")}>
+                    <Icon name="exportImage" />{t("export.button")}
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.output")}</span>
+              </div>
             </div>
             <!-- View -->
             <div class="panel" data-tab="view" hidden={ribbon !== "view"}>
-              <button
-                class="big"
-                class:active={fit === "width"}
-                aria-pressed={fit === "width"}
-                onclick={() => viewer?.fitWidth()}
-                title={t("bar.fitWidthTitle")}
-              >
-                <Icon name="fitWidth" />{t("bar.fitWidth")}
-              </button>
-              <button
-                class="big"
-                class:active={fit === "page"}
-                aria-pressed={fit === "page"}
-                onclick={() => viewer?.fitPage()}
-                title={t("bar.fitPageTitle")}
-              >
-                <Icon name="fitPage" />{t("bar.fitPage")}
-              </button>
+              <div class="grp" role="group" aria-label={t("grp.zoom")}>
+                <div class="cmds">
+                  <button
+                    class="big"
+                    class:active={fit === "width"}
+                    aria-pressed={fit === "width"}
+                    onclick={() => viewer?.fitWidth()}
+                    title={t("bar.fitWidthTitle")}
+                  >
+                    <Icon name="fitWidth" />{t("bar.fitWidth")}
+                  </button>
+                  <button
+                    class="big"
+                    class:active={fit === "page"}
+                    aria-pressed={fit === "page"}
+                    onclick={() => viewer?.fitPage()}
+                    title={t("bar.fitPageTitle")}
+                  >
+                    <Icon name="fitPage" />{t("bar.fitPage")}
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.zoom")}</span>
+              </div>
               <span class="sep"></span>
-              {#each MODES as [m, icon, label] (m)}
-                <button
-                  class="big"
-                  class:active={mode === m}
-                  aria-pressed={mode === m}
-                  onclick={() => viewer?.setMode(m)}
-                  title={t("bar.layout")}
-                >
-                  <Icon name={icon} />{t(label)}
-                </button>
-              {/each}
-              {#if mode === "two-page"}
-                <button
-                  class="big"
-                  class:active={rtl}
-                  aria-pressed={rtl}
-                  onclick={() => viewer?.setRtl(!rtl)}
-                  title={t("bar.rtlTitle")}
-                >
-                  <Icon name="rtl" />{t("bar.rtl")}
-                </button>
-              {/if}
+              <div class="grp" role="group" aria-label={t("grp.layout")}>
+                <div class="cmds">
+                  {#each MODES as [m, icon, label] (m)}
+                    <button
+                      class="big"
+                      class:active={mode === m}
+                      aria-pressed={mode === m}
+                      onclick={() => viewer?.setMode(m)}
+                      title={t("bar.layout")}
+                    >
+                      <Icon name={icon} />{t(label)}
+                    </button>
+                  {/each}
+                  {#if mode === "two-page"}
+                    <button
+                      class="big"
+                      class:active={rtl}
+                      aria-pressed={rtl}
+                      onclick={() => viewer?.setRtl(!rtl)}
+                      title={t("bar.rtlTitle")}
+                    >
+                      <Icon name="rtl" />{t("bar.rtl")}
+                    </button>
+                  {/if}
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.layout")}</span>
+              </div>
               <span class="sep"></span>
-              <button
-                class="big"
-                onclick={() => viewer?.rotate(-1)}
-                title={t("bar.rotateLeftTitle")}
-                aria-label={t("bar.rotateLeft")}
-              >
-                <Icon name="rotateLeft" /><span class="lbl">{t("bar.rotateLeft")}</span>
-              </button>
-              <button
-                class="big"
-                onclick={() => viewer?.rotate(1)}
-                title={t("bar.rotateRightTitle")}
-                aria-label={t("bar.rotateRight")}
-              >
-                <Icon name="rotateRight" /><span class="lbl">{t("bar.rotateRight")}</span>
-              </button>
+              <div class="grp" role="group" aria-label={t("grp.rotate")}>
+                <div class="cmds">
+                  <button
+                    class="big"
+                    onclick={() => viewer?.rotate(-1)}
+                    title={t("bar.rotateLeftTitle")}
+                    aria-label={t("bar.rotateLeft")}
+                  >
+                    <Icon name="rotateLeft" /><span class="lbl">{t("bar.rotateLeft")}</span>
+                  </button>
+                  <button
+                    class="big"
+                    onclick={() => viewer?.rotate(1)}
+                    title={t("bar.rotateRightTitle")}
+                    aria-label={t("bar.rotateRight")}
+                  >
+                    <Icon name="rotateRight" /><span class="lbl">{t("bar.rotateRight")}</span>
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.rotate")}</span>
+              </div>
               <span class="sep"></span>
-              <button
-                disabled={!canBack}
-                onclick={() => viewer?.goBack()}
-                title={t("bar.backTitle")}
-                aria-label={t("bar.back")}
-              >
-                <Icon name={rtlUi ? "forward" : "back"} />
-              </button>
-              <button
-                disabled={!canForward}
-                onclick={() => viewer?.goForward()}
-                title={t("bar.forwardTitle")}
-                aria-label={t("bar.forward")}
-              >
-                <Icon name={rtlUi ? "back" : "forward"} />
-              </button>
+              <div class="grp" role="group" aria-label={t("grp.history")}>
+                <div class="cmds">
+                  <button
+                    disabled={!canBack}
+                    onclick={() => viewer?.goBack()}
+                    title={t("bar.backTitle")}
+                    aria-label={t("bar.back")}
+                  >
+                    <Icon name={rtlUi ? "forward" : "back"} />
+                  </button>
+                  <button
+                    disabled={!canForward}
+                    onclick={() => viewer?.goForward()}
+                    title={t("bar.forwardTitle")}
+                    aria-label={t("bar.forward")}
+                  >
+                    <Icon name={rtlUi ? "back" : "forward"} />
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.history")}</span>
+              </div>
             </div>
             <!-- Format: the chosen page items -->
             {#if selItems.length && viewer}
@@ -4184,6 +4304,34 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 2px;
+  }
+  /* A run of commands with its name under it. The names fold away last
+     when the ribbon is narrow (ribbonfit.ts), and in the single-line ribbon
+     (app.css). */
+  .grp {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .cmds {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
+  }
+  .gname {
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--muted);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .panel > .sep {
+    height: 44px;
+  }
+  :global(.ctxbar.fitn) .panel > .sep,
+  :global(html.ribbon-single) .panel > .sep {
+    height: 26px;
   }
   /* Only when the reader changes tab: an animation as a document opens
      delays its first pages. */

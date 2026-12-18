@@ -72,7 +72,7 @@ pub fn render_file(path: &Path) -> Res<bool> {
     Ok(true)
 }
 
-fn run_child(args: &[&str]) -> (String, String) {
+pub fn run_child(args: &[&str]) -> (String, String) {
     let exe = std::env::current_exe().expect("current exe");
     let mut child = match Command::new(exe).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(c) => c,

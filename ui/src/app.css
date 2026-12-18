@@ -990,7 +990,9 @@ html.ribbon-single .ctxbar {
   padding: 2px 4px !important;
   row-gap: 2px !important;
 }
-.ctxbar.fit1 .lbl {
+.ctxbar.fit1 .lbl,
+html.ribbon-single .ctxbar .gname,
+.ctxbar.fitn .gname {
   display: none;
 }
 html.ribbon-single .ctxbar button[data-ic]:not(.primary),

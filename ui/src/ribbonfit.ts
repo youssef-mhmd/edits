@@ -1,14 +1,20 @@
 // Keeps a ribbon's command bar on one row as the window narrows, the way
 // Office's ribbon does: first the tool labels fold away (`fit1`), then
-// every labelled button shows only its icon (`fit2`). Names stay in the
-// DOM for tooltips, screen readers and the command palette.
+// every labelled button shows only its icon (`fit2`), and last the group
+// names under the commands (`fitn`), which mostly make the bar taller.
+// Names stay in the DOM for tooltips, screen readers and the command
+// palette.
 //
 // Sizes are read only in ResizeObserver callbacks, where layout is already
 // done, so fitting never forces a layout of its own (a forced layout while
 // a document opens cost about 15 ms to the first page). Each step changes
 // the bar's height, which calls back again, until the bar fits.
 
+// The tallest one row can be: commands alone (contextual bars, and any bar
+// once its group names fold), and commands with their group names under
+// them (about 50 px). Two rows are taller than either.
 const ROW = 48;
+const NAMED_ROW = 64;
 
 /** Svelte action for a `.ctxbar`. */
 export function fitRibbon(bar: HTMLElement) {
@@ -18,6 +24,7 @@ export function fitRibbon(bar: HTMLElement) {
     tier = n;
     bar.classList.toggle("fit1", n >= 1);
     bar.classList.toggle("fit2", n >= 2);
+    bar.classList.toggle("fitn", n >= 3);
   };
   // Buttons that hold an icon get `data-ic`, which the folding styles use.
   // (A `:has()` selector would do it in CSS alone, but then every change to
@@ -30,7 +37,8 @@ export function fitRibbon(bar: HTMLElement) {
   let frame = 0;
   const check = () => {
     const panel = bar.querySelector<HTMLElement>(":scope > .panel:not([hidden])") ?? bar;
-    if (panel.offsetHeight <= ROW || tier >= 2) return;
+    const row = tier < 3 && panel.querySelector(".gname") ? NAMED_ROW : ROW;
+    if (panel.offsetHeight <= row || tier >= 3) return;
     apply(tier + 1);
     // Usually the height changes and the observer calls back; if the bar
     // is still as tall (two rows either way), look again next frame.
