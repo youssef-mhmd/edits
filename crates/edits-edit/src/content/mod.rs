@@ -7,6 +7,7 @@
 pub(crate) mod base14;
 pub mod encoding;
 pub mod font;
+pub mod image;
 pub mod interp;
 pub mod layout;
 pub mod lex;
@@ -127,6 +128,8 @@ pub struct ImageEl {
     pub matrix: Matrix,
     /// The XObject's resource name; None for inline images.
     pub name: Option<Vec<u8>>,
+    /// The indirect object of an image XObject; None for inline or direct images.
+    pub obj_ref: Option<Ref>,
     pub src: Src,
 }
 
@@ -231,6 +234,49 @@ fn page_and_resources<S: Source>(f: &PdfFile<S>, index: u32) -> Result<(crate::p
     let d = crate::session::page_dict(f, page)?;
     let res = d.get(b"Resources").and_then(Obj::as_dict).cloned().unwrap_or_default();
     Ok((d, res))
+}
+
+/// The visible box (CropBox intersected with MediaBox, normalised) and `/Rotate`
+/// (0, 90, 180 or 270 clockwise degrees) of page `index`.
+pub fn page_box_and_rotate<S: Source>(f: &PdfFile<S>, index: u32) -> Result<([f32; 4], i32), PdfError> {
+    let (d, _) = page_and_resources(f, index)?;
+    let norm = |b: Vec<f32>| -> Option<[f32; 4]> {
+        (b.len() == 4 && b.iter().all(|v| v.is_finite()))
+            .then(|| [b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])])
+    };
+    let media = d.get(b"MediaBox").and_then(Obj::numbers).and_then(norm).unwrap_or([0.0, 0.0, 612.0, 792.0]);
+    let box_ = match d.get(b"CropBox").and_then(Obj::numbers).and_then(norm) {
+        Some(c) => {
+            let inter = [media[0].max(c[0]), media[1].max(c[1]), media[2].min(c[2]), media[3].min(c[3])];
+            if inter[2] > inter[0] && inter[3] > inter[1] { inter } else { media }
+        }
+        None => media,
+    };
+    let rot = d.get(b"Rotate").and_then(Obj::as_int).unwrap_or(0).rem_euclid(360) as i32;
+    let rot = match rot {
+        90 | 180 | 270 => rot,
+        _ => 0,
+    };
+    Ok((box_, rot))
+}
+
+/// Joins a paragraph's lines into one logical string (`Line::logical` for RTL),
+/// un-hyphenating words broken across soft wraps and preserving forced breaks as `\n`.
+pub fn paragraph_text(lines: &[&layout::Line], align: layout::Align) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let rtl = lines[0].rtl;
+    let views: Vec<layout::Line> = lines.iter().map(|l| layout::from_start(l)).collect();
+    let view_refs: Vec<&layout::Line> = views.iter().collect();
+    let align = match (rtl, align) {
+        (true, layout::Align::Left) => layout::Align::Right,
+        (true, layout::Align::Right) => layout::Align::Left,
+        (_, a) => a,
+    };
+    let right = views.iter().map(|l| l.end).fold(f32::NEG_INFINITY, f32::max);
+    let forced = crate::textedit::read::forced_breaks(&view_refs, align, right);
+    crate::textedit::read::join_ranges(lines.iter().map(|l| l.logical.as_str()).zip(forced)).0
 }
 
 fn interpret<S: Source>(

@@ -1,11 +1,11 @@
 <script lang="ts">
   // Export: pages as PNG or JPEG pictures (one file per page, in a folder),
-  // or the text as a .txt file. Runs here, with progress and Stop.
+  // or the document as Word (.docx), HTML, RTF, Markdown or plain text.
   import { listen } from "@tauri-apps/api/event";
   import { open as pickFile, save as pickSavePath } from "@tauri-apps/plugin-dialog";
   import { untrack } from "svelte";
   import Dialog from "./Dialog.svelte";
-  import { exportCancel, exportDoc, type ExportOptions, type ExportProgress } from "./api";
+  import { exportCancel, exportDoc, type ExportFormat, type ExportProgress } from "./api";
   import { t } from "./i18n.svelte";
   import { parseRange } from "./print";
   import type { Viewer } from "./viewer";
@@ -25,13 +25,15 @@
   const count = untrack(() => viewer.pageCount);
   const current = untrack(() => viewer.currentPage());
   const doc = untrack(() => viewer.info.doc);
-  let format: ExportOptions["format"] = $state("png");
+  let format: ExportFormat = $state("png");
   let which: "all" | "current" | "range" = $state("all");
   let range = $state("");
   let dpi = $state(150);
   let done = $state(-1); // pages exported; -1 before starting
   let total = $state(0);
   let error = $state("");
+
+  const isPicture = $derived(format === "png" || format === "jpeg");
 
   const pages = $derived(
     which === "all"
@@ -41,13 +43,29 @@
         : parseRange(range, count),
   );
 
+  function saveFilter(f: ExportFormat): { ext: string; name: string } {
+    switch (f) {
+      case "docx":
+        return { ext: "docx", name: t("export.docx") };
+      case "html":
+        return { ext: "html", name: t("export.html") };
+      case "rtf":
+        return { ext: "rtf", name: t("export.rtf") };
+      case "md":
+        return { ext: "md", name: t("export.md") };
+      default:
+        return { ext: "txt", name: t("export.txt") };
+    }
+  }
+
   async function run() {
     if (!pages?.length) return;
     let target: string | null;
-    if (format === "txt") {
+    if (!isPicture) {
+      const f = saveFilter(format);
       target = await pickSavePath({
-        defaultPath: `${dir}${stem}.txt`,
-        filters: [{ name: t("export.txt"), extensions: ["txt"] }],
+        defaultPath: `${dir}${stem}.${f.ext}`,
+        filters: [{ name: f.name, extensions: [f.ext] }],
       });
     } else {
       const picked = await pickFile({
@@ -75,10 +93,12 @@
       if (r.complete) {
         const last = r.files[r.files.length - 1] ?? null;
         const name = last ? last.slice(Math.max(last.lastIndexOf("\\"), last.lastIndexOf("/")) + 1) : "";
-        ondone(
-          format === "txt" ? t("export.doneText", { name }) : t("export.donePictures", { n: r.files.length }),
-          r.files[0] ?? null,
-        );
+        const msg = isPicture
+          ? t("export.donePictures", { n: r.files.length })
+          : format === "txt"
+            ? t("export.doneText", { name })
+            : t("export.doneFile", { name });
+        ondone(msg, r.files[0] ?? null);
       }
       onclose();
     } catch (e) {
@@ -108,6 +128,10 @@
     <legend>{t("export.as")}</legend>
     <label><input type="radio" bind:group={format} value="png" />{t("export.png")}</label>
     <label><input type="radio" bind:group={format} value="jpeg" />{t("export.jpeg")}</label>
+    <label><input type="radio" bind:group={format} value="docx" />{t("export.docx")}</label>
+    <label><input type="radio" bind:group={format} value="html" />{t("export.html")}</label>
+    <label><input type="radio" bind:group={format} value="rtf" />{t("export.rtf")}</label>
+    <label><input type="radio" bind:group={format} value="md" />{t("export.md")}</label>
     <label><input type="radio" bind:group={format} value="txt" />{t("export.txt")}</label>
   </fieldset>
   <fieldset>
@@ -133,7 +157,7 @@
       <p class="error" role="alert">{t("print.badRange", { n: count })}</p>
     {/if}
   </fieldset>
-  {#if format !== "txt"}
+  {#if isPicture}
     <label>
       {t("export.resolution")}
       <select bind:value={dpi}>

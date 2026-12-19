@@ -38,7 +38,8 @@ This product includes third-party software:
   documents word by word (pdfcraft-compare), its PDF object layer
   (pdfcraft-cos, with craft-libs' craft-pdf), certificate signatures
   (pdfcraft-sign, with aws-lc-rs for RSA private-key operations), PDF/A
-  checks (pdfcraft-preflight) and accessibility checks (pdfcraft-a11y).
+  checks (pdfcraft-preflight), accessibility checks (pdfcraft-a11y) and
+  export to Word, HTML, RTF and Markdown (pdfcraft-export).
   Licences: licenses/pdfcraft-MIT.txt, licenses/pdfcraft-APACHE.txt.
 - This software is based in part on the work of the Independent JPEG Group
   (through jpeg-encoder, used by WordCraft).

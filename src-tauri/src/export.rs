@@ -1,9 +1,10 @@
-//! Exporting pages as pictures (PNG or JPEG) and the document's text as a
-//! plain text file (PRD 5.8).
+//! Exporting pages as pictures (PNG or JPEG), the document's text as plain
+//! text (PRD 5.8), or flowing documents as Word (.docx), HTML, RTF or Markdown
+//! through `edits-craft` (`pdfcraft-export`, M21).
 //!
-//! Pages are rendered by the engine below everything the reader sees, as
-//! they are shown (edits included), one at a time; the front end hears of
-//! progress through `export-progress` events and can stop the run.
+//! Pages are rendered or extracted as they are shown (edits included), one at a
+//! time; the front end hears of progress through `export-progress` events and
+//! can stop the run.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -25,6 +26,24 @@ pub enum Format {
     Png,
     Jpeg,
     Txt,
+    Docx,
+    Html,
+    Rtf,
+    #[serde(alias = "markdown")]
+    Md,
+}
+
+impl Format {
+    fn craft_format(self) -> Option<(edits_craft::export::ExportFormat, &'static str)> {
+        use edits_craft::export::ExportFormat;
+        match self {
+            Format::Docx => Some((ExportFormat::Docx, "docx")),
+            Format::Html => Some((ExportFormat::Html, "html")),
+            Format::Rtf => Some((ExportFormat::Rtf, "rtf")),
+            Format::Md => Some((ExportFormat::Markdown, "md")),
+            Format::Png | Format::Jpeg | Format::Txt => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -106,7 +125,9 @@ pub fn encode(rgba: &[u8], w: u32, h: u32, format: Format, quality: u8, out: &mu
         Format::Jpeg => image::codecs::jpeg::JpegEncoder::new_with_quality(&mut w8, quality.clamp(1, 100))
             .write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)
             .map_err(|e| e.to_string())?,
-        Format::Txt => return Err("not a picture format".into()),
+        Format::Txt | Format::Docx | Format::Html | Format::Rtf | Format::Md => {
+            return Err("not a picture format".into());
+        }
     }
     w8.flush().map_err(|e| e.to_string())
 }
@@ -141,6 +162,35 @@ pub async fn export_doc(
         };
         let target = PathBuf::from(&target);
         let mut files = Vec::new();
+        if let Some((fmt, ext)) = options.format.craft_format() {
+            let snap = app2.state::<crate::edit::EditState>().export_snapshot(doc)?;
+            let src = edits_craft::export::ExportSource {
+                path: &snap.path,
+                tail: snap.tail,
+                password: &snap.password,
+                title: &snap.title,
+            };
+            let Some(bytes) = edits_craft::export::export_source(&src, &pages, fmt, Some(stop.as_ref()), progress)
+                .map_err(|e| e.to_string())?
+            else {
+                return Ok(Exported { files, complete: false });
+            };
+            let part = target.with_extension(format!("{ext}.part"));
+            let written = (|| -> Result<(), String> {
+                let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+                f.write_all(&bytes).map_err(|e| e.to_string())?;
+                f.sync_all().map_err(|e| e.to_string())?;
+                drop(f);
+                std::fs::rename(&part, &target).map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            if written.is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
+            written?;
+            files.push(target.display().to_string());
+            return Ok(Exported { files, complete: true });
+        }
         if options.format == Format::Txt {
             // Written beside the target and renamed over it once complete.
             let part = target.with_extension("txt.part");

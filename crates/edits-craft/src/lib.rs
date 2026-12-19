@@ -20,6 +20,7 @@ pub use pdfcraft_cos as cos;
 use pdfcraft_cos::{CosError, Document, ObjRef, Object};
 
 pub mod a11y;
+pub mod export;
 pub mod pdfa;
 pub mod sign;
 
@@ -35,6 +36,8 @@ pub enum Error {
     WrongPassword,
     #[error("{0}")]
     Sign(String),
+    #[error("{0}")]
+    Export(String),
     #[error("PdfCraft's reader failed on this file")]
     Panicked,
 }
