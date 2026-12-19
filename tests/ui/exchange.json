@@ -1,0 +1,42 @@
+[
+  {
+    "eval": "window.__btn = (label) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label); window.__pp = (page, fx, fy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; __viewer.setZoom(1); __viewer.goToPage(0);",
+    "wait": 1500
+  },
+  { "eval": "__btn('Document').click()", "wait": 200 },
+  {
+    "eval": "__btn('Export data…').click()",
+    "wait": 400,
+    "log": "[...document.querySelectorAll('.dlg input[type=radio]')].map((r) => r.value)",
+    "shot": "exchange-1-data-dialog"
+  },
+  { "eval": "document.querySelector('.dlg button[type=button]').click()", "wait": 200 },
+  {
+    "eval": "__btn('Audit…').click()",
+    "wait": 700,
+    "log": "document.querySelector('.audit-panel .verdict')?.textContent?.trim()",
+    "shot": "exchange-2-audit-clean"
+  },
+  { "eval": "__btn('Mark for redaction').click()", "wait": 150 },
+  {
+    "drag": "[...__pp(0, 0.08, 0.08), ...__pp(0, 0.65, 0.22)]",
+    "wait": 900,
+    "log": "document.querySelector('.audit-panel .verdict')?.textContent?.trim()"
+  },
+  {
+    "eval": "document.querySelector('.audit-panel .bar button[title=\"Close redaction audit\"]')?.click()",
+    "wait": 200
+  },
+  {
+    "eval": "document.querySelector('button[title^=\"Save\"]')?.click()",
+    "wait": 500,
+    "log": "[document.querySelector('.dlg h1')?.textContent?.trim(), [...document.querySelectorAll('.dlg .actions button')].map((b) => b.textContent.trim())]",
+    "shot": "exchange-3-save-offer"
+  },
+  {
+    "eval": "document.querySelector('.dlg .primary').click()",
+    "wait": 700,
+    "log": "[!!document.querySelector('.dlg'), document.querySelector('.audit-panel .verdict')?.textContent?.trim(), document.querySelectorAll('.audit-panel .finding').length]",
+    "shot": "exchange-4-audit-flagged"
+  }
+]

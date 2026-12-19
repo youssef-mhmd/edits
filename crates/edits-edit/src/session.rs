@@ -529,10 +529,23 @@ impl Session {
             return Ok(());
         }
         let (_, _, annots) = self.base.page_annots(key)?;
+        let mut ref_to_nm: HashMap<Ref, String> = HashMap::new();
+        let mut parsed: Vec<(Ref, Annot, Option<Ref>)> = Vec::new();
         for o in annots {
             let Some(r) = o.as_ref() else { continue };
             let Ok(obj) = self.base.get(r) else { continue };
-            let Some(a) = obj.as_dict().and_then(|d| Annot::from_dict(key, d)) else { continue };
+            let Some(d) = obj.as_dict() else { continue };
+            if let Some(nm) = d.get(b"NM").and_then(Obj::text).filter(|s| !s.is_empty()) {
+                ref_to_nm.insert(r, nm);
+            }
+            let Some(a) = Annot::from_dict(key, d) else { continue };
+            let irt = d.get(b"IRT").and_then(Obj::as_ref);
+            parsed.push((r, a, irt));
+        }
+        for (r, mut a, irt) in parsed {
+            if let Some(parent) = irt.and_then(|pr| ref_to_nm.get(&pr)) {
+                a.in_reply_to = Some(parent.clone());
+            }
             self.next_id += 1;
             self.entries.insert(
                 self.next_id,
@@ -1220,7 +1233,7 @@ fn appearance(a: &Annot, alloc: &mut dyn FnMut(Obj) -> Ref) -> Obj {
 /// The annotation dictionary for `a`: the file's own dictionary with the
 /// fields edits manages replaced (so keys edits does not know survive), or
 /// a new one.
-fn annot_dict(a: &Annot, base: Option<Dict>, page: Ref, ap: Option<Ref>) -> Dict {
+fn annot_dict(a: &Annot, base: Option<Dict>, page: Ref, ap: Option<Ref>, irt: Option<Ref>) -> Dict {
     let had_base = base.is_some();
     let mut d = base.unwrap_or_default();
     d.set(b"Type", Obj::name("Annot"));
@@ -1261,7 +1274,8 @@ fn annot_dict(a: &Annot, base: Option<Dict>, page: Ref, ap: Option<Ref>) -> Dict
     }
     match a.kind {
         crate::model::Kind::Note => {
-            d.set(b"Name", Obj::name("Comment"));
+            let name = if a.stamp_name.is_empty() { "Comment" } else { a.stamp_name.as_str() };
+            d.set(b"Name", Obj::name(name));
             if d.get(b"Open").is_none() {
                 d.set(b"Open", Obj::Bool(false));
             }
@@ -1269,14 +1283,25 @@ fn annot_dict(a: &Annot, base: Option<Dict>, page: Ref, ap: Option<Ref>) -> Dict
         crate::model::Kind::Stamp if !a.label.is_empty() => {
             // Kept so that edits can draw the stamp again after reopening.
             d.set(b"EditsLabel", encode_text(&a.label));
-            d.set(b"Name", Obj::name("Draft"));
+            d.set(b"Name", Obj::name(if a.stamp_name.is_empty() { "Draft" } else { a.stamp_name.as_str() }));
         }
         crate::model::Kind::Stamp if a.image.is_some() => d.set(b"Name", Obj::name("Image")),
+        crate::model::Kind::Stamp if !a.stamp_name.is_empty() => d.set(b"Name", Obj::name(&a.stamp_name)),
         _ => {}
+    }
+    if !a.nm.is_empty() {
+        d.set(b"NM", encode_text(&a.nm));
+    }
+    if let Some(parent) = irt {
+        d.set(b"IRT", Obj::Ref(parent));
+        d.set(b"RT", Obj::name(a.reply_type.as_deref().unwrap_or("R")));
+    }
+    if !a.created.is_empty() {
+        d.set(b"CreationDate", Obj::Str(a.created.as_bytes().to_vec()));
     }
     if !a.modified.is_empty() {
         d.set(b"M", Obj::Str(a.modified.as_bytes().to_vec()));
-        if !had_base {
+        if !had_base && a.created.is_empty() {
             d.set(b"CreationDate", Obj::Str(a.modified.as_bytes().to_vec()));
         }
     }

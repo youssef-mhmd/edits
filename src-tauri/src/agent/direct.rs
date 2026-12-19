@@ -247,6 +247,18 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
             }
             res
         }
+        "redaction_audit" => {
+            let report = crate::exchange::redaction_audit(a, doc).await?;
+            let mut findings = json_of(&report.findings)?;
+            to_points(&mut findings, &sizes, None);
+            json!({
+                "passed": report.passed,
+                "covered_text": report.covered_text,
+                "unapplied_marks": report.unapplied_marks,
+                "hidden_under_white": report.hidden_under_white,
+                "findings": findings,
+            })
+        }
         other => return Err(format!("`{other}` is not a Rust tool")),
     };
     if args["full"].as_bool() != Some(true) {

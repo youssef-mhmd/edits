@@ -8,6 +8,8 @@
   import type {
     A11yReport,
     AnnotView,
+    AuditFinding,
+    AuditReport,
     BookmarkOp,
     CertSignature,
     OutlineItem,
@@ -48,9 +50,17 @@
     ona11yfixlang: (code: string) => void;
     ona11yfixtitle: (title: string | null) => void;
     ona11yclose: () => void;
+    /** Redaction audit (M22), shown when open. */
+    audit: { report: AuditReport | null; checking: boolean } | null;
+    onauditrefresh: () => void;
+    onauditgoto: (f: AuditFinding) => void;
+    onauditapply: () => void;
+    onauditclose: () => void;
+    onimportdata: () => void;
+    onexportcomments: () => void;
   }
 
-  type SidePanel = "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "a11y" | "changes";
+  type SidePanel = "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "a11y" | "audit" | "changes";
   let {
     viewer,
     page,
@@ -75,6 +85,13 @@
     ona11yfixlang,
     ona11yfixtitle,
     ona11yclose,
+    audit,
+    onauditrefresh,
+    onauditgoto,
+    onauditapply,
+    onauditclose,
+    onimportdata,
+    onexportcomments,
   }: Props = $props();
   const tabList = $derived([
     ["pages", "pages", t("side.pages")],
@@ -83,6 +100,7 @@
     ["signatures", "seal", t("csig.panel")],
     ...(pdfa ? [["pdfa", "archive", t("pdfa.panel")]] : []),
     ...(a11y ? [["a11y", "accessibility", t("a11y.panel")]] : []),
+    ...(audit ? [["audit", "find", t("audit.panel")]] : []),
     ...(compare ? [["changes", "twoPage", t("cmp.panel")]] : []),
   ] as [SidePanel, string, string][]);
 
@@ -426,6 +444,17 @@
         onclose={onpdfaclose}
       />
     {/await}
+  {:else if panel === "audit" && audit}
+    {#await import("./AuditPanel.svelte") then m}
+      <m.default
+        report={audit.report}
+        checking={audit.checking}
+        onrefresh={onauditrefresh}
+        ongoto={onauditgoto}
+        onapplyredact={onauditapply}
+        onclose={onauditclose}
+      />
+    {/await}
   {:else if panel === "signatures"}
     {#await import("./SignaturesPanel.svelte") then m}
       <m.default
@@ -437,6 +466,16 @@
       />
     {/await}
   {:else if panel === "comments"}
+    {#if editable}
+      <div class="bmbar" role="toolbar" aria-label={t("side.comments")}>
+        <button type="button" onclick={onimportdata} title={t("xdata.commentsImportTitle")}>
+          <Icon name="open" size={14} />{t("xdata.commentsImport")}
+        </button>
+        <button type="button" onclick={onexportcomments} title={t("xdata.commentsExportTitle")}>
+          <Icon name="exportText" size={14} />{t("xdata.commentsExport")}
+        </button>
+      </div>
+    {/if}
     <div class="comments">
       {#if comments === null}
         <p class="note">{t("side.loading")}</p>
@@ -631,14 +670,19 @@
     border-bottom: 1px solid var(--border);
   }
   .bmbar button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
     min-width: 28px;
     height: 26px;
-    padding: 0 4px;
+    padding: 0 6px;
     border: 1px solid transparent;
     border-radius: var(--r-control);
     background: none;
     color: var(--text);
     font: inherit;
+    font-size: 12px;
     cursor: pointer;
   }
   .bmbar button:hover:not(:disabled) {

@@ -560,6 +560,38 @@ export const a11yFixTitle = (doc: number, title: string | null) =>
   invoke<Changed>("a11y_fix_title", { doc, title });
 export const a11ySaveReport = (doc: number, path: string, lang: string) =>
   invoke<string>("a11y_save_report", { doc, path, lang });
+
+// ------------------------------------------ comments/form data & audit (M22)
+
+export type DataFormat = "xfdf" | "fdf" | "xml" | "csv" | "txt";
+
+export interface ImportedData extends Changed {
+  comments: number;
+  fields: number;
+  rejected: string[];
+}
+
+export interface AuditFinding {
+  page: number;
+  kind: "covered-text" | "unapplied-mark" | "hidden-under-white";
+  rect: [number, number, number, number];
+  covered_text: string;
+}
+
+export interface AuditReport {
+  passed: boolean;
+  covered_text: number;
+  unapplied_marks: number;
+  hidden_under_white: number;
+  findings: AuditFinding[];
+}
+
+export const commentsExport = (doc: number, path: string) => invoke<string>("comments_export", { doc, path });
+export const formDataExport = (doc: number, path: string, format: DataFormat, includeComments = false) =>
+  invoke<string>("form_data_export", { doc, path, format, includeComments });
+export const dataImport = (doc: number, path: string) => invoke<ImportedData>("data_import", { doc, path });
+export const redactionAudit = (doc: number) => invoke<AuditReport>("redaction_audit", { doc });
+export const hasRedactMarks = (doc: number) => invoke<boolean>("has_redact_marks", { doc });
 export const userName = () => invoke<string>("user_name");
 export const recoveryOffer = (doc: number) => invoke<number | null>("recovery_offer", { doc });
 export const recoveryRestore = (doc: number) => invoke<Changed>("recovery_restore", { doc });

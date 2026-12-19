@@ -892,10 +892,29 @@ impl Session {
                     linked.push((page_ref, planned));
                 }
             }
-            // Annotations that change on this page.
+            // Annotations that change on this page: reserve refs first so /IRT reply
+            // links can point to parent annotations added in the same update.
+            let mut nm_refs: HashMap<String, Ref> = HashMap::new();
+            for o in &list {
+                if let Some(r) = o.as_ref()
+                    && let Ok(Obj::Dict(d)) = self.base.get(r)
+                    && let Some(nm) = d.get(b"NM").and_then(Obj::text).filter(|s| !s.is_empty())
+                {
+                    nm_refs.insert(nm, r);
+                }
+            }
+            let mut pending_annots: Vec<(crate::model::AnnotId, &Entry, Ref, Option<Dict>)> = Vec::new();
             for (id, e) in &self.entries {
                 let a = e.annot();
-                if !e.alive || a.page != s.key || !e.changed() {
+                if !e.alive || a.page != s.key {
+                    continue;
+                }
+                if !e.changed() {
+                    if let Some((r, _)) = e.base
+                        && !a.nm.is_empty()
+                    {
+                        nm_refs.insert(a.nm.clone(), r);
+                    }
                     continue;
                 }
                 let (r, base_dict) = match (e.base, e.template) {
@@ -915,16 +934,24 @@ impl Session {
                         (r, d)
                     }
                 };
+                if !a.nm.is_empty() {
+                    nm_refs.insert(a.nm.clone(), r);
+                }
                 if !list.iter().any(|o| o.as_ref() == Some(r)) {
                     list.push(Obj::Ref(r));
                 }
+                pending_annots.push((*id, e, r, base_dict));
+            }
+            for (_, e, r, base_dict) in pending_annots {
+                let a = e.annot();
                 let ap = if a.own_ap && a.drawable() {
                     let form = appearance(a, &mut |o| out.add(o));
                     Some(out.add(form))
                 } else {
                     None
                 };
-                out.objects.push((r, Obj::Dict(annot_dict(a, base_dict, page_ref, ap))));
+                let irt = a.in_reply_to.as_deref().and_then(|parent_nm| nm_refs.get(parent_nm).copied());
+                out.objects.push((r, Obj::Dict(annot_dict(a, base_dict, page_ref, ap, irt))));
             }
             if !list.is_empty() || dict.get(b"Annots").is_some() {
                 dict.set(b"Annots", Obj::Array(list));

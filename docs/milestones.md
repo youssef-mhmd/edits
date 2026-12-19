@@ -510,11 +510,11 @@ PRD 6 item 6, first half. Not built on `pdfcraft-cos`: its input is pages of par
 
 Comments and form data to and from other apps (XFDF, FDF, XML, CSV), and a check that redaction really removed what it covers.
 
-- [ ] Export comments (XFDF) and form data (XFDF, FDF, XML, CSV); import them as session changes with one undo step
-- [ ] Comments from Acrobat keep their geometry, colours, authors, dates and replies; edits' own comment kinds round-trip
-- [ ] Redaction audit: covered text still there under a filled box, and redaction marks never applied, listed with pages; offered before saving a file with marks, and as a Document tab command
-- [ ] Agent tools `comments_export`, `comments_import`, `redaction_audit`
-- [ ] `edits-bench xfdf-check` (round trip on the corpus) and `audit-check` (files redacted by edits pass; a box drawn over text fails)
+- [x] Export comments (XFDF) and form data (XFDF, FDF, XML, CSV); import them as session changes with one undo step *(`crates/edits-craft/src/xfdf.rs`, `src-tauri/src/exchange.rs`: `comments_export`, `form_data_export`, `data_import` grouped in one `Session::begin_group`/`end_group` undo step; Document tab `Export data…` (`DataExportDialog.svelte`), `Import data…`, and Comments sidebar toolbar)*
+- [x] Comments from Acrobat keep their geometry, colours, authors, dates and replies; edits' own comment kinds round-trip *(`edits_edit::Annot` carries `/NM`, `/IRT` (`in_reply_to`), `/RT`, `/CreationDate` and `/Name` with `Session::objects_for` resolving reply `/IRT` links across annotations in the same update; unit tests and `xfdf-check` verify all 12 comment kinds, arrows, Acrobat reply threads and single-step undo)*
+- [x] Redaction audit: covered text still there under a filled box, and redaction marks never applied, listed with pages; offered before saving a file with marks, and as a Document tab command *(`crates/edits-craft/src/audit.rs`, `src-tauri/src/exchange.rs`: `redaction_audit` and `has_redact_marks`; Document tab Redaction group `Audit…` button opens lazy-loaded `AuditPanel.svelte`; saving a document with unapplied redaction marks offers `Run redaction audit`, `Apply redactions`, `Save anyway` or `Cancel`; `tests/ui/exchange.json` and `tests/ui/design.json` pass)*
+- [x] Agent tools `comments_export`, `comments_import`, `redaction_audit` *(`comments_export` and `comments_import` in `agent-document.ts`, `redaction_audit` in `direct.rs` for tabs and silent documents; `tests/agent/exchange.json` passes all 21 steps)*
+- [x] `edits-bench xfdf-check` (round trip on the corpus) and `audit-check` (files redacted by edits pass; a box drawn over text fails) *(`xfdf-check`: 12/12 comment kinds + reply + arrow + single undo pass, form data XFDF/FDF/XML/CSV/TXT round-trip + single undo pass on `ar-11.pdf`, 196 corpus files: 3 with comments, 17 with forms, 73 refused cleanly, 0 failed/crashed/hung; `audit-check`: black box, white box and unapplied mark fail while redacted copies of `report-calibri.pdf` and `ar-report-arial.pdf` pass, 196 corpus files: 110 clean, 5 flagged, 81 refused cleanly, 0 crashed/hung; `cargo deny check licenses bans sources`, clippy `-D warnings`, `cargo test --workspace` (611 passed), `npm run check` and `npm run lint` pass; release `edits.exe` 102,678,016 bytes / 97.9 MiB)*
 
 ## M23 "Rule": measuring (`pdfcraft-measure`)
 
