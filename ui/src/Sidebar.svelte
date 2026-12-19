@@ -5,7 +5,7 @@
   // Side panel: page thumbnails and the bookmark tree for the active tab.
   import { onDestroy, tick } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import type { AnnotView, BookmarkOp, CertSignature, OutlineItem } from "./api";
+  import type { AnnotView, BookmarkOp, CertSignature, OutlineItem, PdfaLevel, PdfaReport } from "./api";
   import { lang, t } from "./i18n.svelte";
   import type { Viewer } from "./viewer";
 
@@ -29,9 +29,13 @@
     certSigs: CertSignature[] | null;
     onrefreshsigs: () => void;
     oncertsign: (field?: string) => void;
+    /** PDF/A conformance check (M19), shown when open. */
+    pdfa: { level: PdfaLevel; report: PdfaReport | null; checking: boolean } | null;
+    onpdfacheck: (level: PdfaLevel) => void;
+    onpdfaclose: () => void;
   }
 
-  type SidePanel = "pages" | "bookmarks" | "comments" | "signatures" | "changes";
+  type SidePanel = "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "changes";
   let {
     viewer,
     page,
@@ -47,12 +51,16 @@
     certSigs,
     onrefreshsigs,
     oncertsign,
+    pdfa,
+    onpdfacheck,
+    onpdfaclose,
   }: Props = $props();
   const tabList = $derived([
     ["pages", "pages", t("side.pages")],
     ["comments", "comment", t("side.comments")],
     ["bookmarks", "bookmark", t("side.bookmarks")],
     ["signatures", "seal", t("csig.panel")],
+    ...(pdfa ? [["pdfa", "archive", t("pdfa.panel")]] : []),
     ...(compare ? [["changes", "twoPage", t("cmp.panel")]] : []),
   ] as [SidePanel, string, string][]);
 
@@ -370,6 +378,17 @@
     </div>
   {:else if panel === "changes" && compare}
     {#await import("./ComparePanel.svelte") then m}<m.default {...compare} />{/await}
+  {:else if panel === "pdfa" && pdfa}
+    {#await import("./PdfaPanel.svelte") then m}
+      <m.default
+        level={pdfa.level}
+        report={pdfa.report}
+        checking={pdfa.checking}
+        oncheck={onpdfacheck}
+        ongoto={(p) => viewer.navigate(p)}
+        onclose={onpdfaclose}
+      />
+    {/await}
   {:else if panel === "signatures"}
     {#await import("./SignaturesPanel.svelte") then m}
       <m.default

@@ -1,0 +1,49 @@
+[
+  {
+    "eval": "window.__btn = (label) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label); __viewer.setZoom(1); __viewer.goToPage(0);",
+    "wait": 1200
+  },
+  {
+    "eval": "__btn('Document').click()",
+    "wait": 200,
+    "log": "!!__btn('PDF/A…')",
+    "expect": true
+  },
+  {
+    "eval": "__btn('PDF/A…').click()",
+    "wait": 1000,
+    "log": "[!!document.querySelector('.pdfa-panel'), document.querySelectorAll('.pdfa-panel .issue').length > 0, document.querySelector('.pdfa-panel .verdict')?.textContent.includes('PDF/A-2b')]",
+    "expect": [true, true, true],
+    "shot": "pdfa-1-en"
+  },
+  {
+    "eval": "(() => { const s = document.querySelector('.pdfa-panel select'); s.value = 'PDF/A-3b'; s.dispatchEvent(new Event('change', { bubbles: true })); })()",
+    "wait": 800,
+    "log": "document.querySelector('.pdfa-panel .verdict')?.textContent.includes('PDF/A-3b')",
+    "expect": true
+  },
+  {
+    "key": ",",
+    "code": "Comma",
+    "ctrl": true,
+    "vk": 188,
+    "wait": 300
+  },
+  {
+    "eval": "document.querySelector('input[type=radio][value=ar]').click()",
+    "wait": 200
+  },
+  {
+    "eval": "[...document.querySelectorAll('.dialog button')].find((b) => b.classList.contains('primary')).click()",
+    "wait": 400,
+    "log": "[document.documentElement.dir === 'rtl', /[\\u0600-\\u06FF]/.test(document.querySelector('.pdfa-panel .issue .msg')?.textContent ?? '')]",
+    "expect": [true, true],
+    "shot": "pdfa-2-ar"
+  },
+  {
+    "eval": "document.querySelector('.pdfa-panel .bar button:last-of-type').click()",
+    "wait": 300,
+    "log": "!!document.querySelector('.pdfa-panel')",
+    "expect": false
+  }
+]

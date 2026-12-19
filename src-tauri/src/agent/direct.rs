@@ -156,6 +156,34 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
             to_points(&mut v, &sizes, None);
             json!({"count": list.len(), "signed_count": signed_count, "signatures": v})
         }
+        "pdfa_check" => {
+            let level = args["level"].as_str().map(String::from);
+            let report = crate::pdfa::pdfa_check(a, doc, level).await?;
+            let issues: Vec<Value> = report
+                .issues
+                .into_iter()
+                .map(|i| {
+                    let mut o = serde_json::Map::new();
+                    o.insert("clause".into(), Value::from(i.clause));
+                    o.insert("message".into(), Value::from(i.message));
+                    if let Some(p) = i.page {
+                        o.insert("page".into(), Value::from(p + 1));
+                    }
+                    if let Some(obj) = i.object {
+                        o.insert("object".into(), Value::from(obj));
+                    }
+                    o.insert("fixable".into(), Value::from(i.fixable));
+                    Value::Object(o)
+                })
+                .collect();
+            json!({
+                "level": report.level,
+                "passed": report.passed,
+                "issue_count": issues.len(),
+                "declared": json_of(&report.declared)?,
+                "issues": issues,
+            })
+        }
         other => return Err(format!("`{other}` is not a Rust tool")),
     };
     if args["full"].as_bool() != Some(true) {

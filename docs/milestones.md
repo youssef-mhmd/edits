@@ -482,10 +482,10 @@ PRD 6 item 3. Sign with a certificate (PAdES B-B, `ETSI.CAdES.detached`, from a 
 
 PRD 6 item 5, first half. Check a file against PDF/A-2b and PDF/A-3b and list what fails, in plain words.
 
-- [ ] Document tab: PDF/A check with the level; the issues listed with their pages, in English and Arabic (the crate's wording goes through `i18n`, not shown raw)
-- [ ] Agent tool `pdfa_check`
-- [ ] `edits-bench pdfa-check` on the corpus: files that declare PDF/A, files that do not, damaged files (no panics)
-- [ ] Not in this milestone: converting to PDF/A (a later milestone if wanted)
+- [x] Document tab: PDF/A check with the level; the issues listed with their pages, in English and Arabic (the crate's wording goes through `i18n`, not shown raw) *(`PdfaPanel.svelte` lazy-loaded in the sidebar, Document tab Prepare group `PDF/A…` button with `archive` icon, level selector PDF/A-2b / PDF/A-3b, declared PDF/A/PDF/UA/output intents, clickable page buttons; all 62 `pdfcraft_preflight::WORDINGS` translated in `ui/src/i18n.svelte.ts` in both English and Arabic, formatted in one pass by `formatPdfaIssue` and checked by `every_wording_is_translated_in_ui_i18n`; `tests/ui/pdfa.json` and `tests/ui/design.json` pass)*
+- [x] Agent tool `pdfa_check` *(`Route::Rust` in `src-tauri/src/agent/tools.rs` and `direct.rs`; checks open tabs and silent documents against PDF/A-2b or PDF/A-3b and returns `level`, `passed`, `issue_count`, `declared`, and `issues` with 1-based pages and clauses; `tests/agent/pdfa.json` passes)*
+- [x] `edits-bench pdfa-check` on the corpus: files that declare PDF/A, files that do not, damaged files (no panics) *(one child process per file, both PDF/A-2b and PDF/A-3b, plus synthetic valid PDF/A-2b and PDF/A-3b fixtures under `corpus/files/pdfa/`; 196 files: 2 declare PDF/A (1 pass 2b, 1 pass 3b), 183 do not, 11 refused cleanly, 0 crashed, hung or gave unknown wording; `cargo deny check licenses bans sources`, clippy, `cargo test --workspace` (603 passed), `npm run check` and `npm run lint` all pass; release `edits.exe` 93,212,672 bytes / 88.9 MiB)*
+- [x] Not in this milestone: converting to PDF/A (a later milestone if wanted) *(only checking is exposed in the app and agent; `sample_pdfa` is only used to generate the bench's valid PDF/A-2b/3b fixtures)*
 
 ## M20 "Reach": accessibility check (`pdfcraft-a11y`)
 

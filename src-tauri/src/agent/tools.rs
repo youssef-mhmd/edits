@@ -265,6 +265,13 @@ static CATALOG: &[Tool] = &[
         "Lists every certificate signature field in the document (including unsaved edits): who signed, when, whether each is valid, intact and covers the whole file, and any changes made after signing.",
         [TAB]
     ),
+    tool!(
+        "pdfa_check",
+        Rust,
+        false,
+        "Checks the document against PDF/A-2b or PDF/A-3b (ISO 19005) and lists what fails, with clauses and pages.",
+        [TAB, ("level", "enum:PDF/A-2b|PDF/A-3b", false, "Conformance level to check (default PDF/A-2b)."),]
+    ),
     tool!("signatures", Rust, false, "How many signatures the reader has saved (for sign and sign_certificate).", []),
     // Comment
     tool!(
