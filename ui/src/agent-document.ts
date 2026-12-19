@@ -12,6 +12,7 @@ import {
   redactApply,
   signCertificate,
   type CompressLevel,
+  type ExportFormat,
   type ExportProgress,
   type OcrLanguage,
   type OcrOptions,
@@ -260,12 +261,15 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
     },
     export: async (a, ctx) => {
       const { tab, v } = viewerOf(h, a);
-      const format = a.format as "png" | "jpeg" | "txt";
-      if (!["png", "jpeg", "txt"].includes(format)) throw new AgentError("`format` must be png, jpeg or txt");
+      const raw = a.format === "markdown" ? "md" : a.format;
+      const format = raw as ExportFormat;
+      if (!["png", "jpeg", "txt", "docx", "html", "rtf", "md"].includes(format))
+        throw new AgentError("`format` must be png, jpeg, txt, docx, html, rtf or md");
       const pages = a.pages === undefined ? [] : pagesArg(v, a);
       const stem = tab.name.replace(/\.pdf$/i, "");
+      const isPicture = format === "png" || format === "jpeg";
       let to: string;
-      if (format === "txt") {
+      if (!isPicture) {
         to = pathArg(a);
         await checkOverwrite(a, to);
       } else {

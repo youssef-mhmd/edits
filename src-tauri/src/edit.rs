@@ -17,6 +17,14 @@ use serde::{Deserialize, Serialize};
 /// A document's session, or why it cannot be edited.
 type Slot = Result<Session, String>;
 
+/// Snapshotted source of an open PDF document for lock-free export.
+pub(crate) struct ExportSnapshot {
+    pub path: PathBuf,
+    pub tail: std::sync::Arc<Vec<u8>>,
+    pub password: String,
+    pub title: String,
+}
+
 /// Editing sessions of every open document.
 #[derive(Default)]
 pub struct EditState(Mutex<HashMap<DocId, Slot>>, Mutex<HashMap<DocId, edits_edit::Recovery>>);
@@ -121,6 +129,22 @@ impl EditState {
         let all = self.lock();
         let live = matches!(all.get(&doc), Some(Ok(s)) if s.live_page().is_some());
         f(live)
+    }
+
+    /// Snapshots the open document's path, incremental update bytes, password
+    /// and title for long-running read-only exports without holding the lock.
+    pub(crate) fn export_snapshot(&self, doc: DocId) -> Result<ExportSnapshot, String> {
+        let all = self.lock();
+        match all.get(&doc) {
+            Some(Ok(s)) => Ok(ExportSnapshot {
+                path: s.path().to_path_buf(),
+                tail: s.tail().unwrap_or_default(),
+                password: s.password().to_string(),
+                title: s.properties().props.title,
+            }),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err("the document is not open".into()),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, Slot>> {

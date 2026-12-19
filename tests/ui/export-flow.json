@@ -1,0 +1,47 @@
+[
+  {
+    "eval": "window.__btn = (label) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label);",
+    "wait": 1500
+  },
+  {
+    "eval": "__btn('Document').click()",
+    "wait": 200
+  },
+  {
+    "eval": "__btn('Export…').click()",
+    "wait": 400,
+    "log": "[...document.querySelectorAll('.dlg input[type=radio]')].map((r) => r.value)",
+    "shot": "export-flow-1-dialog"
+  },
+  {
+    "eval": "document.querySelector('.dlg input[value=docx]').click()",
+    "wait": 150,
+    "log": "['docx', !!document.querySelector('.dlg select')]"
+  },
+  {
+    "eval": "document.querySelector('.dlg input[value=html]').click()",
+    "wait": 100,
+    "log": "['html', !!document.querySelector('.dlg select')]"
+  },
+  {
+    "eval": "document.querySelector('.dlg input[value=rtf]').click()",
+    "wait": 100,
+    "log": "['rtf', !!document.querySelector('.dlg select')]"
+  },
+  {
+    "eval": "document.querySelector('.dlg input[value=md]').click()",
+    "wait": 100,
+    "log": "['md', !!document.querySelector('.dlg select')]"
+  },
+  {
+    "eval": "document.querySelector('.dlg input[value=png]').click()",
+    "wait": 150,
+    "log": "['png', !!document.querySelector('.dlg select')]",
+    "shot": "export-flow-2-png"
+  },
+  {
+    "eval": "document.querySelector('.dlg button[type=button]').click()",
+    "wait": 200,
+    "log": "!!document.querySelector('.dlg')"
+  }
+]

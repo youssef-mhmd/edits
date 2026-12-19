@@ -11,10 +11,16 @@ publish = false
 edits-edit = { workspace = true }
 pdfcraft-a11y = { workspace = true }
 pdfcraft-cos = { workspace = true }
+pdfcraft-export = { workspace = true }
 pdfcraft-preflight = { workspace = true }
 pdfcraft-sign = { workspace = true }
+wordcraft-doc = { workspace = true }
+wordcraft-docx = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+png = "0.17"
 
 [lints]
 workspace = true

@@ -1,0 +1,35 @@
+[
+  {"copy": ["corpus/files/word/ar-report-arial.pdf", "ar.pdf"]},
+  {"copy": ["corpus/files/word/report-calibri.pdf", "en.pdf"]},
+
+  {"call": "open", "args": {"path": "ar.pdf"}, "save": "ar"},
+  {"call": "export", "args": {"tab": "${ar.tab}", "format": "docx", "path": "ar.docx", "overwrite": true},
+   "expect": {"json": {"complete": true, "files": {"$length": 1}}}},
+  {"call": "export", "args": {"tab": "${ar.tab}", "format": "html", "path": "ar.html", "overwrite": true},
+   "expect": {"json": {"complete": true, "files": {"$length": 1}}}},
+  {"call": "export", "args": {"tab": "${ar.tab}", "format": "rtf", "path": "ar.rtf", "overwrite": true},
+   "expect": {"json": {"complete": true, "files": {"$length": 1}}}},
+  {"call": "export", "args": {"tab": "${ar.tab}", "format": "md", "path": "ar.md", "overwrite": true},
+   "expect": {"json": {"complete": true, "files": {"$length": 1}}}},
+  {"call": "close", "args": {"tab": "${ar.tab}"}},
+
+  {"call": "open", "args": {"path": "ar.docx"}, "save": "arw", "expect": {"json": {"docx": true}}},
+  {"call": "docx_paragraphs", "args": {"tab": "${arw.tab}"}, "expect": {"json": {"$contains": "تقرير الربع الأول"}}},
+  {"call": "page_text", "args": {"tab": "${arw.tab}", "page": 1}, "expect": {"json": {"$contains": "تقرير الربع الأول"}}},
+  {"call": "close", "args": {"tab": "${arw.tab}"}},
+
+  {"call": "open", "args": {"path": "en.pdf"}, "save": "en"},
+  {"call": "export", "args": {"tab": "${en.tab}", "format": "docx", "path": "en.docx", "overwrite": true},
+   "expect": {"json": {"complete": true, "files": {"$length": 1}}}},
+  {"call": "export", "args": {"tab": "${en.tab}", "format": "html", "path": "en.html", "overwrite": true},
+   "expect": {"json": {"complete": true, "files": {"$length": 1}}}},
+  {"call": "export", "args": {"tab": "${en.tab}", "format": "rtf", "path": "en.rtf", "overwrite": true},
+   "expect": {"json": {"complete": true, "files": {"$length": 1}}}},
+  {"call": "export", "args": {"tab": "${en.tab}", "format": "md", "path": "en.md", "overwrite": true},
+   "expect": {"json": {"complete": true, "files": {"$length": 1}}}},
+  {"call": "close", "args": {"tab": "${en.tab}"}},
+
+  {"call": "open", "args": {"path": "en.docx"}, "save": "enw", "expect": {"json": {"docx": true}}},
+  {"call": "docx_paragraphs", "args": {"tab": "${enw.tab}"}, "expect": {"json": {"$contains": "Quarterly"}}},
+  {"call": "close", "args": {"tab": "${enw.tab}"}}
+]

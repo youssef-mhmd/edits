@@ -374,6 +374,7 @@ impl<'f, S: Source> Interp<'f, S> {
                     bbox: bbox.f32(),
                     matrix: self.gs.ctm,
                     name: None,
+                    obj_ref: None,
                     src: Self::src(stream, i..i + 1),
                 }));
             }
@@ -585,6 +586,7 @@ impl<'f, S: Source> Interp<'f, S> {
                     bbox: bbox.f32(),
                     matrix: self.gs.ctm,
                     name: Some(name.clone()),
+                    obj_ref: r,
                     src: Self::src(stream, i..i + 1),
                 }));
             }

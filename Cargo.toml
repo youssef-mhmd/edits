@@ -27,6 +27,8 @@ pdfcraft-sign = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07
 pdfcraft-preflight = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07015bf99c396e170c260bbf323f1605fe" }
 # Accessibility checker (M20): Acrobat's 32 rules in 7 categories and HTML report.
 pdfcraft-a11y = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07015bf99c396e170c260bbf323f1605fe" }
+# Export to Word, HTML, RTF and Markdown (M21).
+pdfcraft-export = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07015bf99c396e170c260bbf323f1605fe" }
 # Word documents (M15): WordCraft's libraries (MIT OR Apache-2.0), pinned.
 wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
 wordcraft-docx = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }

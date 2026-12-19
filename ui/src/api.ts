@@ -391,8 +391,9 @@ export const cleanDoc = (
   path: string | null = null,
   allowBreakSignatures = false,
 ) => invoke<Saved & { cleaned: Cleaned }>("clean_doc", { doc, path, clean, allowBreakSignatures });
+export type ExportFormat = "png" | "jpeg" | "txt" | "docx" | "html" | "rtf" | "md";
 export interface ExportOptions {
-  format: "png" | "jpeg" | "txt";
+  format: ExportFormat;
   /** Page indexes; empty for all. */
   pages: number[];
   dpi: number;
@@ -403,7 +404,7 @@ export interface ExportProgress {
   done: number;
   total: number;
 }
-/** Pictures go to `target` as a folder (files named after `stem`), text to `target` as a file. */
+/** Pictures go to `target` as a folder (files named after `stem`), document formats to `target` as a file. */
 export const exportDoc = (doc: number, target: string, stem: string, options: ExportOptions) =>
   invoke<{ files: string[]; complete: boolean }>("export_doc", { doc, target, stem, options });
 export const exportCancel = (doc: number) => invoke<void>("export_cancel", { doc });

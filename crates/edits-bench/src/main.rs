@@ -29,6 +29,7 @@
 //! edits-bench sign-check [OUT_DIR]               certificate signatures: RSA + ECDSA test certs, incremental sign, tamper (M18)
 //! edits-bench pdfa-check [DIR]                   PDF/A-2b and PDF/A-3b checks across the corpus (M19)
 //! edits-bench a11y-check [DIR]                   accessibility 32-rule check across the corpus + Arabic Word export (M20)
+//! edits-bench export-check [DIR]                 round-trip Word PDFs to docx/html/rtf/md, check Arabic RTL & M15 Word view (M21)
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
 //! edits-bench ocr-parity [TESTS] [IMAGES]       edits-ocr against arabic-ocr's stored output (tests/ocr)
 //! edits-bench ocr IN OUT [--correct-words]     OCR a PNG or a folder of PNGs into arabic-ocr JSON files
@@ -47,6 +48,7 @@ mod core_bench;
 mod corpus;
 mod craft;
 mod docx;
+mod export_check;
 mod forms_check;
 mod group_check;
 mod ocr;
@@ -262,6 +264,9 @@ fn main() -> ExitCode {
         ),
         "pdfa-check" => pdfa_check::run(&dir_arg(&args)),
         "a11y-check" => a11y_check::run(&dir_arg(&args)),
+        "export-check" => {
+            export_check::run(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/word")))
+        }
         "docx-fixtures" => {
             docx::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
         }

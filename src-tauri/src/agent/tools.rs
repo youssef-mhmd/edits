@@ -896,15 +896,15 @@ static CATALOG: &[Tool] = &[
         "export",
         Front,
         true,
-        "Writes pages as PNG or JPEG pictures to a folder, or the text to a .txt file.",
+        "Writes pages as PNG or JPEG pictures to a folder, or exports the document as Word (.docx), HTML, RTF, Markdown (.md) or plain text (.txt).",
         [
             TAB,
-            ("format", "enum:png|jpeg|txt", true, "What to write."),
+            ("format", "enum:png|jpeg|txt|docx|html|rtf|md", true, "What to write."),
             ("pages", "array<integer>", false, "Page numbers, from 1 (default all)."),
             ("dpi", "number", false, "Pictures: resolution (default 150)."),
             ("quality", "integer", false, "JPEG quality 1 to 100 (default 90)."),
             ("folder", "string", false, "Pictures: the folder (files are named <name>-<page>)."),
-            ("path", "string", false, "Text: the file."),
+            ("path", "string", false, "Word, HTML, RTF, Markdown or text: the file."),
             OVERWRITE,
         ]
     ),
