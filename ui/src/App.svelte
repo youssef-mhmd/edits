@@ -58,6 +58,11 @@
     docIsSigned,
     signCertificate,
     pdfaCheck,
+    a11yCheck,
+    a11yFixLanguage,
+    a11yFixTitle,
+    a11ySaveReport,
+    type A11yReport,
     type CertSignature,
     type PdfaLevel,
     type PdfaReport,
@@ -276,9 +281,12 @@
   let error = $state("");
   let recent: RecentEntry[] = $state.raw([]);
   let sidebarOpen = $state(false);
-  let sidebarPanel: "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "changes" = $state("pages");
+  let sidebarPanel: "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "a11y" | "changes" =
+    $state("pages");
   let certSigs: CertSignature[] | null = $state.raw(null);
   let pdfaState: { level: PdfaLevel; report: PdfaReport | null; checking: boolean } | null = $state.raw(null);
+  let a11yState: { report: A11yReport | null; checking: boolean; defaultTitle: string } | null =
+    $state.raw(null);
   let findOpen = $state(false);
   let findBar: SearchBar | null = $state(null);
   let searchOptions: SearchOptions = $state(settings().searchOptions);
@@ -637,7 +645,8 @@
       comments = null;
       certSigs = null;
       pdfaState = null;
-      if (sidebarPanel === "pdfa") sidebarPanel = "pages";
+      a11yState = null;
+      if (sidebarPanel === "pdfa" || sidebarPanel === "a11y") sidebarPanel = "pages";
       if (sidebarOpen && sidebarPanel === "comments") void loadComments();
       if (sidebarOpen && sidebarPanel === "signatures") void loadCertSigs();
       refresh(t.id);
@@ -1132,6 +1141,7 @@
     if (items) v?.items.reload(c.pages);
     if (tabId === activeId && comments !== null) void loadComments();
     if (tabId === activeId && certSigs !== null) void loadCertSigs();
+    if (tabId === activeId && a11yState !== null) void refreshA11y();
   }
 
   /** Runs `fn` after the edits already asked for; its result or error is passed on. */
@@ -1932,6 +1942,84 @@
     if (sidebarPanel === "pdfa") sidebarPanel = "pages";
   }
 
+  async function refreshA11y() {
+    const v = viewer;
+    if (!v || active?.docx) return;
+    const stem = (active?.name ?? "document").replace(/\.pdf$/i, "");
+    a11yState = {
+      report: a11yState?.report ?? null,
+      checking: true,
+      defaultTitle: a11yState?.defaultTitle ?? stem,
+    };
+    try {
+      const [report, props] = await Promise.all([
+        a11yCheck(v.info.doc),
+        docProperties(v.info.doc).catch(() => null),
+      ]);
+      if (v === viewer)
+        a11yState = {
+          report,
+          checking: false,
+          defaultTitle: props?.title?.trim() || stem,
+        };
+    } catch (e) {
+      if (v === viewer) a11yState = { report: null, checking: false, defaultTitle: stem };
+      error = String(e);
+    }
+  }
+
+  async function openA11y() {
+    if (refuseDocx(active)) return;
+    if (!viewer) return;
+    if (!sidebarOpen) {
+      sidebarOpen = true;
+      updateSettings({ sidebarOpen: true });
+    }
+    sidebarPanel = "a11y";
+    await refreshA11y();
+  }
+
+  function closeA11y() {
+    a11yState = null;
+    if (sidebarPanel === "a11y") sidebarPanel = "pages";
+  }
+
+  function applyA11yLang(code: string) {
+    const tab = active;
+    if (!tab) return;
+    void runEdit(tab.id, (doc) => a11yFixLanguage(doc, code)).then(() => {
+      notice = { text: t("a11y.fixedLang", { lang: code }), path: null };
+      void refreshA11y();
+    });
+  }
+
+  function applyA11yTitle(title: string | null) {
+    const tab = active;
+    if (!tab) return;
+    void runEdit(tab.id, (doc) => a11yFixTitle(doc, title)).then(() => {
+      notice = { text: t("a11y.fixedTitle"), path: null };
+      void refreshA11y();
+    });
+  }
+
+  async function saveA11yHtmlReport() {
+    const v = viewer;
+    if (!v) return;
+    const { stem, dir } = exportNames();
+    const target = await pickSavePath({
+      title: t("a11y.reportTitle"),
+      defaultPath: `${dir}${stem}-accessibility.html`,
+      filters: [{ name: "HTML", extensions: ["html"] }],
+    });
+    if (!target) return;
+    try {
+      const savedPath = await a11ySaveReport(v.info.doc, target, lang());
+      notice = { text: t("a11y.reportSaved", { name: nameOf(savedPath) }), path: savedPath };
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
   async function openCertSign(field?: string) {
     if (refuseDocx(active)) return;
     const v = active?.viewer;
@@ -2420,11 +2508,11 @@
     updateSettings({ sidebarOpen });
   }
 
-  function setPanel(p: "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "changes") {
+  function setPanel(p: "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "a11y" | "changes") {
     sidebarPanel = p;
     if (p === "comments") void loadComments();
     else if (p === "signatures") void loadCertSigs();
-    else if (p !== "changes" && p !== "pdfa") updateSettings({ sidebarPanel: p });
+    else if (p !== "changes" && p !== "pdfa" && p !== "a11y") updateSettings({ sidebarPanel: p });
   }
 
   function scrollBy(dy: number) {
@@ -3356,6 +3444,9 @@
                   <button class="big" onclick={() => void openPdfa()} title={t("pdfa.buttonTitle")}>
                     <Icon name="archive" />{t("pdfa.button")}
                   </button>
+                  <button class="big" onclick={() => void openA11y()} title={t("a11y.buttonTitle")}>
+                    <Icon name="accessibility" />{t("a11y.button")}
+                  </button>
                 </div>
                 <span class="gname" aria-hidden="true">{t("grp.prepare")}</span>
               </div>
@@ -3647,7 +3738,9 @@
             ? "pages"
             : sidebarPanel === "pdfa" && !pdfaState
               ? "pages"
-              : sidebarPanel}
+              : sidebarPanel === "a11y" && !a11yState
+                ? "pages"
+                : sidebarPanel}
           onpanel={setPanel}
           {comments}
           compare={compareView}
@@ -3657,6 +3750,12 @@
           pdfa={pdfaState}
           onpdfacheck={(lvl) => void openPdfa(lvl)}
           onpdfaclose={closePdfa}
+          a11y={a11yState}
+          ona11yrefresh={() => void refreshA11y()}
+          ona11yreport={() => void saveA11yHtmlReport()}
+          ona11yfixlang={applyA11yLang}
+          ona11yfixtitle={applyA11yTitle}
+          ona11yclose={closeA11y}
           selected={selAnnot?.id ?? null}
           oncomment={showComment}
           editable={!!viewer?.editor}

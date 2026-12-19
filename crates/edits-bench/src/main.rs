@@ -28,6 +28,7 @@
 //! edits-bench craft-check [DIR]                  PdfCraft's object layer on every file, with an unsaved edit (M17)
 //! edits-bench sign-check [OUT_DIR]               certificate signatures: RSA + ECDSA test certs, incremental sign, tamper (M18)
 //! edits-bench pdfa-check [DIR]                   PDF/A-2b and PDF/A-3b checks across the corpus (M19)
+//! edits-bench a11y-check [DIR]                   accessibility 32-rule check across the corpus + Arabic Word export (M20)
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
 //! edits-bench ocr-parity [TESTS] [IMAGES]       edits-ocr against arabic-ocr's stored output (tests/ocr)
 //! edits-bench ocr IN OUT [--correct-words]     OCR a PNG or a folder of PNGs into arabic-ocr JSON files
@@ -37,6 +38,7 @@
 //! edits-bench writer OUT_DIR [SECTIONS]         a report made with the document writer: .edoc, PDF, edit-to-preview timing
 //! ```
 
+mod a11y_check;
 mod app;
 mod check;
 mod compare;
@@ -259,6 +261,7 @@ fn main() -> ExitCode {
             &args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/sign-check")),
         ),
         "pdfa-check" => pdfa_check::run(&dir_arg(&args)),
+        "a11y-check" => a11y_check::run(&dir_arg(&args)),
         "docx-fixtures" => {
             docx::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
         }
@@ -283,6 +286,10 @@ fn main() -> ExitCode {
         "pdfa-file" => match args.first() {
             Some(f) => pdfa_check::file(&PathBuf::from(f)),
             None => Err("pdfa-file needs a FILE".into()),
+        },
+        "a11y-file" => match args.first() {
+            Some(f) => a11y_check::file(&PathBuf::from(f)),
+            None => Err("a11y-file needs a FILE".into()),
         },
         "render-file" => match args.first() {
             Some(f) => check::render_file(&PathBuf::from(f)),

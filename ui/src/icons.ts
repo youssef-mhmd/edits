@@ -129,6 +129,8 @@ const BODY: Record<string, string> = {
   seal: '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><circle cx="12" cy="9.5" r="5.5"/><path d="M9.5 9.5L11.25 11.25L14.75 7.75"/><path d="M8.5 14L7 21L12 18.5L17 21L15.5 14"/></g>',
   archive:
     '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 5H20.5V9H3.5Z"/><path d="M5 9V19.5H19V9"/><path d="M9.5 14L11.25 15.75L14.75 12.25"/></g>',
+  accessibility:
+    '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="7.25" r="1.25" fill="currentColor" stroke="none"/><path d="M7.5 10.5H16.5M12 10.5V14.5M12 14.5L9.5 18M12 14.5L14.5 18"/></g>',
   redact:
     '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 6.5H20.5"/><path d="M3.5 10H20.5V14H3.5Z" fill="currentColor" stroke="none"/><path d="M3.5 17.5H13"/></g>',
   applyRedact:

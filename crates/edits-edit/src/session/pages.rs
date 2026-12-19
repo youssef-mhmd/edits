@@ -1036,6 +1036,21 @@ impl Session {
                 cat.get_or_insert_with(|| catalog.as_dict().cloned().unwrap_or_default()).remove(b"AcroForm");
             }
         }
+        if let Some(meta) = self.catalog_meta_at.and_then(|k| self.catalog_meta.get(k)) {
+            let c = cat.get_or_insert_with(|| catalog.as_dict().cloned().unwrap_or_default());
+            if let Some(lang) = &meta.lang {
+                c.set(b"Lang", crate::pdf::object::encode_text(lang));
+            }
+            if let Some(show) = meta.display_doc_title {
+                let mut vp = c
+                    .get(b"ViewerPreferences")
+                    .and_then(|v| self.base.resolve(v).ok())
+                    .and_then(|v| v.as_dict().cloned())
+                    .unwrap_or_default();
+                vp.set(b"DisplayDocTitle", Obj::Bool(show));
+                c.set(b"ViewerPreferences", Obj::Dict(vp));
+            }
+        }
         if let (Some(cr), Some(c)) = (catalog_ref, cat) {
             out.objects.push((cr, Obj::Dict(c)));
         }

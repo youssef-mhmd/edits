@@ -2027,6 +2027,7 @@ name = "edits-craft"
 version = "1.1.0"
 dependencies = [
  "edits-edit",
+ "pdfcraft-a11y",
  "pdfcraft-cos",
  "pdfcraft-preflight",
  "pdfcraft-sign",
@@ -3284,7 +3285,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -5022,6 +5023,18 @@ dependencies = [
  "itoa",
  "memchr",
  "ryu",
+]
+
+[[package]]
+name = "pdfcraft-a11y"
+version = "0.23.1"
+source = "git+https://github.com/storytold/pdfcraft?rev=80acbd07015bf99c396e170c260bbf323f1605fe#80acbd07015bf99c396e170c260bbf323f1605fe"
+dependencies = [
+ "pdfcraft-content",
+ "pdfcraft-cos",
+ "pdfcraft-fonts",
+ "pdfcraft-model",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

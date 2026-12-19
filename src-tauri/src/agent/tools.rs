@@ -272,6 +272,13 @@ static CATALOG: &[Tool] = &[
         "Checks the document against PDF/A-2b or PDF/A-3b (ISO 19005) and lists what fails, with clauses and pages.",
         [TAB, ("level", "enum:PDF/A-2b|PDF/A-3b", false, "Conformance level to check (default PDF/A-2b)."),]
     ),
+    tool!(
+        "accessibility_check",
+        Rust,
+        false,
+        "Runs Acrobat's 32 accessibility rules in seven categories (passed, failed, manual, skipped), with pages and findings; optionally includes the HTML report.",
+        [TAB, ("html", "boolean", false, "Include the self-contained HTML accessibility report in the answer.")]
+    ),
     tool!("signatures", Rust, false, "How many signatures the reader has saved (for sign and sign_certificate).", []),
     // Comment
     tool!(

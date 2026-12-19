@@ -124,6 +124,19 @@ enum Command {
         from: Option<usize>,
         to: Option<usize>,
     },
+    /// Plain catalog accessibility fields (`/Lang`, `/ViewerPreferences /DisplayDocTitle`, M20).
+    CatalogMeta {
+        from: Option<usize>,
+        to: Option<usize>,
+    },
+}
+
+/// Plain catalog accessibility overrides (M20): each `None` leaves the base
+/// file's entry untouched.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct CatalogMeta {
+    pub(super) lang: Option<String>,
+    pub(super) display_doc_title: Option<bool>,
 }
 
 /// An annotation as the interface sees it.
@@ -209,6 +222,10 @@ pub struct Recovery {
     props: Vec<Arc<Properties>>,
     #[serde(default)]
     props_at: Option<usize>,
+    #[serde(default)]
+    catalog_meta: Vec<Arc<CatalogMeta>>,
+    #[serde(default)]
+    catalog_meta_at: Option<usize>,
 }
 
 fn stamp_of(path: &Path) -> Option<(u64, u128)> {
@@ -273,6 +290,9 @@ pub struct Session {
     /// (None: the file's own).
     props: Vec<Arc<Properties>>,
     props_at: Option<usize>,
+    /// Catalog accessibility metadata (`/Lang`, `/ViewerPreferences /DisplayDocTitle`, M20).
+    catalog_meta: Vec<Arc<CatalogMeta>>,
+    catalog_meta_at: Option<usize>,
     /// Items saved in the base file, by base page, read when first asked for.
     saved: HashMap<u32, Option<Vec<Item>>>,
     next_item: u32,
@@ -346,6 +366,8 @@ impl Session {
             outline_at: None,
             props: Vec::new(),
             props_at: None,
+            catalog_meta: Vec::new(),
+            catalog_meta_at: None,
             saved: HashMap::new(),
             next_item: 0,
             redraw: BTreeSet::new(),
@@ -425,6 +447,8 @@ impl Session {
             flattened: self.flattened,
             props: self.props.clone(),
             props_at: self.props_at,
+            catalog_meta: self.catalog_meta.clone(),
+            catalog_meta_at: self.catalog_meta_at,
         })
     }
 
@@ -451,6 +475,8 @@ impl Session {
         self.flattened = r.flattened;
         self.props = r.props;
         self.props_at = r.props_at.filter(|&k| k < self.props.len());
+        self.catalog_meta = r.catalog_meta;
+        self.catalog_meta_at = r.catalog_meta_at.filter(|&k| k < self.catalog_meta.len());
         if self.flattened {
             self.layout_changed = true;
         }
@@ -726,6 +752,10 @@ impl Session {
                 self.props_at = if backwards { from } else { to };
                 Vec::new()
             }
+            Command::CatalogMeta { from, to } => {
+                self.catalog_meta_at = if backwards { from } else { to };
+                Vec::new()
+            }
             Command::Flatten { on } => {
                 self.flattened = on != backwards;
                 self.layout_changed = true;
@@ -754,6 +784,67 @@ impl Session {
                 pages_of(&[before, e.annot().page])
             }
         }
+    }
+
+    /// Sets the document's primary language (catalog `/Lang`, BCP 47 tag such
+    /// as `"en"` or `"ar"`), as one undoable step (M20). Nothing else changes.
+    pub fn set_document_language(&mut self, lang: &str) -> Result<(), EditError> {
+        let lang = lang.trim();
+        if lang.is_empty() {
+            return Err(EditError::Pages("document language cannot be empty".into()));
+        }
+        let mut next =
+            self.catalog_meta_at.and_then(|k| self.catalog_meta.get(k)).map(|m| (**m).clone()).unwrap_or_default();
+        if next.lang.as_deref() == Some(lang) {
+            return Ok(());
+        }
+        next.lang = Some(lang.to_string());
+        let from = self.catalog_meta_at;
+        self.catalog_meta.push(Arc::new(next));
+        self.catalog_meta_at = Some(self.catalog_meta.len() - 1);
+        self.push(Command::CatalogMeta { from, to: self.catalog_meta_at });
+        self.rebuild()?;
+        Ok(())
+    }
+
+    /// Shows the document title in the window title bar (catalog
+    /// `/ViewerPreferences /DisplayDocTitle true`) and optionally sets the
+    /// document's title when given, all as one undoable step (M20).
+    pub fn set_display_doc_title(&mut self, title: Option<&str>) -> Result<(), EditError> {
+        let new_title = title.map(str::trim).filter(|s| !s.is_empty());
+        let need_title = new_title.is_some_and(|t| t != self.properties().props.title);
+        let mut next =
+            self.catalog_meta_at.and_then(|k| self.catalog_meta.get(k)).map(|m| (**m).clone()).unwrap_or_default();
+        let need_vp = next.display_doc_title != Some(true);
+        if !need_title && !need_vp {
+            return Ok(());
+        }
+        let grouped = need_title && need_vp && self.group.is_none();
+        if grouped {
+            self.begin_group();
+        }
+        let res = (|| -> Result<(), EditError> {
+            if let Some(t) = new_title
+                && need_title
+            {
+                let mut p = self.properties().props;
+                p.title = t.to_string();
+                self.set_properties(p)?;
+            }
+            if need_vp {
+                next.display_doc_title = Some(true);
+                let from = self.catalog_meta_at;
+                self.catalog_meta.push(Arc::new(next));
+                self.catalog_meta_at = Some(self.catalog_meta.len() - 1);
+                self.push(Command::CatalogMeta { from, to: self.catalog_meta_at });
+                self.rebuild()?;
+            }
+            Ok(())
+        })();
+        if grouped {
+            let _ = self.end_group(res.is_ok());
+        }
+        res
     }
 
     /// Rebuilds the update from the current state.

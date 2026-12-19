@@ -1,0 +1,45 @@
+[
+  {
+    "eval": "window.__btn = (label) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label); __viewer.setZoom(1); __viewer.goToPage(0);",
+    "wait": 1200
+  },
+  {
+    "eval": "__btn('Document').click()",
+    "wait": 200,
+    "log": "!!__btn('Accessibility…')",
+    "expect": true
+  },
+  {
+    "eval": "__btn('Accessibility…').click()",
+    "wait": 1200,
+    "log": "[!!document.querySelector('.a11y-panel'), document.querySelectorAll('.a11y-panel .cat').length, document.querySelectorAll('.a11y-panel .rule').length]",
+    "expect": [true, 7, 32],
+    "shot": "a11y-1-panel"
+  },
+  {
+    "eval": "__btn('Show title in bar').click()",
+    "wait": 200
+  },
+  {
+    "eval": "(() => { const i = document.querySelector('.a11y-panel .fix-form input'); i.value = 'تقرير سنوي'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.a11y-panel .fix-form button[type=submit]').click(); })()",
+    "wait": 800,
+    "log": "[!__btn('Show title in bar'), !document.querySelector('.titlebar button[title^=\"Undo\"]')?.disabled]",
+    "expect": [true, true],
+    "shot": "a11y-2-fixed-title"
+  },
+  {
+    "key": "z",
+    "code": "KeyZ",
+    "ctrl": true,
+    "vk": 90,
+    "wait": 800,
+    "log": "!!__btn('Show title in bar')",
+    "expect": true
+  },
+  {
+    "eval": "document.querySelector('.a11y-panel .bar button:last-of-type').click()",
+    "wait": 300,
+    "log": "!!document.querySelector('.a11y-panel')",
+    "expect": false
+  }
+]

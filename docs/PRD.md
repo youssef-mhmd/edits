@@ -110,7 +110,7 @@ Ordered by expected value. Each becomes its own milestone later.
 2. Form designer (create and edit form fields).
 3. Certificate-based digital signatures and signature validation. *(Done in M18, with PdfCraft's `pdfcraft-sign`.)*
 4. Compare two PDFs. *(Done in M16, with PdfCraft's `pdfcraft-compare`.)*
-5. PDF/A export and validation; accessibility tags. *(PDF/A-2b/-3b validation done in M19, with PdfCraft's `pdfcraft-preflight`.)*
+5. PDF/A export and validation; accessibility tags. *(PDF/A-2b/-3b validation done in M19 with `pdfcraft-preflight`; 32-rule accessibility check done in M20 with `pdfcraft-a11y`.)*
 6. Export to Word; import from Word and images of tables.
 7. Batch actions (apply an operation to a folder), Bates numbering.
 8. Comments import/export, measuring tools, layers, portfolios, JavaScript in forms, preflight.

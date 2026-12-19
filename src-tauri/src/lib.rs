@@ -4,6 +4,7 @@
 //! (`http://tile.localhost/...` on Windows). Each request is one render job
 //! on the engine's queue; the response body is raw RGBA.
 
+mod a11y;
 pub mod agent;
 mod bench;
 mod compare;
@@ -332,6 +333,10 @@ pub fn run() {
             sign::doc_is_signed,
             sign::sign_certificate,
             pdfa::pdfa_check,
+            a11y::a11y_check,
+            a11y::a11y_fix_language,
+            a11y::a11y_fix_title,
+            a11y::a11y_save_report,
             state::load_signatures,
             state::save_signatures,
             state::picture_data_url,

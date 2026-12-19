@@ -491,10 +491,10 @@ PRD 6 item 5, first half. Check a file against PDF/A-2b and PDF/A-3b and list wh
 
 PRD 6 item 5, second half. The 32 rules of Acrobat's Accessibility Checker in its seven categories: passed, failed, needs a manual check, or skipped, with the pages and elements at fault, and the report as HTML.
 
-- [ ] Document tab: Accessibility check; results grouped by category in a panel, each finding taking the reader to its page
-- [ ] The fixes that are plain changes (document language, title shown in the title bar) offered as session edits with undo; nothing else changed
-- [ ] Arabic documents: right-to-left reading order and language checked the same way; a hand-checked Arabic Word export in the corpus as the test file
-- [ ] Agent tool `accessibility_check`; `edits-bench a11y-check` on the corpus
+- [x] Document tab: Accessibility check; results grouped by category in a panel, each finding taking the reader to its page *(`A11yPanel.svelte` lazy-loaded in the sidebar, Document tab Prepare group `Accessibility…` button with `accessibility` icon; 7 collapsible categories, 32 rules with Passed/Failed/Manual/Skipped statuses, clickable page findings, HTML report export via `a11y_save_report`, English and Arabic i18n; `tests/ui/a11y-check.json` and `tests/ui/design.json` pass)*
+- [x] The fixes that are plain changes (document language, title shown in the title bar) offered as session edits with undo; nothing else changed *(`Session::set_document_language` writes catalog `/Lang`, `Session::set_display_doc_title` writes `/ViewerPreferences /DisplayDocTitle true` plus optional `/Info /Title` in one undo group via `Command::CatalogMeta`, kept in crash recovery; inline fix forms in `A11yPanel.svelte` refresh on apply and on Ctrl+Z undo)*
+- [x] Arabic documents: right-to-left reading order and language checked the same way; a hand-checked Arabic Word export in the corpus as the test file *(`corpus/files/word/ar-report-arial.pdf`: tagged, reliable character encoding, RTL logical order verified against its `.txt` source, 25 passed / 1 failed (Title) / 5 manual / 1 skipped; plain language (`ar-SA`) and Arabic title fixes verified with undo in `edits-bench a11y-check`, `tests/agent/a11y.json` and `tests/ui/a11y-check.json`)*
+- [x] Agent tool `accessibility_check`; `edits-bench a11y-check` on the corpus *(`accessibility_check` in `direct.rs` returns all 7 categories, 32 rules, 1-based pages and optional self-contained HTML report; `edits-bench a11y-check` ran one process per file across all 196 corpus files: 117 tagged, 11 refused cleanly, 0 crashed, hung or gave unknown wording; `cargo deny check licenses bans sources`, clippy, `cargo test --workspace` (605 passed), `npm run check` and `npm run lint` all pass; release `edits.exe` 93,719,040 bytes / 89.4 MiB)*
 
 ## M21 "Flow": export to Word, HTML, RTF and Markdown (`pdfcraft-export`)
 
