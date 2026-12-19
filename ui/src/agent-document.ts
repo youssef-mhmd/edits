@@ -6,9 +6,11 @@ import {
   compressDoc,
   docProperties,
   exportDoc,
+  loadSignatures,
   propsSet,
   protectDoc,
   redactApply,
+  signCertificate,
   type CompressLevel,
   type ExportProgress,
   type OcrLanguage,
@@ -134,7 +136,8 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
       }
       if (a.apply === true) {
         const path = await target(a, tab.path);
-        const r = await h.rewrite(tab.id, (doc) => redactApply(doc, path));
+        const allowBreak = a.break_signatures === true;
+        const r = await h.rewrite(tab.id, (doc) => redactApply(doc, path, allowBreak));
         out.path = r.path;
         out.redacted = r.redacted;
       }
@@ -144,8 +147,9 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
     protect: async (a) => {
       const { tab } = viewerOf(h, a);
       const path = await target(a, tab.path);
+      const allowBreak = a.break_signatures === true;
       if (a.remove === true) {
-        const r = await h.rewrite(tab.id, (doc) => protectDoc(doc, { kind: "remove" }, path));
+        const r = await h.rewrite(tab.id, (doc) => protectDoc(doc, { kind: "remove" }, path, allowBreak));
         return { path: r.path, protected: false };
       }
       const user = typeof a.user_password === "string" ? a.user_password : "";
@@ -157,7 +161,7 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
       ) as Partial<Permissions>;
       const permissions = { ...ALLOW, ...p };
       const r = await h.rewrite(tab.id, (doc) =>
-        protectDoc(doc, { kind: "set", user, owner: owner || user, permissions }, path),
+        protectDoc(doc, { kind: "set", user, owner: owner || user, permissions }, path, allowBreak),
       );
       return { path: r.path, protected: true };
     },
@@ -178,13 +182,14 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
     clean: async (a) => {
       const { tab } = viewerOf(h, a);
       const path = await target(a, tab.path);
+      const allowBreak = a.break_signatures === true;
       const clean = {
         metadata: a.metadata !== false,
         attachments: a.attachments !== false,
         scripts: a.scripts !== false,
         comments: a.comments === true,
       };
-      const r = await h.rewrite(tab.id, (doc) => cleanDoc(doc, clean, path));
+      const r = await h.rewrite(tab.id, (doc) => cleanDoc(doc, clean, path, allowBreak));
       return { path: r.path, cleaned: r.cleaned };
     },
     compress: async (a) => {
@@ -193,8 +198,65 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
       if (!["lossless", "balanced", "small"].includes(level))
         throw new AgentError("`level` must be lossless, balanced or small");
       const path = await target(a, tab.path);
-      const r = await h.rewrite(tab.id, (doc) => compressDoc(doc, level, path));
+      const allowBreak = a.break_signatures === true;
+      const r = await h.rewrite(tab.id, (doc) => compressDoc(doc, level, path, allowBreak));
       return { path: r.path, ...r.compressed };
+    },
+    sign_certificate: async (a) => {
+      const { tab, v } = viewerOf(h, a);
+      const cert_path = pathArg(a, "cert_path");
+      const password = typeof a.password === "string" ? a.password : "";
+      const field = typeof a.field === "string" && a.field.trim() ? a.field.trim() : null;
+      let page: number | null = null;
+      let rect: [number, number, number, number] | null = null;
+      if (!field && a.rect !== undefined) {
+        page = a.page !== undefined ? pageIndex(v, a) : 0;
+        rect = rectFr(v, page, a.rect) as [number, number, number, number];
+      }
+      let graphic_data: string | null = null;
+      let graphic_path: string | null = null;
+      if (typeof a.png_path === "string") {
+        graphic_path = pathArg(a, "png_path");
+      } else if (a.signature !== undefined) {
+        const list = await loadSignatures();
+        const n = a.signature as number;
+        if (!list.length)
+          throw new AgentError("no saved signatures: pass `png_path`, or have the reader save one");
+        if (!Number.isInteger(n) || n < 1 || n > list.length)
+          throw new AgentError(`\`signature\` must be 1 to ${list.length}`);
+        graphic_data = list[n - 1];
+      }
+      let certify: number | null = null;
+      if (a.certify !== undefined) {
+        const c = a.certify as number;
+        if (!Number.isInteger(c) || c < 1 || c > 3) throw new AgentError("`certify` must be 1, 2 or 3");
+        certify = c;
+      }
+      const path = await target(a, tab.path);
+      const r = await h.rewrite(tab.id, (doc) =>
+        signCertificate(doc, {
+          cert_path,
+          password,
+          field,
+          page,
+          rect,
+          reason: typeof a.reason === "string" ? a.reason : null,
+          location: typeof a.location === "string" ? a.location : null,
+          graphic_data,
+          graphic_path,
+          path,
+          certify,
+        }),
+      );
+      return {
+        path: r.path,
+        field: r.field,
+        signer: r.signer,
+        left_out: r.left_out,
+        dirty: r.status.dirty,
+        can_undo: r.status.can_undo,
+        can_redo: r.status.can_redo,
+      };
     },
     export: async (a, ctx) => {
       const { tab, v } = viewerOf(h, a);

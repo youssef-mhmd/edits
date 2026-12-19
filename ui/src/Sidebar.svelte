@@ -5,7 +5,7 @@
   // Side panel: page thumbnails and the bookmark tree for the active tab.
   import { onDestroy, tick } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import type { AnnotView, BookmarkOp, OutlineItem } from "./api";
+  import type { AnnotView, BookmarkOp, CertSignature, OutlineItem } from "./api";
   import { lang, t } from "./i18n.svelte";
   import type { Viewer } from "./viewer";
 
@@ -25,9 +25,13 @@
     onbookmark: (op: BookmarkOp) => void;
     /** The tab's comparison (M16), shown in the Changes panel; null when none. */
     compare: CompareView | null;
+    /** Certificate signatures (M18); null while loading. */
+    certSigs: CertSignature[] | null;
+    onrefreshsigs: () => void;
+    oncertsign: (field?: string) => void;
   }
 
-  type SidePanel = "pages" | "bookmarks" | "comments" | "changes";
+  type SidePanel = "pages" | "bookmarks" | "comments" | "signatures" | "changes";
   let {
     viewer,
     page,
@@ -40,11 +44,15 @@
     editable,
     onbookmark,
     compare,
+    certSigs,
+    onrefreshsigs,
+    oncertsign,
   }: Props = $props();
   const tabList = $derived([
     ["pages", "pages", t("side.pages")],
     ["comments", "comment", t("side.comments")],
     ["bookmarks", "bookmark", t("side.bookmarks")],
+    ["signatures", "seal", t("csig.panel")],
     ...(compare ? [["changes", "twoPage", t("cmp.panel")]] : []),
   ] as [SidePanel, string, string][]);
 
@@ -362,6 +370,16 @@
     </div>
   {:else if panel === "changes" && compare}
     {#await import("./ComparePanel.svelte") then m}<m.default {...compare} />{/await}
+  {:else if panel === "signatures"}
+    {#await import("./SignaturesPanel.svelte") then m}
+      <m.default
+        list={certSigs}
+        {editable}
+        onrefresh={onrefreshsigs}
+        onsign={oncertsign}
+        ongoto={(p) => viewer.navigate(p)}
+      />
+    {/await}
   {:else if panel === "comments"}
     <div class="comments">
       {#if comments === null}
@@ -471,7 +489,7 @@
     align-items: center;
     justify-content: center;
     gap: 4px;
-    flex: 0 0 36px;
+    flex: 0 0 28px;
     min-width: 0;
     padding: 4px;
     border: 0;

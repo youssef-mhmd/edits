@@ -54,6 +54,11 @@
     hiddenData,
     cleanDoc,
     compressDoc,
+    signaturesCheck,
+    docIsSigned,
+    signCertificate,
+    type CertSignature,
+    type SignCertRequest,
     type Clean,
     type CompressLevel,
     type DocProperties,
@@ -137,6 +142,7 @@
   import NewDocDialog from "./NewDocDialog.svelte";
   import PicturesDialog from "./PicturesDialog.svelte";
   import SignatureDialog from "./SignatureDialog.svelte";
+  import SignCertDialog, { type CertDraft } from "./SignCertDialog.svelte";
   import Dialog from "./Dialog.svelte";
   import SearchBar from "./SearchBar.svelte";
   import PrintDialog from "./PrintDialog.svelte";
@@ -267,7 +273,8 @@
   let error = $state("");
   let recent: RecentEntry[] = $state.raw([]);
   let sidebarOpen = $state(false);
-  let sidebarPanel: "pages" | "bookmarks" | "comments" | "changes" = $state("pages");
+  let sidebarPanel: "pages" | "bookmarks" | "comments" | "signatures" | "changes" = $state("pages");
+  let certSigs: CertSignature[] | null = $state.raw(null);
   let findOpen = $state(false);
   let findBar: SearchBar | null = $state(null);
   let searchOptions: SearchOptions = $state(settings().searchOptions);
@@ -321,6 +328,13 @@
   let flattenAsk = $state(false);
   // Document tab: applying redaction marks is being asked about.
   let redactAsk = $state(false);
+  let redactBreakOk = $state(false);
+  // True when the active document has certificate signatures (for Protect/Clean/Compress/Redact dialogs).
+  let dialogSigned = $state(false);
+  // Certificate signing dialog (M18) and its in-progress form when paused to draw a box.
+  let certDialog = $state(false);
+  let certDraft: CertDraft | null = $state(null);
+  let certFields: string[] = $state.raw([]);
   // Document tab: protection being chosen (the document's current one).
   let protectInfo: SecurityInfo | null = $state(null);
   let propsInfo: DocProperties | null = $state(null);
@@ -617,7 +631,9 @@
       selAnnot = t.viewer.selectedAnnot;
       t.viewer.tool = tool;
       comments = null;
+      certSigs = null;
       if (sidebarOpen && sidebarPanel === "comments") void loadComments();
+      if (sidebarOpen && sidebarPanel === "signatures") void loadCertSigs();
       refresh(t.id);
       t.viewer.scroller.focus();
     }
@@ -910,6 +926,23 @@
       if (id === activeId) hasSel = has;
     };
     v.onSnip = (page, rect) => void snip(v, page, rect);
+    v.onCertSign = (page, rect) => {
+      if (id !== activeId) return;
+      setTool("select");
+      const base: CertDraft = certDraft ?? {
+        certPath: "",
+        password: "",
+        mode: "box",
+        field: "",
+        page: null,
+        rect: null,
+        picture: null,
+        reason: "",
+        location: "",
+      };
+      certDraft = { ...base, mode: "box", page, rect: rect as [number, number, number, number] };
+      certDialog = true;
+    };
     v.onItemsChanged = (c) => changed(id, c, false);
     v.onItemSelection = (items) => {
       if (id !== activeId) return;
@@ -1092,6 +1125,7 @@
     v?.reloadAnnots(c.pages);
     if (items) v?.items.reload(c.pages);
     if (tabId === activeId && comments !== null) void loadComments();
+    if (tabId === activeId && certSigs !== null) void loadCertSigs();
   }
 
   /** Runs `fn` after the edits already asked for; its result or error is passed on. */
@@ -1263,6 +1297,7 @@
         v.reloadFields();
         reloadOutline(id);
         if (comments !== null) void loadComments();
+        if (certSigs !== null) void loadCertSigs();
         return r;
       }),
     ocrInstalled: () => ocrInstalled,
@@ -1739,20 +1774,25 @@
     const v = active?.viewer;
     if (!v) return;
     try {
-      protectInfo = await securityInfo(v.info.doc);
+      const [info, signed] = await Promise.all([
+        securityInfo(v.info.doc),
+        docIsSigned(v.info.doc).catch(() => false),
+      ]);
+      dialogSigned = signed;
+      protectInfo = info;
     } catch (e) {
       error = String(e);
     }
   }
 
   /** Saves the active document protected as `p`; an error message, or null. */
-  function applyProtection(p: Protection): Promise<string | null> {
+  function applyProtection(p: Protection, allowBreakSignatures = false): Promise<string | null> {
     const tab = active;
     const v = tab?.viewer;
     if (!tab || !v) return Promise.resolve(null);
     const run = editQueue.then(async () => {
       try {
-        const r = await protectDoc(v.info.doc, p);
+        const r = await protectDoc(v.info.doc, p, null, allowBreakSignatures);
         patchTab(tab.id, {
           path: r.path,
           name: nameOf(r.path),
@@ -1761,6 +1801,7 @@
           canRedo: r.status.can_redo,
         });
         notice = { text: t(p.kind === "remove" ? "prot.removed" : "prot.done"), path: null };
+        if (certSigs !== null) void loadCertSigs();
         return null;
       } catch (e) {
         return String(e);
@@ -1801,7 +1842,12 @@
     const v = active?.viewer;
     if (!v) return;
     try {
-      cleanFound = await hiddenData(v.info.doc);
+      const [found, signed] = await Promise.all([
+        hiddenData(v.info.doc),
+        docIsSigned(v.info.doc).catch(() => false),
+      ]);
+      dialogSigned = signed;
+      cleanFound = found;
     } catch (e) {
       error = String(e);
     }
@@ -1811,10 +1857,120 @@
     const v = active?.viewer;
     if (!v) return;
     try {
-      compressSize = (await docProperties(v.info.doc)).size;
+      const [props, signed] = await Promise.all([
+        docProperties(v.info.doc),
+        docIsSigned(v.info.doc).catch(() => false),
+      ]);
+      dialogSigned = signed;
+      compressSize = props.size;
     } catch (e) {
       error = String(e);
     }
+  }
+
+  async function openRedactAsk() {
+    const v = active?.viewer;
+    if (!v) return;
+    dialogSigned = await docIsSigned(v.info.doc).catch(() => false);
+    redactBreakOk = false;
+    redactAsk = true;
+  }
+
+  /** Reads every certificate signature of the active document for the Signatures panel (M18). */
+  async function loadCertSigs() {
+    const v = viewer;
+    if (!v) return;
+    if (active?.docx) {
+      certSigs = [];
+      return;
+    }
+    try {
+      const list = await signaturesCheck(v.info.doc);
+      if (v === viewer) certSigs = list;
+    } catch (e) {
+      certSigs = [];
+      error = String(e);
+    }
+  }
+
+  function openSignaturesPanel() {
+    if (!viewer) return;
+    if (!sidebarOpen) {
+      sidebarOpen = true;
+      updateSettings({ sidebarOpen: true });
+    }
+    setPanel("signatures");
+  }
+
+  async function openCertSign(field?: string) {
+    if (refuseDocx(active)) return;
+    const v = active?.viewer;
+    if (!v) return;
+    let unsigned: string[] = [];
+    try {
+      const list = await signaturesCheck(v.info.doc);
+      if (v === viewer) certSigs = list;
+      unsigned = list.filter((s) => !s.signed && !s.read_only).map((s) => s.field);
+    } catch {
+      // Leave empty if signature fields cannot be read.
+    }
+    certFields = unsigned;
+    const pickedField = field ?? (unsigned.length ? unsigned[0] : "");
+    certDraft = {
+      certPath: certDraft?.certPath ?? "",
+      password: "",
+      mode: field ? "field" : unsigned.length ? "field" : "box",
+      field: pickedField,
+      page: null,
+      rect: null,
+      picture: null,
+      reason: "",
+      location: "",
+    };
+    certDialog = true;
+  }
+
+  function startCertBoxDraw(draft: CertDraft) {
+    certDraft = draft;
+    certDialog = false;
+    setTool("certsign");
+  }
+
+  function applyCertSign(req: SignCertRequest): Promise<string | null> {
+    const tab = active;
+    const v = tab?.viewer;
+    if (!tab || !v) return Promise.resolve(null);
+    const run = editQueue.then(async () => {
+      try {
+        await v.textEdits.finish();
+        const r = await signCertificate(v.info.doc, req);
+        patchTab(tab.id, {
+          path: r.path,
+          name: nameOf(r.path),
+          dirty: r.status.dirty,
+          canUndo: r.status.can_undo,
+          canRedo: r.status.can_redo,
+        });
+        const all = [...Array(v.pageCount).keys()];
+        v.invalidatePages(all);
+        v.forgetText(all);
+        v.reloadAnnots(all);
+        v.items.reload(all);
+        v.reloadFields();
+        notice = {
+          text: t(r.left_out ? "csig.doneLeftOut" : "csig.done", { signer: r.signer, field: r.field }),
+          path: null,
+        };
+        if (comments !== null) void loadComments();
+        if (sidebarOpen && sidebarPanel === "signatures") void loadCertSigs();
+        else certSigs = null;
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    });
+    editQueue = run.then(() => {});
+    return run;
   }
 
   /**
@@ -1848,6 +2004,7 @@
         v.items.reload(all);
         notice = { text: message(r), path: null };
         if (comments !== null) void loadComments();
+        if (certSigs !== null) void loadCertSigs();
         return null;
       } catch (e) {
         return String(e);
@@ -1857,15 +2014,15 @@
     return run;
   }
 
-  const applyClean = (c: Clean) =>
+  const applyClean = (c: Clean, allowBreakSignatures = false) =>
     rewriteSave(
-      (doc) => cleanDoc(doc, c),
+      (doc) => cleanDoc(doc, c, null, allowBreakSignatures),
       () => t("clean.done"),
     );
 
-  const applyCompress = (level: CompressLevel) =>
+  const applyCompress = (level: CompressLevel, allowBreakSignatures = false) =>
     rewriteSave(
-      (doc) => compressDoc(doc, level),
+      (doc) => compressDoc(doc, level, null, allowBreakSignatures),
       (r) =>
         r.compressed.after < r.compressed.before
           ? t("compress.done", {
@@ -1902,13 +2059,14 @@
 
   /** Saves the active document with its redaction marks applied. */
   function applyRedactions() {
+    const allowBreak = redactBreakOk;
     redactAsk = false;
     const tab = active;
     const v = tab?.viewer;
     if (!tab || !v) return;
     editQueue = editQueue.then(async () => {
       try {
-        const r = await redactApply(v.info.doc);
+        const r = await redactApply(v.info.doc, null, allowBreak);
         patchTab(tab.id, {
           path: r.path,
           name: nameOf(r.path),
@@ -1934,6 +2092,7 @@
           path: null,
         };
         if (comments !== null) void loadComments();
+        if (certSigs !== null) void loadCertSigs();
       } catch (e) {
         error = String(e);
       }
@@ -2227,12 +2386,14 @@
 
   function toggleSidebar() {
     sidebarOpen = !sidebarOpen;
+    if (sidebarOpen && sidebarPanel === "signatures") void loadCertSigs();
     updateSettings({ sidebarOpen });
   }
 
-  function setPanel(p: "pages" | "bookmarks" | "comments" | "changes") {
+  function setPanel(p: "pages" | "bookmarks" | "comments" | "signatures" | "changes") {
     sidebarPanel = p;
     if (p === "comments") void loadComments();
+    else if (p === "signatures") void loadCertSigs();
     else if (p !== "changes") updateSettings({ sidebarPanel: p });
   }
 
@@ -2310,6 +2471,11 @@
     if (e.key === "Escape" && v.hasSelection) return () => v.clearSelection();
     if ((e.key === "Delete" || e.key === "Backspace") && v.selectedAnnot) return () => deleteSelected();
     if (e.key === "Escape" && v.selectedAnnot) return () => v.selectAnnot(null);
+    if (e.key === "Escape" && tool === "certsign")
+      return () => {
+        setTool("select");
+        if (certDraft) certDialog = true;
+      };
     if (e.key === "Escape" && tool !== "select") return () => setTool("select");
     if (e.altKey && e.key === "ArrowLeft") return () => v.goBack();
     if (e.altKey && e.key === "ArrowRight") return () => v.goForward();
@@ -2401,6 +2567,7 @@
       splitOpen ||
       mergeFiles_ ||
       signDialog ||
+      certDialog ||
       flattenAsk ||
       redactAsk ||
       protectInfo ||
@@ -3114,6 +3281,12 @@
                   <button class="big" onclick={() => void openProtect()} title={t("prot.buttonTitle")}>
                     <Icon name="lock" />{t("prot.button")}
                   </button>
+                  <button class="big" onclick={() => void openCertSign()} title={t("csig.buttonTitle")}>
+                    <Icon name="seal" />{t("csig.button")}
+                  </button>
+                  <button class="big" onclick={openSignaturesPanel} title={t("csig.panelTitle")}>
+                    <Icon name="sign" />{t("csig.panel")}
+                  </button>
                 </div>
                 <span class="gname" aria-hidden="true">{t("grp.security")}</span>
               </div>
@@ -3129,7 +3302,7 @@
                   >
                     <Icon name="redact" />{t("redact.mark")}
                   </button>
-                  <button class="big" onclick={() => (redactAsk = true)} title={t("redact.applyTitle")}>
+                  <button class="big" onclick={() => void openRedactAsk()} title={t("redact.applyTitle")}>
                     <Icon name="applyRedact" />{t("redact.apply")}
                   </button>
                 </div>
@@ -3441,6 +3614,9 @@
           onpanel={setPanel}
           {comments}
           compare={compareView}
+          {certSigs}
+          onrefreshsigs={() => void loadCertSigs()}
+          oncertsign={(f) => void openCertSign(f)}
           selected={selAnnot?.id ?? null}
           oncomment={showComment}
           editable={!!viewer?.editor}
@@ -3499,17 +3675,42 @@
       {#if signDialog}
         <SignatureDialog ondone={addSignature} onclose={() => (signDialog = false)} />
       {/if}
+      {#if certDialog && certDraft}
+        <SignCertDialog
+          draft={certDraft}
+          fields={certFields}
+          pictures={signatures}
+          ondraw={startCertBoxDraw}
+          onapply={applyCertSign}
+          onclose={() => (certDialog = false)}
+        />
+      {/if}
       {#if protectInfo}
-        <ProtectDialog info={protectInfo} onapply={applyProtection} onclose={() => (protectInfo = null)} />
+        <ProtectDialog
+          info={protectInfo}
+          signed={dialogSigned}
+          onapply={applyProtection}
+          onclose={() => (protectInfo = null)}
+        />
       {/if}
       {#if propsInfo}
         <PropertiesDialog info={propsInfo} onapply={applyProperties} onclose={() => (propsInfo = null)} />
       {/if}
       {#if cleanFound}
-        <CleanDialog found={cleanFound} onapply={applyClean} onclose={() => (cleanFound = null)} />
+        <CleanDialog
+          found={cleanFound}
+          signed={dialogSigned}
+          onapply={applyClean}
+          onclose={() => (cleanFound = null)}
+        />
       {/if}
       {#if compressSize !== null}
-        <CompressDialog size={compressSize} onapply={applyCompress} onclose={() => (compressSize = null)} />
+        <CompressDialog
+          size={compressSize}
+          signed={dialogSigned}
+          onapply={applyCompress}
+          onclose={() => (compressSize = null)}
+        />
       {/if}
       {#if exportOpen && viewer}
         {@const names = exportNames()}
@@ -3526,9 +3727,14 @@
         <Dialog
           title={t("redact.title")}
           ok={t("redact.ok")}
+          canOk={!dialogSigned || redactBreakOk}
           onok={applyRedactions}
           oncancel={() => (redactAsk = false)}
         >
+          {#if dialogSigned}
+            <p class="sig-warn" role="alert">{t("csig.breakWarn")}</p>
+            <label><input type="checkbox" bind:checked={redactBreakOk} />{t("csig.breakConfirm")}</label>
+          {/if}
           <p class="note">{t("redact.body")}</p>
         </Dialog>
       {/if}
@@ -3892,6 +4098,8 @@
       <!-- What the chosen tool waits for, as Word says it: on the status bar. -->
       {#if !selAnnot && (tool === "note" || tool === "text" || tool === "stamp" || tool === "image" || tool === "tick" || tool === "cross" || tool === "sign")}
         <span class="ctx-hint st-hint">{t(`hint.${tool}` as "hint.note")}</span>
+      {:else if tool === "certsign"}
+        <span class="ctx-hint st-hint">{t("csig.drawHint")}</span>
       {/if}
       {#if active?.ocr}
         {@const run = active.ocr}
@@ -5008,5 +5216,13 @@
   .recent li:hover .recent-forget,
   .recent-forget:focus-visible {
     visibility: visible;
+  }
+  .sig-warn {
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--error);
+    border-radius: var(--r-control);
+    color: var(--error);
+    font-size: 12px;
   }
 </style>

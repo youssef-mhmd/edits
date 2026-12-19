@@ -26,6 +26,7 @@
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
 //! edits-bench craft-check [DIR]                  PdfCraft's object layer on every file, with an unsaved edit (M17)
+//! edits-bench sign-check [OUT_DIR]               certificate signatures: RSA + ECDSA test certs, incremental sign, tamper (M18)
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
 //! edits-bench ocr-parity [TESTS] [IMAGES]       edits-ocr against arabic-ocr's stored output (tests/ocr)
 //! edits-bench ocr IN OUT [--correct-words]     OCR a PNG or a folder of PNGs into arabic-ocr JSON files
@@ -48,6 +49,7 @@ mod group_check;
 mod ocr;
 mod protect;
 mod redact;
+mod sign_check;
 mod squeeze;
 mod stats;
 mod style_check;
@@ -251,6 +253,9 @@ fn main() -> ExitCode {
         "compare-fixtures" => {
             compare::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/compare")))
         }
+        "sign-check" => sign_check::run(
+            &args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/sign-check")),
+        ),
         "docx-fixtures" => {
             docx::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
         }

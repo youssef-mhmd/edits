@@ -703,7 +703,14 @@ pub async fn save_doc(app: tauri::AppHandle, doc: DocId, path: Option<String>) -
         let t = std::time::Instant::now();
         let target = path.map(PathBuf::from).unwrap_or_else(|| s.path().to_path_buf());
         let before = s.path().to_path_buf();
-        s.save(&target).map_err(|e| format!("could not save {}: {e}", target.display()))?;
+        // A signed document is never rewritten by a plain Save, even when
+        // pages were deleted (M18): append the update so signed bytes stay.
+        let save_res = if s.save_rewrites() && edits_craft::sign::is_signed(s).unwrap_or(false) {
+            s.save_appending(&target)
+        } else {
+            s.save(&target)
+        };
+        save_res.map_err(|e| format!("could not save {}: {e}", target.display()))?;
         // The saved file shows the pages as they were shown.
         s.take_layout_changed();
         s.take_redraw();

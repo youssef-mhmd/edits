@@ -102,6 +102,8 @@ export type Tool =
   | "elink"
   /** Mark areas for redaction (Redact annotations). */
   | "redact"
+  /** Drag a box on the page for a certificate signature (M18). */
+  | "certsign"
   | ItemTool;
 
 /** Tools that place something where the page is clicked (or a box is dragged). */
@@ -378,6 +380,8 @@ export class Viewer {
   onAnnotOpen: (a: AnnotView) => void = () => {};
   /** The snip tool: a box dragged on `page` (left, top, right, bottom in page fractions). */
   onSnip: (page: number, rect: number[]) => void = () => {};
+  /** Drawing a box for a certificate signature (M18). */
+  onCertSign: (page: number, rect: number[]) => void = () => {};
   /** Does annotation edits; null while editing is not possible. */
   editor: Editor | null = null;
   /** Page items changed (by this viewer's item layer). */
@@ -1976,12 +1980,14 @@ export class Viewer {
     const ed = this.editor;
     const page = g.type === "draw" ? g.page : g.a.page;
     try {
-      if (g.type === "draw" && g.tool === "snip") {
+      if (g.type === "draw" && (g.tool === "snip" || g.tool === "certsign")) {
         const [a, b] = [g.pts[0], g.pts[g.pts.length - 1]];
         const rect = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
         const p = this.info.pages[g.page];
-        if ((rect[2] - rect[0]) * p.w * this._zoom >= 6 && (rect[3] - rect[1]) * p.h * this._zoom >= 6)
-          this.onSnip(g.page, rect);
+        if ((rect[2] - rect[0]) * p.w * this._zoom >= 6 && (rect[3] - rect[1]) * p.h * this._zoom >= 6) {
+          if (g.tool === "snip") this.onSnip(g.page, rect);
+          else this.onCertSign(g.page, rect);
+        }
         return;
       }
       if (!ed) return;
@@ -2293,16 +2299,17 @@ export class Viewer {
         g.tool === "text" ||
         g.tool === "image" ||
         g.tool === "sign" ||
-        g.tool === "snip"
+        g.tool === "snip" ||
+        g.tool === "certsign"
       ) {
         const box = shape("rect", {
           x: String(Math.min(p0[0], p1[0])),
           y: String(Math.min(p0[1], p1[1])),
           width: String(Math.abs(p1[0] - p0[0])),
           height: String(Math.abs(p1[1] - p0[1])),
-          fill: g.tool === "snip" || g.tool === "redact" ? "none" : fill,
+          fill: g.tool === "snip" || g.tool === "redact" || g.tool === "certsign" ? "none" : fill,
         });
-        if (g.tool === "snip") box.setAttribute("stroke-dasharray", "4 3");
+        if (g.tool === "snip" || g.tool === "certsign") box.setAttribute("stroke-dasharray", "4 3");
       } else if (g.tool === "circle")
         shape("ellipse", {
           cx: String((p0[0] + p1[0]) / 2),

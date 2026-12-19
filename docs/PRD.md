@@ -108,7 +108,7 @@ Ordered by expected value. Each becomes its own milestone later.
 
 1. macOS (Apple Silicon) and Linux builds.
 2. Form designer (create and edit form fields).
-3. Certificate-based digital signatures and signature validation.
+3. Certificate-based digital signatures and signature validation. *(Done in M18, with PdfCraft's `pdfcraft-sign`.)*
 4. Compare two PDFs. *(Done in M16, with PdfCraft's `pdfcraft-compare`.)*
 5. PDF/A export and validation; accessibility tags.
 6. Export to Word; import from Word and images of tables.

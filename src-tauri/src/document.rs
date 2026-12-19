@@ -12,6 +12,18 @@ use edits_edit::{
 
 use crate::edit::{Changed, Saved, changed, with_session};
 
+/// Refuses to rewrite a signed document unless the caller has confirmed that
+/// breaking its signatures is intended (M18).
+fn guard_signed(s: &edits_edit::Session, allow: Option<bool>) -> Result<(), String> {
+    if !allow.unwrap_or(false) && edits_craft::sign::is_signed(s).unwrap_or(false) {
+        return Err(
+            "this document is signed; rewriting it will break its signatures (pass break_signatures: true to proceed)"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// How the document is protected now.
 #[tauri::command]
 pub async fn security_info(app: tauri::AppHandle, doc: DocId) -> Result<SecurityInfo, String> {
@@ -26,8 +38,10 @@ pub async fn protect_doc(
     doc: DocId,
     path: Option<String>,
     protection: Protection,
+    allow_break_signatures: Option<bool>,
 ) -> Result<Saved, String> {
     with_session(app, doc, move |engine, s| {
+        guard_signed(s, allow_break_signatures)?;
         let t = std::time::Instant::now();
         let target = path.map(PathBuf::from).unwrap_or_else(|| s.path().to_path_buf());
         let before = s.path().to_path_buf();
@@ -53,8 +67,14 @@ pub struct RedactSaved {
 /// Saves the document (to its own file, or with `path` to a new one) with
 /// every redaction mark applied: what lies under the marks is gone.
 #[tauri::command]
-pub async fn redact_apply(app: tauri::AppHandle, doc: DocId, path: Option<String>) -> Result<RedactSaved, String> {
+pub async fn redact_apply(
+    app: tauri::AppHandle,
+    doc: DocId,
+    path: Option<String>,
+    allow_break_signatures: Option<bool>,
+) -> Result<RedactSaved, String> {
     with_session(app, doc, move |engine, s| {
+        guard_signed(s, allow_break_signatures)?;
         let t = std::time::Instant::now();
         let target = path.map(PathBuf::from).unwrap_or_else(|| s.path().to_path_buf());
         let before = s.path().to_path_buf();
@@ -110,8 +130,10 @@ pub async fn clean_doc(
     doc: DocId,
     path: Option<String>,
     clean: Clean,
+    allow_break_signatures: Option<bool>,
 ) -> Result<CleanSaved, String> {
     with_session(app, doc, move |engine, s| {
+        guard_signed(s, allow_break_signatures)?;
         let t = std::time::Instant::now();
         let target = path.map(PathBuf::from).unwrap_or_else(|| s.path().to_path_buf());
         let before = s.path().to_path_buf();
@@ -145,8 +167,10 @@ pub async fn compress_doc(
     doc: DocId,
     path: Option<String>,
     level: CompressLevel,
+    allow_break_signatures: Option<bool>,
 ) -> Result<CompressSaved, String> {
     with_session(app, doc, move |engine, s| {
+        guard_signed(s, allow_break_signatures)?;
         let t = std::time::Instant::now();
         let target = path.map(PathBuf::from).unwrap_or_else(|| s.path().to_path_buf());
         let before = s.path().to_path_buf();

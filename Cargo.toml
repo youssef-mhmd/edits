@@ -21,6 +21,8 @@ edits-craft = { path = "crates/edits-craft" }
 pdfcraft-compare = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07015bf99c396e170c260bbf323f1605fe" }
 # PdfCraft's object layer (M17): the base for the PdfCraft imports M18 to M26.
 pdfcraft-cos = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07015bf99c396e170c260bbf323f1605fe" }
+# Certificate signatures (M18): PAdES signing and validation; RSA keys through aws-lc-rs.
+pdfcraft-sign = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07015bf99c396e170c260bbf323f1605fe" }
 # Word documents (M15): WordCraft's libraries (MIT OR Apache-2.0), pinned.
 wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
 wordcraft-docx = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
@@ -50,8 +52,9 @@ opt-level = 2
 
 # craft-libs' vendored PDF crates at one revision for WordCraft and PdfCraft (M17): the one
 # WordCraft pins. PdfCraft pins 9888a585, a side branch; its crates build against these too
-# (docs/m17-craft-libs.md). Only krilla is used today: the first PdfCraft crate that reads content
-# (M18 on) adds hayro-syntax and hayro-jbig2 here at the same rev, or it gets crates.io's,
-# which lack PdfCraft's patches.
+# (docs/m17-craft-libs.md). hayro-syntax and hayro-jbig2 come in with pdfcraft-sign (M18), which
+# reads content; without them here it gets crates.io's, which lack PdfCraft's patches.
 [patch.crates-io]
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "823197fcff9ec689f6e09abca9d6976f64f06f84" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "823197fcff9ec689f6e09abca9d6976f64f06f84" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "823197fcff9ec689f6e09abca9d6976f64f06f84" }

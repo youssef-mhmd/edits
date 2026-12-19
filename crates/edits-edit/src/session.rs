@@ -792,13 +792,65 @@ impl Session {
     /// Writes the document to `target` (its own file, or a new one for
     /// Save As) and makes that the base. Returns the bytes written.
     pub fn save(&mut self, target: &Path) -> Result<u64, EditError> {
+        self.save_with(target, true)
+    }
+
+    /// Saves as `save` does, but always appends the update, even when pages
+    /// were deleted: a signed file keeps its signed bytes (M18). What the
+    /// deleted pages showed stays in the file's earlier version.
+    pub fn save_appending(&mut self, target: &Path) -> Result<u64, EditError> {
+        self.save_with(target, false)
+    }
+
+    /// True if `save` would write the whole file anew (pages of the base
+    /// file were deleted), which breaks any signature in it.
+    pub fn save_rewrites(&self) -> bool {
+        self.pages_changed() && self.drops_base_pages()
+    }
+
+    /// Writes the document as it would be saved (the base file and the
+    /// update, a paragraph open for typing left out) through `finish`, which
+    /// returns the bytes to write to `target`: signing (M18) appends its own
+    /// update. The result becomes the base, as after a save that wrote the
+    /// file anew. Nothing is written when `finish` fails.
+    pub fn save_through<E: std::fmt::Display>(
+        &mut self,
+        target: &Path,
+        finish: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, E>,
+    ) -> Result<u64, EditError> {
+        self.drop_live();
+        self.rebuild()?;
+        let mut data = std::fs::read(&self.path)?;
+        if let Some(t) = &self.tail {
+            data.extend_from_slice(t);
+        }
+        let out = finish(data).map_err(|e| EditError::Pages(e.to_string()))?;
+        let tmp = temp_path_for(target);
+        let written = (|| -> Result<u64, EditError> {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&out)?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, target)?;
+            Ok(out.len() as u64)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        let len = written?;
+        *self = Session::open_with_password(target, &self.password)?;
+        self.layout_changed = true;
+        Ok(len)
+    }
+
+    fn save_with(&mut self, target: &Path, may_rewrite: bool) -> Result<u64, EditError> {
         self.drop_live();
         self.rebuild()?;
         if self.pages_changed() {
             // Deleted pages: the whole file is written anew so that what
             // they showed is really gone. Otherwise the update is appended.
             // A damaged file that cannot be written anew is appended to.
-            let whole = if self.drops_base_pages() {
+            let whole = if may_rewrite && self.drops_base_pages() {
                 self.write_whole(self.tail.clone().unwrap_or_default(), target).ok()
             } else {
                 None

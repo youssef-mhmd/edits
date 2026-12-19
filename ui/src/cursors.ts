@@ -32,6 +32,7 @@ const TOOL_ICON: Partial<Record<Tool, string>> = {
   sign: "sign",
   snip: "snip",
   redact: "redact",
+  certsign: "seal",
   itext: "itext",
   iimage: "picture",
   itable: "table",

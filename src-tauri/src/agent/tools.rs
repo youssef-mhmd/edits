@@ -59,6 +59,8 @@ const PAGES: Arg = ("pages", "array<integer>", true, "Page numbers, from 1.");
 const AT: Arg =
     ("at", "integer", false, "Where they go: 1 before the first page, page count + 1 (default) after the last.");
 const OVERWRITE: Arg = ("overwrite", "boolean", false, "Allow replacing existing files.");
+const BREAK_SIGS: Arg =
+    ("break_signatures", "boolean", false, "Allow rewriting a signed document, which breaks its existing signatures.");
 const FULL: Arg = (
     "full",
     "boolean",
@@ -256,7 +258,14 @@ static CATALOG: &[Tool] = &[
         [TAB]
     ),
     tool!("security", Rust, false, "How the document is protected now.", [TAB]),
-    tool!("signatures", Rust, false, "How many signatures the reader has saved (for sign).", []),
+    tool!(
+        "signatures_check",
+        Rust,
+        false,
+        "Lists every certificate signature field in the document (including unsaved edits): who signed, when, whether each is valid, intact and covers the whole file, and any changes made after signing.",
+        [TAB]
+    ),
+    tool!("signatures", Rust, false, "How many signatures the reader has saved (for sign and sign_certificate).", []),
     // Comment
     tool!(
         "annotate",
@@ -767,6 +776,7 @@ static CATALOG: &[Tool] = &[
             ("apply", "boolean", false, "Apply every mark: the content under them is removed and the file saved."),
             ("path", "string", false, "Save to this file instead of over the open one."),
             OVERWRITE,
+            BREAK_SIGS,
         ]
     ),
     tool!(
@@ -787,6 +797,7 @@ static CATALOG: &[Tool] = &[
             ("remove", "boolean", false, "Remove protection instead."),
             ("path", "string", false, "Save to this file instead of over the open one."),
             OVERWRITE,
+            BREAK_SIGS,
         ]
     ),
     tool!(
@@ -815,6 +826,7 @@ static CATALOG: &[Tool] = &[
             ("comments", "boolean", false, "Remove comments (default false)."),
             ("path", "string", false, "Save to this file instead of over the open one."),
             OVERWRITE,
+            BREAK_SIGS,
         ]
     ),
     tool!(
@@ -831,6 +843,38 @@ static CATALOG: &[Tool] = &[
                 "How hard (default balanced; small lowers picture quality)."
             ),
             ("path", "string", false, "Save to this file instead of over the open one."),
+            OVERWRITE,
+            BREAK_SIGS,
+        ]
+    ),
+    tool!(
+        "sign_certificate",
+        Front,
+        true,
+        "Signs the document with a digital certificate (.pfx/.p12) as PAdES B-B (ETSI.CAdES.detached). Saves incrementally after any unsaved edits so earlier signatures stay intact.",
+        [
+            TAB,
+            ("cert_path", "string", true, "Path to the .pfx or .p12 digital ID file."),
+            ("password", "string", true, "Password for the certificate file (empty string if none)."),
+            ("field", "string", false, "Existing unsigned signature field name to sign."),
+            ("page", "integer", false, "Page number from 1 for a new visible signature (default 1)."),
+            (
+                "rect",
+                "array<number>",
+                false,
+                "Box [x0, y0, x1, y1] in points for a new visible signature; omit both field and rect for an invisible signature."
+            ),
+            ("reason", "string", false, "Signing reason."),
+            ("location", "string", false, "Signing location."),
+            ("signature", "integer", false, "Saved picture number from 1 (signatures) to draw in the visible box."),
+            ("png_path", "string", false, "Or a PNG/JPEG file to draw in the visible box."),
+            (
+                "certify",
+                "integer",
+                false,
+                "DocMDP certification level: 1 (no changes), 2 (forms and signing), 3 (also comments)."
+            ),
+            ("path", "string", false, "Save the signed file to this path instead of over the open one."),
             OVERWRITE,
         ]
     ),
