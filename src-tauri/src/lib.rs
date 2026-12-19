@@ -11,6 +11,7 @@ mod compare;
 mod document;
 mod docx;
 mod edit;
+mod exchange;
 mod export;
 mod forms;
 mod items;
@@ -337,6 +338,11 @@ pub fn run() {
             a11y::a11y_fix_language,
             a11y::a11y_fix_title,
             a11y::a11y_save_report,
+            exchange::comments_export,
+            exchange::form_data_export,
+            exchange::data_import,
+            exchange::redaction_audit,
+            exchange::has_redact_marks,
             state::load_signatures,
             state::save_signatures,
             state::picture_data_url,

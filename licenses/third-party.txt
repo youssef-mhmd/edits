@@ -22,7 +22,7 @@ Apache-2.0. Licence text: licenses/paddleocr.txt. Details: licenses/ocr-models.t
 ONNX Runtime 1.31.1 (https://onnxruntime.ai): MIT, copyright Microsoft Corporation.
 Licence and notices: licenses/onnxruntime.txt, licenses/onnxruntime-ThirdPartyNotices.txt.
 
-Rust crates (683):
+Rust crates (693):
   adler2 2.0.1  0BSD OR MIT OR Apache-2.0
   aes 0.9.2  MIT OR Apache-2.0
   aho-corasick 1.1.5  Unlicense OR MIT
@@ -98,6 +98,7 @@ Rust crates (683):
   craft-cms 0.1.0  MIT OR Apache-2.0
   craft-codepage 0.1.0  MIT OR Apache-2.0
   craft-codepage 0.1.0  MIT OR Apache-2.0
+  craft-csv 0.1.0  MIT OR Apache-2.0
   craft-dds 0.1.0  MIT OR Apache-2.0
   craft-docx 0.1.0  MIT OR Apache-2.0
   craft-docx 0.1.0  MIT OR Apache-2.0
@@ -129,6 +130,7 @@ Rust crates (683):
   craft-tiff 0.1.0  MIT OR Apache-2.0
   craft-wordmodel 0.1.0  MIT OR Apache-2.0
   craft-wordmodel 0.1.0  MIT OR Apache-2.0
+  craft-xfdf 0.1.0  MIT OR Apache-2.0
   craft-xml 0.1.0  MIT OR Apache-2.0
   craft-xml 0.1.0  MIT OR Apache-2.0
   craft-zip 0.1.0  MIT OR Apache-2.0
@@ -261,6 +263,8 @@ Rust crates (683):
   icu_collections 1.5.0  Unicode-3.0
   icu_collections 2.4.0  Unicode-3.0
   icu_locale_core 2.4.0  Unicode-3.0
+  icu_locale_fallback 2.4.0  Unicode-3.0
+  icu_locale_fallback_data 2.4.0  Unicode-3.0
   icu_locid 1.5.0  Unicode-3.0
   icu_locid_transform 1.5.0  Unicode-3.0
   icu_locid_transform_data 1.5.1  Unicode-3.0
@@ -276,7 +280,9 @@ Rust crates (683):
   icu_provider_blob 1.5.0  Unicode-3.0
   icu_provider_macros 1.5.0  Unicode-3.0
   icu_segmenter 1.5.0  Unicode-3.0
+  icu_segmenter 2.4.0  Unicode-3.0
   icu_segmenter_data 1.5.1  Unicode-3.0
+  icu_segmenter_data 2.4.0  Unicode-3.0
   ident_case 1.0.1  MIT/Apache-2.0
   idna 1.1.0  MIT OR Apache-2.0
   idna_adapter 1.2.2  Apache-2.0 OR MIT
@@ -366,15 +372,19 @@ Rust crates (683):
   pdf-writer 0.15.0  MIT OR Apache-2.0
   pdfcraft-a11y 0.23.1  MIT OR Apache-2.0
   pdfcraft-annot 0.23.1  MIT OR Apache-2.0
+  pdfcraft-audit 0.23.1  MIT OR Apache-2.0
   pdfcraft-compare 0.23.1  MIT OR Apache-2.0
   pdfcraft-content 0.23.1  MIT OR Apache-2.0
   pdfcraft-cos 0.23.1  MIT OR Apache-2.0
+  pdfcraft-edit 0.23.1  MIT OR Apache-2.0
   pdfcraft-export 0.23.1  MIT OR Apache-2.0
   pdfcraft-fonts 0.23.1  MIT OR Apache-2.0
+  pdfcraft-forms 0.23.1  MIT OR Apache-2.0
   pdfcraft-geom 0.23.1  MIT OR Apache-2.0
   pdfcraft-model 0.23.1  MIT OR Apache-2.0
   pdfcraft-preflight 0.23.1  MIT OR Apache-2.0
   pdfcraft-sign 0.23.1  MIT OR Apache-2.0
+  pdfcraft-xfdf 0.23.1  MIT OR Apache-2.0
   pdfium-render 0.9.6  MIT OR Apache-2.0
   pem-rfc7468 1.0.0  Apache-2.0 OR MIT
   percent-encoding 2.3.2  MIT OR Apache-2.0

@@ -62,7 +62,13 @@
     a11yFixLanguage,
     a11yFixTitle,
     a11ySaveReport,
+    commentsExport,
+    dataImport,
+    redactionAudit,
+    hasRedactMarks,
     type A11yReport,
+    type AuditFinding,
+    type AuditReport,
     type CertSignature,
     type PdfaLevel,
     type PdfaReport,
@@ -159,6 +165,7 @@
   import CleanDialog from "./CleanDialog.svelte";
   import CompressDialog from "./CompressDialog.svelte";
   import ExportDialog from "./ExportDialog.svelte";
+  import DataExportDialog from "./DataExportDialog.svelte";
   import SettingsDialog from "./SettingsDialog.svelte";
   import { formatSize, lang, t, type Key, type LangSetting } from "./i18n.svelte";
   import Icon from "./Icon.svelte";
@@ -281,12 +288,15 @@
   let error = $state("");
   let recent: RecentEntry[] = $state.raw([]);
   let sidebarOpen = $state(false);
-  let sidebarPanel: "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "a11y" | "changes" =
+  let sidebarPanel:
+    "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "a11y" | "audit" | "changes" =
     $state("pages");
   let certSigs: CertSignature[] | null = $state.raw(null);
   let pdfaState: { level: PdfaLevel; report: PdfaReport | null; checking: boolean } | null = $state.raw(null);
   let a11yState: { report: A11yReport | null; checking: boolean; defaultTitle: string } | null =
     $state.raw(null);
+  let auditState: { report: AuditReport | null; checking: boolean } | null = $state.raw(null);
+  let saveAuditAsk: { tab: Tab; as: boolean } | null = $state(null);
   let findOpen = $state(false);
   let findBar: SearchBar | null = $state(null);
   let searchOptions: SearchOptions = $state(settings().searchOptions);
@@ -354,6 +364,7 @@
   /** The file's size while the Compress dialog is open. */
   let compressSize: number | null = $state(null);
   let exportOpen = $state(false);
+  let dataExportOpen = $state(false);
   // Text recognition: installed (and its English models), its dialog open, and the tab offered it.
   let ocrInstalled = $state(false);
   let ocrEnglish = $state(false);
@@ -646,7 +657,9 @@
       certSigs = null;
       pdfaState = null;
       a11yState = null;
-      if (sidebarPanel === "pdfa" || sidebarPanel === "a11y") sidebarPanel = "pages";
+      auditState = null;
+      if (sidebarPanel === "pdfa" || sidebarPanel === "a11y" || sidebarPanel === "audit")
+        sidebarPanel = "pages";
       if (sidebarOpen && sidebarPanel === "comments") void loadComments();
       if (sidebarOpen && sidebarPanel === "signatures") void loadCertSigs();
       refresh(t.id);
@@ -1142,6 +1155,7 @@
     if (tabId === activeId && comments !== null) void loadComments();
     if (tabId === activeId && certSigs !== null) void loadCertSigs();
     if (tabId === activeId && a11yState !== null) void refreshA11y();
+    if (tabId === activeId && auditState !== null) void refreshAudit();
   }
 
   /** Runs `fn` after the edits already asked for; its result or error is passed on. */
@@ -2020,6 +2034,90 @@
     }
   }
 
+  async function refreshAudit() {
+    const v = viewer;
+    if (!v) return;
+    auditState = { report: auditState?.report ?? null, checking: true };
+    try {
+      const report = await redactionAudit(v.info.doc);
+      if (v === viewer) auditState = { report, checking: false };
+    } catch (e) {
+      error = String(e);
+      if (v === viewer) auditState = { report: null, checking: false };
+    }
+  }
+
+  async function openAudit() {
+    if (refuseDocx(active)) return;
+    if (!viewer) return;
+    if (!sidebarOpen) {
+      sidebarOpen = true;
+      updateSettings({ sidebarOpen: true });
+    }
+    sidebarPanel = "audit";
+    await refreshAudit();
+  }
+
+  function closeAudit() {
+    auditState = null;
+    if (sidebarPanel === "audit") sidebarPanel = "pages";
+  }
+
+  function showAuditFinding(f: AuditFinding) {
+    const v = viewer;
+    if (!v) return;
+    v.navigate(f.page, Math.max(0, f.rect[1] - 0.08));
+  }
+
+  async function exportCommentsFile() {
+    if (refuseDocx(active)) return;
+    const v = viewer;
+    if (!v) return;
+    const { stem, dir } = exportNames();
+    const target = await pickSavePath({
+      defaultPath: `${dir}${stem}.xfdf`,
+      filters: [{ name: t("xdata.commentsXfdf"), extensions: ["xfdf"] }],
+    });
+    if (!target) return;
+    try {
+      const saved = await commentsExport(v.info.doc, normalize(target));
+      notice = { text: t("xdata.exported", { name: nameOf(saved) }), path: saved };
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  async function importDataFile() {
+    if (refuseDocx(active)) return;
+    const tab = active;
+    const v = tab?.viewer;
+    if (!tab || !v) return;
+    const picked = await pickFile({
+      title: t("xdata.pickImport"),
+      filters: [{ name: t("xdata.pickImport"), extensions: ["xfdf", "fdf", "xml", "csv", "txt"] }],
+    });
+    const path = typeof picked === "string" ? normalize(picked) : null;
+    if (!path) return;
+    try {
+      let counts = { comments: 0, fields: 0 };
+      await runEdit(tab.id, async (doc) => {
+        const r = await dataImport(doc, path);
+        counts = { comments: r.comments, fields: r.fields };
+        return r;
+      });
+      if (counts.fields > 0) v.reloadFields();
+      const text =
+        counts.comments > 0 && counts.fields > 0
+          ? t("xdata.importedBoth", { comments: counts.comments, fields: counts.fields })
+          : counts.fields > 0
+            ? t("xdata.importedFields", { n: counts.fields })
+            : t("xdata.importedComments", { n: counts.comments });
+      notice = { text, path: null };
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
   async function openCertSign(field?: string) {
     if (refuseDocx(active)) return;
     const v = active?.viewer;
@@ -2284,10 +2382,20 @@
   }
 
   /** Saves `tab`, to a new file with `as`. Returns true when saved. */
-  async function save(tab: Tab, as: boolean): Promise<boolean> {
+  async function save(tab: Tab, as: boolean, skipAuditOffer = false): Promise<boolean> {
     if (tab.docx) return saveDocx(tab, as);
     const v = tab.viewer;
     if (!v) return false;
+    if (!skipAuditOffer && !bench) {
+      try {
+        if (await hasRedactMarks(v.info.doc)) {
+          saveAuditAsk = { tab, as };
+          return false;
+        }
+      } catch {
+        // Proceed with save if the check cannot run on this file.
+      }
+    }
     let path: string | null = null;
     if (as) {
       path = await pickSavePath({ defaultPath: tab.path, filters: [{ name: "PDF", extensions: ["pdf"] }] });
@@ -2508,11 +2616,14 @@
     updateSettings({ sidebarOpen });
   }
 
-  function setPanel(p: "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "a11y" | "changes") {
+  function setPanel(
+    p: "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "a11y" | "audit" | "changes",
+  ) {
     sidebarPanel = p;
     if (p === "comments") void loadComments();
     else if (p === "signatures") void loadCertSigs();
-    else if (p !== "changes" && p !== "pdfa" && p !== "a11y") updateSettings({ sidebarPanel: p });
+    else if (p !== "changes" && p !== "pdfa" && p !== "a11y" && p !== "audit")
+      updateSettings({ sidebarPanel: p });
   }
 
   function scrollBy(dy: number) {
@@ -2693,6 +2804,8 @@
       cleanFound ||
       compressSize !== null ||
       exportOpen ||
+      dataExportOpen ||
+      saveAuditAsk ||
       ocrOpen ||
       picturesOpen ||
       newOpen ||
@@ -3423,6 +3536,9 @@
                   <button class="big" onclick={() => void openRedactAsk()} title={t("redact.applyTitle")}>
                     <Icon name="applyRedact" />{t("redact.apply")}
                   </button>
+                  <button class="big" onclick={() => void openAudit()} title={t("audit.buttonTitle")}>
+                    <Icon name="find" />{t("audit.button")}
+                  </button>
                 </div>
                 <span class="gname" aria-hidden="true">{t("grp.redaction")}</span>
               </div>
@@ -3455,6 +3571,20 @@
                 <div class="cmds">
                   <button class="big" onclick={() => (exportOpen = true)} title={t("export.buttonTitle")}>
                     <Icon name="exportImage" />{t("export.button")}
+                  </button>
+                  <button
+                    class="big"
+                    onclick={() => (dataExportOpen = true)}
+                    title={t("xdata.exportButtonTitle")}
+                  >
+                    <Icon name="exportText" />{t("xdata.exportButton")}
+                  </button>
+                  <button
+                    class="big"
+                    onclick={() => void importDataFile()}
+                    title={t("xdata.importButtonTitle")}
+                  >
+                    <Icon name="open" />{t("xdata.importButton")}
                   </button>
                 </div>
                 <span class="gname" aria-hidden="true">{t("grp.output")}</span>
@@ -3740,7 +3870,9 @@
               ? "pages"
               : sidebarPanel === "a11y" && !a11yState
                 ? "pages"
-                : sidebarPanel}
+                : sidebarPanel === "audit" && !auditState
+                  ? "pages"
+                  : sidebarPanel}
           onpanel={setPanel}
           {comments}
           compare={compareView}
@@ -3756,6 +3888,13 @@
           ona11yfixlang={applyA11yLang}
           ona11yfixtitle={applyA11yTitle}
           ona11yclose={closeA11y}
+          audit={auditState}
+          onauditrefresh={() => void refreshAudit()}
+          onauditgoto={showAuditFinding}
+          onauditapply={() => void openRedactAsk()}
+          onauditclose={closeAudit}
+          onimportdata={() => void importDataFile()}
+          onexportcomments={() => void exportCommentsFile()}
           selected={selAnnot?.id ?? null}
           oncomment={showComment}
           editable={!!viewer?.editor}
@@ -3861,6 +4000,55 @@
           ondone={(text, path) => (notice = { text, path })}
           onclose={() => (exportOpen = false)}
         />
+      {/if}
+      {#if dataExportOpen && viewer}
+        {@const names = exportNames()}
+        <DataExportDialog
+          {viewer}
+          stem={names.stem}
+          dir={names.dir}
+          {normalize}
+          ondone={(text, path) => (notice = { text, path })}
+          onclose={() => (dataExportOpen = false)}
+        />
+      {/if}
+      {#if saveAuditAsk}
+        {@const req = saveAuditAsk}
+        <Dialog
+          title={t("audit.saveTitle")}
+          ok={t("audit.saveRun")}
+          wide
+          onok={() => {
+            saveAuditAsk = null;
+            void openAudit();
+          }}
+          oncancel={() => (saveAuditAsk = null)}
+        >
+          <p class="note">{t("audit.saveBody")}</p>
+          {#snippet extra()}
+            <button
+              type="button"
+              onclick={() => {
+                saveAuditAsk = null;
+                void openRedactAsk();
+              }}
+            >
+              {t("redact.apply")}
+            </button>
+            <button
+              type="button"
+              onclick={() => {
+                saveAuditAsk = null;
+                busy = true;
+                editQueue = editQueue
+                  .then(() => save(req.tab, req.as, true).then(() => {}))
+                  .finally(() => (busy = false));
+              }}
+            >
+              {t("audit.saveAnyway")}
+            </button>
+          {/snippet}
+        </Dialog>
       {/if}
       {#if redactAsk}
         <Dialog

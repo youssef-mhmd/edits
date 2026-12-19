@@ -113,7 +113,7 @@ Ordered by expected value. Each becomes its own milestone later.
 5. PDF/A export and validation; accessibility tags. *(PDF/A-2b/-3b validation done in M19 with `pdfcraft-preflight`; 32-rule accessibility check done in M20 with `pdfcraft-a11y`.)*
 6. Export to Word; import from Word and images of tables. *(Export to Word `.docx`, HTML, RTF and Markdown done in M21 with `pdfcraft-export`.)*
 7. Batch actions (apply an operation to a folder), Bates numbering.
-8. Comments import/export, measuring tools, layers, portfolios, JavaScript in forms, preflight.
+8. Comments import/export, measuring tools, layers, portfolios, JavaScript in forms, preflight. *(Comments & form data import/export and redaction audit done in M22 with `pdfcraft-xfdf` and `pdfcraft-audit`.)*
 
 ## 7. Performance targets
 

@@ -279,6 +279,13 @@ static CATALOG: &[Tool] = &[
         "Runs Acrobat's 32 accessibility rules in seven categories (passed, failed, manual, skipped), with pages and findings; optionally includes the HTML report.",
         [TAB, ("html", "boolean", false, "Include the self-contained HTML accessibility report in the answer.")]
     ),
+    tool!(
+        "redaction_audit",
+        Rust,
+        false,
+        "Audits the document for faux redactions (opaque covers over extractable text) and unapplied redaction marks, listing pages, boxes in points and covered text.",
+        [TAB]
+    ),
     tool!("signatures", Rust, false, "How many signatures the reader has saved (for sign and sign_certificate).", []),
     // Comment
     tool!(
@@ -907,6 +914,31 @@ static CATALOG: &[Tool] = &[
             ("path", "string", false, "Word, HTML, RTF, Markdown or text: the file."),
             OVERWRITE,
         ]
+    ),
+    tool!(
+        "comments_export",
+        Front,
+        true,
+        "Exports comments (XFDF) and/or form data (XFDF, FDF, XML, CSV, tab-delimited text) to a file.",
+        [
+            TAB,
+            ("path", "string", true, "File to write."),
+            ("format", "enum:xfdf|fdf|xml|csv|txt", false, "Format (default from path extension, else xfdf)."),
+            (
+                "scope",
+                "enum:comments|forms|both",
+                false,
+                "What to export: comments (default for xfdf), forms, or both (xfdf/fdf)."
+            ),
+            OVERWRITE,
+        ]
+    ),
+    tool!(
+        "comments_import",
+        Front,
+        true,
+        "Imports comments and/or form data from XFDF, FDF, XML, CSV or tab-delimited text as one undo step.",
+        [TAB, ("path", "string", true, "File to import (.xfdf, .fdf, .xml, .csv or .txt)."),]
     ),
     // Writing documents
     tool!(

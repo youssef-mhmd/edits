@@ -3,15 +3,19 @@ import { listen } from "@tauri-apps/api/event";
 import {
   annotAdd,
   cleanDoc,
+  commentsExport,
   compressDoc,
+  dataImport,
   docProperties,
   exportDoc,
+  formDataExport,
   loadSignatures,
   propsSet,
   protectDoc,
   redactApply,
   signCertificate,
   type CompressLevel,
+  type DataFormat,
   type ExportFormat,
   type ExportProgress,
   type OcrLanguage,
@@ -299,6 +303,48 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
       } finally {
         off();
       }
+    },
+    comments_export: async (a) => {
+      const { v } = viewerOf(h, a);
+      const path = pathArg(a);
+      await checkOverwrite(a, path);
+      const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+      const fmtRaw =
+        typeof a.format === "string"
+          ? a.format
+          : ["xfdf", "fdf", "xml", "csv", "txt"].includes(ext)
+            ? ext
+            : "xfdf";
+      if (!["xfdf", "fdf", "xml", "csv", "txt"].includes(fmtRaw))
+        throw new AgentError("`format` must be xfdf, fdf, xml, csv or txt");
+      const format = fmtRaw as DataFormat;
+      const scope = typeof a.scope === "string" ? a.scope : format === "xfdf" ? "comments" : "forms";
+      if (!["comments", "forms", "both"].includes(scope))
+        throw new AgentError("`scope` must be comments, forms or both");
+      let saved: string;
+      if (scope === "comments" && format === "xfdf") {
+        saved = await commentsExport(v.info.doc, path);
+      } else {
+        saved = await formDataExport(v.info.doc, path, format, scope === "both");
+      }
+      return { path: saved, format, scope };
+    },
+    comments_import: async (a) => {
+      const { tab, v } = viewerOf(h, a);
+      const path = pathArg(a);
+      let imported = { comments: 0, fields: 0, rejected: [] as string[] };
+      const c = await h.edit(tab.id, async (doc) => {
+        const r = await dataImport(doc, path);
+        imported = { comments: r.comments, fields: r.fields, rejected: r.rejected };
+        return r;
+      });
+      if (imported.fields > 0) v.reloadFields();
+      return {
+        comments: imported.comments,
+        fields: imported.fields,
+        rejected: imported.rejected,
+        ...status(tab.id, c),
+      };
     },
   };
 }

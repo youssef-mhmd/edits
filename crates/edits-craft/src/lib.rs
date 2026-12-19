@@ -20,9 +20,11 @@ pub use pdfcraft_cos as cos;
 use pdfcraft_cos::{CosError, Document, ObjRef, Object};
 
 pub mod a11y;
+pub mod audit;
 pub mod export;
 pub mod pdfa;
 pub mod sign;
+pub mod xfdf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -38,6 +40,10 @@ pub enum Error {
     Sign(String),
     #[error("{0}")]
     Export(String),
+    #[error("{0}")]
+    Xfdf(String),
+    #[error("{0}")]
+    Audit(String),
     #[error("PdfCraft's reader failed on this file")]
     Panicked,
 }

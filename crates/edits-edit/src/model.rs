@@ -144,6 +144,21 @@ pub struct Annot {
     /// A stamp's picture.
     #[serde(default)]
     pub image: Option<std::sync::Arc<crate::image::PdfImage>>,
+    /// Unique annotation name (`/NM`), for XFDF merge and reply threads (M22).
+    #[serde(default)]
+    pub nm: String,
+    /// Parent annotation's `/NM` for reply threads (`/IRT`, M22).
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    /// Reply relationship (`/RT`, `"R"` or `"Group"`, M22).
+    #[serde(default)]
+    pub reply_type: Option<String>,
+    /// Creation date (`/CreationDate`, PDF date string, M22).
+    #[serde(default)]
+    pub created: String,
+    /// Named icon or stamp (`/Name`, e.g. `"Comment"`, `"Approved"`, M22).
+    #[serde(default)]
+    pub stamp_name: String,
 }
 
 fn twelve() -> f32 {
@@ -187,6 +202,11 @@ impl Annot {
             font_size: 12.0,
             label: String::new(),
             image: None,
+            nm: String::new(),
+            in_reply_to: None,
+            reply_type: None,
+            created: String::new(),
+            stamp_name: String::new(),
         }
     }
 
@@ -349,11 +369,16 @@ impl Annot {
         a.contents = d.get(b"Contents").and_then(Obj::text).unwrap_or_default();
         a.author = d.get(b"T").and_then(Obj::text).unwrap_or_default();
         a.modified = d.get(b"M").and_then(Obj::text).unwrap_or_default();
+        a.created = d.get(b"CreationDate").and_then(Obj::text).unwrap_or_default();
+        a.nm = d.get(b"NM").and_then(Obj::text).unwrap_or_default();
+        a.reply_type = d.name(b"RT").map(|n| String::from_utf8_lossy(n).into_owned());
+        a.stamp_name = d.name(b"Name").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default();
         a.own_ap = false;
         if kind == Kind::Stamp {
             a.label = d.get(b"EditsLabel").and_then(Obj::text).unwrap_or_default();
         }
         if kind == Kind::FreeText {
+            a.fill = color(b"C");
             // "/Helv 12 Tf 0 0 1 rg": size and colour from the default appearance.
             let da = d.get(b"DA").and_then(Obj::text).unwrap_or_default();
             let words: Vec<&str> = da.split_whitespace().collect();

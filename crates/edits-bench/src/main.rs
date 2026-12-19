@@ -30,6 +30,8 @@
 //! edits-bench pdfa-check [DIR]                   PDF/A-2b and PDF/A-3b checks across the corpus (M19)
 //! edits-bench a11y-check [DIR]                   accessibility 32-rule check across the corpus + Arabic Word export (M20)
 //! edits-bench export-check [DIR]                 round-trip Word PDFs to docx/html/rtf/md, check Arabic RTL & M15 Word view (M21)
+//! edits-bench xfdf-check [DIR]                   comments (XFDF) and form data (XFDF/FDF/XML/CSV/TXT) round-trip + corpus (M22)
+//! edits-bench audit-check [DIR]                  redaction audit: redacted files pass, covered boxes fail + corpus (M22)
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
 //! edits-bench ocr-parity [TESTS] [IMAGES]       edits-ocr against arabic-ocr's stored output (tests/ocr)
 //! edits-bench ocr IN OUT [--correct-words]     OCR a PNG or a folder of PNGs into arabic-ocr JSON files
@@ -41,6 +43,7 @@
 
 mod a11y_check;
 mod app;
+mod audit_check;
 mod check;
 mod compare;
 mod content_check;
@@ -62,6 +65,7 @@ mod style_check;
 mod targets;
 mod text_type;
 mod writer;
+mod xfdf_check;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -267,6 +271,8 @@ fn main() -> ExitCode {
         "export-check" => {
             export_check::run(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/word")))
         }
+        "xfdf-check" => xfdf_check::run(&dir_arg(&args)),
+        "audit-check" => audit_check::run(&dir_arg(&args)),
         "docx-fixtures" => {
             docx::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
         }
@@ -295,6 +301,14 @@ fn main() -> ExitCode {
         "a11y-file" => match args.first() {
             Some(f) => a11y_check::file(&PathBuf::from(f)),
             None => Err("a11y-file needs a FILE".into()),
+        },
+        "xfdf-file" => match args.first() {
+            Some(f) => xfdf_check::file(&PathBuf::from(f)),
+            None => Err("xfdf-file needs a FILE".into()),
+        },
+        "audit-file" => match args.first() {
+            Some(f) => audit_check::file(&PathBuf::from(f)),
+            None => Err("audit-file needs a FILE".into()),
         },
         "render-file" => match args.first() {
             Some(f) => check::render_file(&PathBuf::from(f)),
