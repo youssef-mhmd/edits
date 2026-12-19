@@ -18,6 +18,7 @@ mod nav;
 mod objedit;
 mod ocr;
 mod pages;
+mod pdfa;
 #[cfg(windows)]
 mod shm;
 mod sign;
@@ -330,6 +331,7 @@ pub fn run() {
             sign::signatures_check,
             sign::doc_is_signed,
             sign::sign_certificate,
+            pdfa::pdfa_check,
             state::load_signatures,
             state::save_signatures,
             state::picture_data_url,

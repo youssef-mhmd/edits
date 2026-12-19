@@ -53,6 +53,7 @@ const DRAW = {
   pictures: L("M7 3.5H20.5V17") + L("M3.5 7H17V20.5H3.5Z") + L("M3.5 17L8 12.5L12.5 17") + DOT(12.5, 11),
   lock: L("M5.5 10.5H18.5V20.5H5.5Z") + L("M8.5 10.5V7.5A3.5 3.5 0 0 1 15.5 7.5V10.5") + L("M12 14V17"),
   seal: O(12, 9.5, 5.5) + L("M9.5 9.5L11.25 11.25L14.75 7.75") + L("M8.5 14L7 21L12 18.5L17 21L15.5 14"),
+  archive: L("M3.5 5H20.5V9H3.5Z") + L("M5 9V19.5H19V9") + L("M9.5 14L11.25 15.75L14.75 12.25"),
   properties: O(12, 12, 8.5) + L("M12 11V16.5") + DOT(12, 7.9),
   compress:
     L("M4 4L9.5 9.5M9.5 5V9.5H5") + L("M20 4L14.5 9.5M14.5 5V9.5H19") + L("M4 20L9.5 14.5M5 14.5H9.5V19") + L("M20 20L14.5 14.5M14.5 19V14.5H19"),
@@ -158,7 +159,7 @@ const DRAW = {
 // Every name the interface asks for (the set before this one, 2026-12-14):
 // a drawing must not go missing.
 const NAMES =
-  "save undo redo print settings back forward minus plus fitWidth fitPage panel pages continuous single twoPage rtl rotateLeft rotateRight select snip find pen line arrow rect ellipse note textbox stamp picture tick cross sign flatten ocr itext table open newDoc merge pictures chevron close delete editText link editObject monitor sun moon globe person refresh comment writeDoc exportPdf alignLeft alignCenter alignRight alignJustify listBullet listNumber indentMore indentLess pageBreak pageSetup header footer pageNumber orientation lock seal redact applyRedact clean properties compress exportImage exportText dismiss chevronRight chevronUp arrowUp arrowDown bookmarkAdd bookmark rename target copy highlight commentAdd command keyboard collapse tip help folder language".split(
+  "save undo redo print settings back forward minus plus fitWidth fitPage panel pages continuous single twoPage rtl rotateLeft rotateRight select snip find pen line arrow rect ellipse note textbox stamp picture tick cross sign flatten ocr itext table open newDoc merge pictures chevron close delete editText link editObject monitor sun moon globe person refresh comment writeDoc exportPdf alignLeft alignCenter alignRight alignJustify listBullet listNumber indentMore indentLess pageBreak pageSetup header footer pageNumber orientation lock seal archive redact applyRedact clean properties compress exportImage exportText dismiss chevronRight chevronUp arrowUp arrowDown bookmarkAdd bookmark rename target copy highlight commentAdd command keyboard collapse tip help folder language".split(
     " ",
   );
 

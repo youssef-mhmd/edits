@@ -477,6 +477,37 @@ export const signaturesCheck = (doc: number) => invoke<CertSignature[]>("signatu
 export const docIsSigned = (doc: number) => invoke<boolean>("doc_is_signed", { doc });
 export const signCertificate = (doc: number, request: SignCertRequest) =>
   invoke<SignSaved>("sign_certificate", { doc, request });
+
+// ------------------------------------------------------------ PDF/A checks
+
+export type PdfaLevel = "PDF/A-2b" | "PDF/A-3b";
+
+export interface PdfaDeclared {
+  pdfa: string | null;
+  pdfua: number | null;
+  output_intents: string[];
+}
+
+export interface PdfaIssue {
+  clause: string;
+  message: string;
+  pattern: string;
+  value: string | null;
+  values: [string, string][];
+  page: number | null;
+  object: string | null;
+  fixable: boolean;
+}
+
+export interface PdfaReport {
+  level: PdfaLevel;
+  passed: boolean;
+  declared: PdfaDeclared;
+  issues: PdfaIssue[];
+}
+
+export const pdfaCheck = (doc: number, level: PdfaLevel = "PDF/A-2b") =>
+  invoke<PdfaReport>("pdfa_check", { doc, level });
 export const userName = () => invoke<string>("user_name");
 export const recoveryOffer = (doc: number) => invoke<number | null>("recovery_offer", { doc });
 export const recoveryRestore = (doc: number) => invoke<Changed>("recovery_restore", { doc });

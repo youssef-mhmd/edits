@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 edits-edit = { workspace = true }
 pdfcraft-cos = { workspace = true }
+pdfcraft-preflight = { workspace = true }
 pdfcraft-sign = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

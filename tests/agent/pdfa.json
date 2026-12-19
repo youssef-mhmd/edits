@@ -1,0 +1,15 @@
+[
+  {"call": "open", "args": {"path": "${repo}/corpus/files/pdfa/valid-2b.pdf", "silent": true}, "save": "a2"},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/pdfa/valid-3b.pdf", "silent": true}, "save": "a3"},
+  {"call": "open", "args": {"path": "${repo}/corpus/files/compare/cmp-new.pdf", "silent": true}, "save": "plain"},
+  {"call": "pdfa_check", "args": {"tab": "${a2.tab}"}, "save": "r2",
+   "expect": {"json": {"level": "PDF/A-2b", "passed": true, "issue_count": 0, "declared": {"pdfa": "PDF/A-2B"}}}},
+  {"call": "pdfa_check", "args": {"tab": "${a2.tab}", "level": "PDF/A-3b"}, "save": "r2as3",
+   "expect": {"json": {"level": "PDF/A-3b", "passed": false}}},
+  {"assert": "saved.r2as3.issues.some((i) => i.message.includes('PDF/A-3b'))", "label": "2b file flagged when checked as 3b"},
+  {"call": "pdfa_check", "args": {"tab": "${a3.tab}", "level": "PDF/A-3b"}, "save": "r3",
+   "expect": {"json": {"level": "PDF/A-3b", "passed": true, "issue_count": 0, "declared": {"pdfa": "PDF/A-3B"}}}},
+  {"call": "pdfa_check", "args": {"tab": "${plain.tab}"}, "save": "rp",
+   "expect": {"json": {"level": "PDF/A-2b", "passed": false}}},
+  {"assert": "saved.rp.issue_count > 0 && saved.rp.declared.pdfa === null && saved.rp.issues.every((i) => typeof i.clause === 'string' && typeof i.message === 'string')", "label": "non-PDF/A file lists issues with clauses"}
+]

@@ -27,6 +27,7 @@
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
 //! edits-bench craft-check [DIR]                  PdfCraft's object layer on every file, with an unsaved edit (M17)
 //! edits-bench sign-check [OUT_DIR]               certificate signatures: RSA + ECDSA test certs, incremental sign, tamper (M18)
+//! edits-bench pdfa-check [DIR]                   PDF/A-2b and PDF/A-3b checks across the corpus (M19)
 //! edits-bench lopdf-check [DIR]                    load, decrypt, clean and re-save every file with lopdf
 //! edits-bench ocr-parity [TESTS] [IMAGES]       edits-ocr against arabic-ocr's stored output (tests/ocr)
 //! edits-bench ocr IN OUT [--correct-words]     OCR a PNG or a folder of PNGs into arabic-ocr JSON files
@@ -47,6 +48,7 @@ mod docx;
 mod forms_check;
 mod group_check;
 mod ocr;
+mod pdfa_check;
 mod protect;
 mod redact;
 mod sign_check;
@@ -256,6 +258,7 @@ fn main() -> ExitCode {
         "sign-check" => sign_check::run(
             &args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/sign-check")),
         ),
+        "pdfa-check" => pdfa_check::run(&dir_arg(&args)),
         "docx-fixtures" => {
             docx::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
         }
@@ -276,6 +279,10 @@ fn main() -> ExitCode {
         "craft-file" => match args.first() {
             Some(f) => craft::file(&PathBuf::from(f)),
             None => Err("craft-file needs a FILE".into()),
+        },
+        "pdfa-file" => match args.first() {
+            Some(f) => pdfa_check::file(&PathBuf::from(f)),
+            None => Err("pdfa-file needs a FILE".into()),
         },
         "render-file" => match args.first() {
             Some(f) => check::render_file(&PathBuf::from(f)),

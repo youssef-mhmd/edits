@@ -19,6 +19,7 @@ use edits_edit::Session;
 pub use pdfcraft_cos as cos;
 use pdfcraft_cos::{CosError, Document, ObjRef, Object};
 
+pub mod pdfa;
 pub mod sign;
 
 #[derive(Debug, thiserror::Error)]

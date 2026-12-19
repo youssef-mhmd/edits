@@ -57,7 +57,10 @@
     signaturesCheck,
     docIsSigned,
     signCertificate,
+    pdfaCheck,
     type CertSignature,
+    type PdfaLevel,
+    type PdfaReport,
     type SignCertRequest,
     type Clean,
     type CompressLevel,
@@ -273,8 +276,9 @@
   let error = $state("");
   let recent: RecentEntry[] = $state.raw([]);
   let sidebarOpen = $state(false);
-  let sidebarPanel: "pages" | "bookmarks" | "comments" | "signatures" | "changes" = $state("pages");
+  let sidebarPanel: "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "changes" = $state("pages");
   let certSigs: CertSignature[] | null = $state.raw(null);
+  let pdfaState: { level: PdfaLevel; report: PdfaReport | null; checking: boolean } | null = $state.raw(null);
   let findOpen = $state(false);
   let findBar: SearchBar | null = $state(null);
   let searchOptions: SearchOptions = $state(settings().searchOptions);
@@ -632,6 +636,8 @@
       t.viewer.tool = tool;
       comments = null;
       certSigs = null;
+      pdfaState = null;
+      if (sidebarPanel === "pdfa") sidebarPanel = "pages";
       if (sidebarOpen && sidebarPanel === "comments") void loadComments();
       if (sidebarOpen && sidebarPanel === "signatures") void loadCertSigs();
       refresh(t.id);
@@ -1902,6 +1908,30 @@
     setPanel("signatures");
   }
 
+  async function openPdfa(level: PdfaLevel = pdfaState?.level ?? "PDF/A-2b") {
+    if (refuseDocx(active)) return;
+    const v = viewer;
+    if (!v) return;
+    pdfaState = { level, report: pdfaState?.report ?? null, checking: true };
+    if (!sidebarOpen) {
+      sidebarOpen = true;
+      updateSettings({ sidebarOpen: true });
+    }
+    sidebarPanel = "pdfa";
+    try {
+      const report = await pdfaCheck(v.info.doc, level);
+      if (v === viewer) pdfaState = { level, report, checking: false };
+    } catch (e) {
+      if (v === viewer) pdfaState = { level, report: null, checking: false };
+      error = String(e);
+    }
+  }
+
+  function closePdfa() {
+    pdfaState = null;
+    if (sidebarPanel === "pdfa") sidebarPanel = "pages";
+  }
+
   async function openCertSign(field?: string) {
     if (refuseDocx(active)) return;
     const v = active?.viewer;
@@ -2390,11 +2420,11 @@
     updateSettings({ sidebarOpen });
   }
 
-  function setPanel(p: "pages" | "bookmarks" | "comments" | "signatures" | "changes") {
+  function setPanel(p: "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "changes") {
     sidebarPanel = p;
     if (p === "comments") void loadComments();
     else if (p === "signatures") void loadCertSigs();
-    else if (p !== "changes") updateSettings({ sidebarPanel: p });
+    else if (p !== "changes" && p !== "pdfa") updateSettings({ sidebarPanel: p });
   }
 
   function scrollBy(dy: number) {
@@ -3323,6 +3353,9 @@
                   <button class="big" onclick={() => void openCompare()} title={t("cmp.buttonTitle")}>
                     <Icon name="twoPage" />{t("cmp.button")}
                   </button>
+                  <button class="big" onclick={() => void openPdfa()} title={t("pdfa.buttonTitle")}>
+                    <Icon name="archive" />{t("pdfa.button")}
+                  </button>
                 </div>
                 <span class="gname" aria-hidden="true">{t("grp.prepare")}</span>
               </div>
@@ -3610,13 +3643,20 @@
           {viewer}
           {page}
           outline={active.outline}
-          panel={sidebarPanel === "changes" && !compareView ? "pages" : sidebarPanel}
+          panel={sidebarPanel === "changes" && !compareView
+            ? "pages"
+            : sidebarPanel === "pdfa" && !pdfaState
+              ? "pages"
+              : sidebarPanel}
           onpanel={setPanel}
           {comments}
           compare={compareView}
           {certSigs}
           onrefreshsigs={() => void loadCertSigs()}
           oncertsign={(f) => void openCertSign(f)}
+          pdfa={pdfaState}
+          onpdfacheck={(lvl) => void openPdfa(lvl)}
+          onpdfaclose={closePdfa}
           selected={selAnnot?.id ?? null}
           oncomment={showComment}
           editable={!!viewer?.editor}
