@@ -184,6 +184,69 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
                 "issues": issues,
             })
         }
+        "accessibility_check" => {
+            let report = crate::a11y::a11y_check(a.clone(), doc).await?;
+            let categories: Vec<Value> = report
+                .categories
+                .into_iter()
+                .map(|c| {
+                    let rules: Vec<Value> = c
+                        .rules
+                        .into_iter()
+                        .map(|r| {
+                            let findings: Vec<Value> = r
+                                .findings
+                                .into_iter()
+                                .map(|f| {
+                                    let mut o = serde_json::Map::new();
+                                    o.insert("message".into(), Value::from(f.message));
+                                    if let Some(p) = f.page {
+                                        o.insert("page".into(), Value::from(p + 1));
+                                    }
+                                    if let Some(obj) = f.object {
+                                        o.insert("object".into(), Value::from(obj));
+                                    }
+                                    Value::Object(o)
+                                })
+                                .collect();
+                            let mut ro = serde_json::Map::new();
+                            ro.insert("id".into(), Value::from(r.id));
+                            ro.insert("name".into(), Value::from(r.name));
+                            ro.insert("status".into(), Value::from(r.status));
+                            if let Some(fix) = r.fix {
+                                ro.insert("fix".into(), Value::from(fix));
+                            }
+                            if !findings.is_empty() {
+                                ro.insert("findings".into(), Value::Array(findings));
+                            }
+                            Value::Object(ro)
+                        })
+                        .collect();
+                    json!({
+                        "id": c.id,
+                        "label": c.label,
+                        "passed": c.passed,
+                        "failed": c.failed,
+                        "manual": c.manual,
+                        "skipped": c.skipped,
+                        "rules": rules,
+                    })
+                })
+                .collect();
+            let mut res = json!({
+                "passed": report.passed,
+                "failed": report.failed,
+                "manual": report.manual,
+                "skipped": report.skipped,
+                "language": report.language,
+                "display_doc_title": report.display_doc_title,
+                "categories": categories,
+            });
+            if args["html"].as_bool() == Some(true) {
+                res["html"] = Value::from(crate::a11y::report_html(a, doc).await?);
+            }
+            res
+        }
         other => return Err(format!("`{other}` is not a Rust tool")),
     };
     if args["full"].as_bool() != Some(true) {

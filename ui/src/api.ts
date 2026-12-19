@@ -508,6 +508,57 @@ export interface PdfaReport {
 
 export const pdfaCheck = (doc: number, level: PdfaLevel = "PDF/A-2b") =>
   invoke<PdfaReport>("pdfa_check", { doc, level });
+
+// --------------------------------------------------- accessibility checks
+
+export type A11yStatus = "passed" | "failed" | "manual" | "skipped";
+
+export interface A11yFinding {
+  page: number | null;
+  object: string | null;
+  message: string;
+  pattern: string;
+  values: [string, string][];
+}
+
+export interface A11yRule {
+  id: string;
+  category: string;
+  name: string;
+  description: string;
+  explanation: string;
+  status: A11yStatus;
+  fix: "language" | "title" | null;
+  findings: A11yFinding[];
+}
+
+export interface A11yCategory {
+  id: string;
+  label: string;
+  failed: number;
+  manual: number;
+  passed: number;
+  skipped: number;
+  rules: A11yRule[];
+}
+
+export interface A11yReport {
+  passed: number;
+  failed: number;
+  manual: number;
+  skipped: number;
+  language: string | null;
+  display_doc_title: boolean;
+  categories: A11yCategory[];
+}
+
+export const a11yCheck = (doc: number) => invoke<A11yReport>("a11y_check", { doc });
+export const a11yFixLanguage = (doc: number, lang: string) =>
+  invoke<Changed>("a11y_fix_language", { doc, lang });
+export const a11yFixTitle = (doc: number, title: string | null) =>
+  invoke<Changed>("a11y_fix_title", { doc, title });
+export const a11ySaveReport = (doc: number, path: string, lang: string) =>
+  invoke<string>("a11y_save_report", { doc, path, lang });
 export const userName = () => invoke<string>("user_name");
 export const recoveryOffer = (doc: number) => invoke<number | null>("recovery_offer", { doc });
 export const recoveryRestore = (doc: number) => invoke<Changed>("recovery_restore", { doc });

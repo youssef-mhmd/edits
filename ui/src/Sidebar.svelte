@@ -5,7 +5,15 @@
   // Side panel: page thumbnails and the bookmark tree for the active tab.
   import { onDestroy, tick } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import type { AnnotView, BookmarkOp, CertSignature, OutlineItem, PdfaLevel, PdfaReport } from "./api";
+  import type {
+    A11yReport,
+    AnnotView,
+    BookmarkOp,
+    CertSignature,
+    OutlineItem,
+    PdfaLevel,
+    PdfaReport,
+  } from "./api";
   import { lang, t } from "./i18n.svelte";
   import type { Viewer } from "./viewer";
 
@@ -33,9 +41,16 @@
     pdfa: { level: PdfaLevel; report: PdfaReport | null; checking: boolean } | null;
     onpdfacheck: (level: PdfaLevel) => void;
     onpdfaclose: () => void;
+    /** Accessibility checker (M20), shown when open. */
+    a11y: { report: A11yReport | null; checking: boolean; defaultTitle: string } | null;
+    ona11yrefresh: () => void;
+    ona11yreport: () => void;
+    ona11yfixlang: (code: string) => void;
+    ona11yfixtitle: (title: string | null) => void;
+    ona11yclose: () => void;
   }
 
-  type SidePanel = "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "changes";
+  type SidePanel = "pages" | "bookmarks" | "comments" | "signatures" | "pdfa" | "a11y" | "changes";
   let {
     viewer,
     page,
@@ -54,6 +69,12 @@
     pdfa,
     onpdfacheck,
     onpdfaclose,
+    a11y,
+    ona11yrefresh,
+    ona11yreport,
+    ona11yfixlang,
+    ona11yfixtitle,
+    ona11yclose,
   }: Props = $props();
   const tabList = $derived([
     ["pages", "pages", t("side.pages")],
@@ -61,6 +82,7 @@
     ["bookmarks", "bookmark", t("side.bookmarks")],
     ["signatures", "seal", t("csig.panel")],
     ...(pdfa ? [["pdfa", "archive", t("pdfa.panel")]] : []),
+    ...(a11y ? [["a11y", "accessibility", t("a11y.panel")]] : []),
     ...(compare ? [["changes", "twoPage", t("cmp.panel")]] : []),
   ] as [SidePanel, string, string][]);
 
@@ -378,6 +400,21 @@
     </div>
   {:else if panel === "changes" && compare}
     {#await import("./ComparePanel.svelte") then m}<m.default {...compare} />{/await}
+  {:else if panel === "a11y" && a11y}
+    {#await import("./A11yPanel.svelte") then m}
+      <m.default
+        report={a11y.report}
+        checking={a11y.checking}
+        {editable}
+        defaultTitle={a11y.defaultTitle}
+        onrefresh={ona11yrefresh}
+        onreport={ona11yreport}
+        onfixlang={ona11yfixlang}
+        onfixtitle={ona11yfixtitle}
+        ongoto={(p) => viewer.navigate(p)}
+        onclose={ona11yclose}
+      />
+    {/await}
   {:else if panel === "pdfa" && pdfa}
     {#await import("./PdfaPanel.svelte") then m}
       <m.default

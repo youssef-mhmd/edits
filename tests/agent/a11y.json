@@ -1,0 +1,7 @@
+[
+  {"call": "open", "args": {"path": "${repo}/corpus/files/word/ar-report-arial.pdf", "silent": true}, "save": "ar"},
+  {"call": "accessibility_check", "args": {"tab": "${ar.tab}", "html": true}, "save": "r"},
+  {"assert": "saved.r.categories.length === 7 && saved.r.passed + saved.r.failed + saved.r.manual + saved.r.skipped === 32", "label": "32 rules in 7 categories"},
+  {"assert": "typeof saved.r.html === 'string' && saved.r.html.includes('<!doctype html>') && saved.r.html.includes('Accessibility Report')", "label": "HTML report included"},
+  {"assert": "saved.r.categories.flatMap((c) => c.rules).some((x) => x.id === 'character-encoding' && x.status === 'passed')", "label": "Arabic Word export has reliable character encoding"}
+]

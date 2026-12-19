@@ -22,7 +22,7 @@ Apache-2.0. Licence text: licenses/paddleocr.txt. Details: licenses/ocr-models.t
 ONNX Runtime 1.31.1 (https://onnxruntime.ai): MIT, copyright Microsoft Corporation.
 Licence and notices: licenses/onnxruntime.txt, licenses/onnxruntime-ThirdPartyNotices.txt.
 
-Rust crates (664):
+Rust crates (665):
   adler2 2.0.1  0BSD OR MIT OR Apache-2.0
   aes 0.9.2  MIT OR Apache-2.0
   aho-corasick 1.1.5  Unlicense OR MIT
@@ -347,6 +347,7 @@ Rust crates (664):
   pbkdf2 0.13.0  MIT OR Apache-2.0
   pdf-writer 0.14.0  MIT OR Apache-2.0
   pdf-writer 0.15.0  MIT OR Apache-2.0
+  pdfcraft-a11y 0.23.1  MIT OR Apache-2.0
   pdfcraft-annot 0.23.1  MIT OR Apache-2.0
   pdfcraft-compare 0.23.1  MIT OR Apache-2.0
   pdfcraft-content 0.23.1  MIT OR Apache-2.0
