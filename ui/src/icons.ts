@@ -126,6 +126,7 @@ const BODY: Record<string, string> = {
   orientation:
     '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 6.5H16L20.5 11V18.5H3.5Z"/><path d="M16 6.5V11H20.5"/></g>',
   lock: '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M5.5 10.5H18.5V20.5H5.5Z"/><path d="M8.5 10.5V7.5A3.5 3.5 0 0 1 15.5 7.5V10.5"/><path d="M12 14V17"/></g>',
+  seal: '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><circle cx="12" cy="9.5" r="5.5"/><path d="M9.5 9.5L11.25 11.25L14.75 7.75"/><path d="M8.5 14L7 21L12 18.5L17 21L15.5 14"/></g>',
   redact:
     '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 6.5H20.5"/><path d="M3.5 10H20.5V14H3.5Z" fill="currentColor" stroke="none"/><path d="M3.5 17.5H13"/></g>',
   applyRedact:

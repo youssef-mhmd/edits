@@ -8,11 +8,13 @@
 
   interface Props {
     info: SecurityInfo;
+    /** True when the document holds certificate signatures that rewriting will break (M18). */
+    signed?: boolean;
     /** Saves with the protection; resolves with an error message, or null. */
-    onapply: (p: Protection) => Promise<string | null>;
+    onapply: (p: Protection, allowBreakSignatures: boolean) => Promise<string | null>;
     onclose: () => void;
   }
-  let { info, onapply, onclose }: Props = $props();
+  let { info, signed = false, onapply, onclose }: Props = $props();
 
   const PERMS: [keyof Permissions, string][] = [
     ["print", "prot.print"],
@@ -34,6 +36,7 @@
   let owner2 = $state("");
   let perms: Permissions = $state({ ...start.permissions });
   let show = $state(false);
+  let breakOk = $state(false);
   let busy = $state(false);
   let error = $state("");
 
@@ -50,7 +53,7 @@
   async function apply(p: Protection) {
     busy = true;
     error = "";
-    const e = await onapply(p);
+    const e = await onapply(p, breakOk);
     busy = false;
     if (e) error = e;
     else onclose();
@@ -79,12 +82,16 @@
 <Dialog
   title={t("prot.title")}
   ok={start.encrypted ? t("prot.change") : t("prot.ok")}
-  canOk={!problem}
+  canOk={!problem && (!signed || breakOk)}
   {busy}
   error={error || (user || owner ? problem : "")}
   onok={ok}
   oncancel={onclose}
 >
+  {#if signed}
+    <p class="sig-warn" role="alert">{t("csig.breakWarn")}</p>
+    <label><input type="checkbox" bind:checked={breakOk} />{t("csig.breakConfirm")}</label>
+  {/if}
   {#if start.encrypted}
     <p class="note state" role="status">
       {start.password
@@ -142,7 +149,11 @@
   <p class="note">{t("prot.note")}</p>
   {#snippet extra()}
     {#if start.encrypted}
-      <button type="button" disabled={busy} onclick={() => void apply({ kind: "remove" })}>
+      <button
+        type="button"
+        disabled={busy || (signed && !breakOk)}
+        onclick={() => void apply({ kind: "remove" })}
+      >
         {t("prot.remove")}
       </button>
     {/if}
@@ -150,6 +161,14 @@
 </Dialog>
 
 <style>
+  .sig-warn {
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--error);
+    border-radius: var(--r-control);
+    color: var(--error);
+    font-size: 12px;
+  }
   .pw {
     display: grid;
     gap: 8px;

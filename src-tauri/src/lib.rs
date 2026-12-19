@@ -20,6 +20,7 @@ mod ocr;
 mod pages;
 #[cfg(windows)]
 mod shm;
+mod sign;
 mod state;
 mod text;
 mod textedit;
@@ -326,6 +327,9 @@ pub fn run() {
             export::export_cancel,
             compare::compare_files,
             compare::compare_cancel,
+            sign::signatures_check,
+            sign::doc_is_signed,
+            sign::sign_certificate,
             state::load_signatures,
             state::save_signatures,
             state::picture_data_url,

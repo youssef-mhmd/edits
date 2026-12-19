@@ -149,6 +149,13 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
         "properties" => json_of(&crate::document::doc_properties(a, doc).await?)?,
         "hidden_data" => json_of(&crate::document::hidden_data(a, doc).await?)?,
         "security" => json_of(&crate::document::security_info(a, doc).await?)?,
+        "signatures_check" => {
+            let list = crate::sign::signatures_check(a, doc).await?;
+            let signed_count = list.iter().filter(|s| s.signed).count();
+            let mut v = json_of(&list)?;
+            to_points(&mut v, &sizes, None);
+            json!({"count": list.len(), "signed_count": signed_count, "signatures": v})
+        }
         other => return Err(format!("`{other}` is not a Rust tool")),
     };
     if args["full"].as_bool() != Some(true) {

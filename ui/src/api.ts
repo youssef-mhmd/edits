@@ -334,8 +334,12 @@ export interface SecurityInfo {
 export type Protection =
   { kind: "remove" } | { kind: "set"; user: string; owner: string; permissions: Permissions };
 export const securityInfo = (doc: number) => invoke<SecurityInfo>("security_info", { doc });
-export const protectDoc = (doc: number, protection: Protection, path: string | null = null) =>
-  invoke<Saved>("protect_doc", { doc, path, protection });
+export const protectDoc = (
+  doc: number,
+  protection: Protection,
+  path: string | null = null,
+  allowBreakSignatures = false,
+) => invoke<Saved>("protect_doc", { doc, path, protection, allowBreakSignatures });
 /** What applying redaction marks took out. */
 export interface Redacted {
   marks: number;
@@ -346,8 +350,8 @@ export interface Redacted {
   annots: number;
   fields: number;
 }
-export const redactApply = (doc: number, path: string | null = null) =>
-  invoke<Saved & { redacted: Redacted }>("redact_apply", { doc, path });
+export const redactApply = (doc: number, path: string | null = null, allowBreakSignatures = false) =>
+  invoke<Saved & { redacted: Redacted }>("redact_apply", { doc, path, allowBreakSignatures });
 /** Title, author, subject and keywords: what a reader can change. */
 export interface Properties {
   title: string;
@@ -381,8 +385,12 @@ export type Cleaned = { metadata: number; attachments: number; scripts: number; 
 export const docProperties = (doc: number) => invoke<DocProperties>("doc_properties", { doc });
 export const propsSet = (doc: number, props: Properties) => invoke<Changed>("props_set", { doc, props });
 export const hiddenData = (doc: number) => invoke<HiddenData>("hidden_data", { doc });
-export const cleanDoc = (doc: number, clean: Clean, path: string | null = null) =>
-  invoke<Saved & { cleaned: Cleaned }>("clean_doc", { doc, path, clean });
+export const cleanDoc = (
+  doc: number,
+  clean: Clean,
+  path: string | null = null,
+  allowBreakSignatures = false,
+) => invoke<Saved & { cleaned: Cleaned }>("clean_doc", { doc, path, clean, allowBreakSignatures });
 export interface ExportOptions {
   format: "png" | "jpeg" | "txt";
   /** Page indexes; empty for all. */
@@ -410,8 +418,65 @@ export interface Compressed {
   pictures: number;
   streams: number;
 }
-export const compressDoc = (doc: number, level: CompressLevel, path: string | null = null) =>
-  invoke<Saved & { compressed: Compressed }>("compress_doc", { doc, path, level });
+export const compressDoc = (
+  doc: number,
+  level: CompressLevel,
+  path: string | null = null,
+  allowBreakSignatures = false,
+) => invoke<Saved & { compressed: Compressed }>("compress_doc", { doc, path, level, allowBreakSignatures });
+
+// ------------------------------------------------- certificate signatures
+
+export interface CertSignature {
+  field: string;
+  signed: boolean;
+  read_only: boolean;
+  page: number | null;
+  rect: [number, number, number, number] | null;
+  visible: boolean;
+  signer: string | null;
+  issuer: string | null;
+  date: string | null;
+  reason: string | null;
+  location: string | null;
+  status: "valid" | "unknown" | "invalid" | "unsigned";
+  intact: boolean;
+  whole: boolean;
+  changes: string[];
+  changes_allowed: boolean;
+  certify: number | null;
+  doc_timestamp: boolean;
+  timestamp: boolean;
+  revision: number;
+  algorithm: string | null;
+  details: string[];
+}
+
+export interface SignCertRequest {
+  cert_path: string;
+  password: string;
+  field?: string | null;
+  page?: number | null;
+  rect?: [number, number, number, number] | null;
+  reason?: string | null;
+  location?: string | null;
+  contact?: string | null;
+  graphic_data?: string | null;
+  graphic_path?: string | null;
+  path?: string | null;
+  certify?: number | null;
+}
+
+export interface SignSaved extends Saved {
+  field: string;
+  signer: string;
+  left_out: boolean;
+}
+
+export const signaturesCheck = (doc: number) => invoke<CertSignature[]>("signatures_check", { doc });
+export const docIsSigned = (doc: number) => invoke<boolean>("doc_is_signed", { doc });
+export const signCertificate = (doc: number, request: SignCertRequest) =>
+  invoke<SignSaved>("sign_certificate", { doc, request });
 export const userName = () => invoke<string>("user_name");
 export const recoveryOffer = (doc: number) => invoke<number | null>("recovery_offer", { doc });
 export const recoveryRestore = (doc: number) => invoke<Changed>("recovery_restore", { doc });

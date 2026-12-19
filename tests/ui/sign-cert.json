@@ -1,0 +1,71 @@
+[
+  {
+    "eval": "window.__btn = (label) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label); __viewer.setZoom(1); __viewer.goToPage(0);",
+    "wait": 1200
+  },
+  {
+    "eval": "__btn('Document').click()",
+    "wait": 200,
+    "log": "[!!__btn('Certify…'), !!__btn('Signatures')]",
+    "expect": [true, true]
+  },
+  {
+    "eval": "__btn('Signatures').click()",
+    "wait": 800,
+    "log": "[!!document.querySelector('.sig-panel'), document.querySelectorAll('.sig-card').length, document.querySelector('.sig-panel')?.textContent.includes('Alice Example'), document.querySelector('.sig-panel')?.textContent.includes('Bob Example')]",
+    "expect": [true, 2, true, true],
+    "shot": "sign-cert-1-panel"
+  },
+  {
+    "eval": "__btn('Protect…').click()",
+    "wait": 500,
+    "log": "[!!document.querySelector('.sig-warn'), document.querySelector('[role=dialog] button.primary')?.disabled]",
+    "expect": [true, true],
+    "shot": "sign-cert-2-protect-warn"
+  },
+  {
+    "eval": "__btn('Cancel').click()",
+    "wait": 200
+  },
+  {
+    "eval": "__btn('Remove hidden data…').click()",
+    "wait": 500,
+    "log": "[!!document.querySelector('.sig-warn'), document.querySelector('[role=dialog] button.primary')?.disabled]",
+    "expect": [true, true]
+  },
+  {
+    "eval": "__btn('Cancel').click()",
+    "wait": 200
+  },
+  {
+    "eval": "__btn('Compress…').click()",
+    "wait": 500,
+    "log": "[!!document.querySelector('.sig-warn'), document.querySelector('[role=dialog] button.primary')?.disabled]",
+    "expect": [true, true]
+  },
+  {
+    "eval": "__btn('Cancel').click()",
+    "wait": 200
+  },
+  {
+    "eval": "__btn('Apply redactions').click()",
+    "wait": 500,
+    "log": "[!!document.querySelector('.sig-warn'), document.querySelector('[role=dialog] button.primary')?.disabled]",
+    "expect": [true, true]
+  },
+  {
+    "eval": "__btn('Cancel').click()",
+    "wait": 200
+  },
+  {
+    "eval": "__btn('Certify…').click()",
+    "wait": 500,
+    "log": "[!!document.querySelector('#sig-cert-path'), !!document.querySelector('#sig-cert-pw')]",
+    "expect": [true, true],
+    "shot": "sign-cert-3-dialog"
+  },
+  {
+    "eval": "__btn('Cancel').click()",
+    "wait": 200
+  }
+]

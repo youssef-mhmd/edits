@@ -35,8 +35,9 @@ This product includes third-party software:
   licenses/wordcraft-APACHE.txt.
 - PdfCraft (https://github.com/storytold/pdfcraft), MIT OR Apache-2.0,
   copyright 2026 ArtCraft Team and the PdfCraft contributors: comparing two
-  documents word by word (pdfcraft-compare) and its PDF object layer
-  (pdfcraft-cos, with craft-libs' craft-pdf). Licences:
+  documents word by word (pdfcraft-compare), its PDF object layer
+  (pdfcraft-cos, with craft-libs' craft-pdf) and certificate signatures
+  (pdfcraft-sign, with aws-lc-rs for RSA private-key operations). Licences:
   licenses/pdfcraft-MIT.txt, licenses/pdfcraft-APACHE.txt.
 - This software is based in part on the work of the Independent JPEG Group
   (through jpeg-encoder, used by WordCraft).

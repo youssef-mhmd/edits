@@ -19,12 +19,20 @@ use edits_edit::Session;
 pub use pdfcraft_cos as cos;
 use pdfcraft_cos::{CosError, Document, ObjRef, Object};
 
+pub mod sign;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("could not read the file: {0}")]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Cos(#[from] CosError),
+    #[error(transparent)]
+    Edit(#[from] edits_edit::EditError),
+    #[error("the password is incorrect")]
+    WrongPassword,
+    #[error("{0}")]
+    Sign(String),
     #[error("PdfCraft's reader failed on this file")]
     Panicked,
 }
