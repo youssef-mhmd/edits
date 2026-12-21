@@ -730,7 +730,9 @@
       pwPrompt = null;
       password = "";
       const { id, v } = await addPdfTab(realPath, info);
-      return (await xfaFollow(id, v, pw)) ?? v;
+      // A dynamic XFA form is swapped for its copy later, off the first page's path.
+      void xfaFollow(id, v, pw, 400).catch(() => {});
+      return v;
     } catch (e) {
       if (needsPassword(e)) {
         pwPrompt = { path, wrong: pw !== null };
@@ -749,13 +751,15 @@
    * page is up, it is laid out as a copy and the tab shows the copy. The
    * new viewer, or null when the file is not such a form.
    */
-  async function xfaFollow(tabId: number, v: Viewer, pw: string | null): Promise<Viewer | null> {
-    // After the first page is drawn, so other files open as fast as before.
-    // (Frames stop while the window is minimised: an agent's open must not wait on them.)
-    await new Promise((r) => {
-      requestAnimationFrame(() => requestAnimationFrame(r));
-      setTimeout(r, 250);
-    });
+  async function xfaFollow(
+    tabId: number,
+    v: Viewer,
+    pw: string | null,
+    wait: number,
+  ): Promise<Viewer | null> {
+    // `wait` ms: after the first pages are drawn (as form fields), so other
+    // files open as fast as before. Agents wait for the answer, with no delay.
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     let x: XfaOpened | null;
     // Other files answer at once; a form being laid out says so.
     let converting: typeof notice = null;
@@ -1337,7 +1341,7 @@
       }
       const { id, v } = await addPdfTab(realPath, info);
       // A dynamic XFA form is answered as its converted copy (M25).
-      await xfaFollow(id, v, pw);
+      await xfaFollow(id, v, pw, 0);
       return id;
     },
     async newDocument(path, size, pages, margins) {
