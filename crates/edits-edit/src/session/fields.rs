@@ -22,6 +22,26 @@ pub(super) struct FieldEntry {
     pub versions: Vec<FieldValue>,
     pub cur: usize,
     pub saved: usize,
+    /// The text each version shows when a Format script gave one (M24),
+    /// by version; missing entries show the value.
+    #[serde(default)]
+    pub shown: Vec<Option<String>>,
+}
+
+impl FieldEntry {
+    /// The shown text of the version in effect.
+    pub fn shown_now(&self) -> Option<&String> {
+        self.shown.get(self.cur).and_then(Option::as_ref)
+    }
+}
+
+/// A field's new value and the text it shows (M24: a Format script's
+/// result), for `Session::set_fields`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldSet {
+    pub id: Ref,
+    pub value: FieldValue,
+    pub shown: Option<String>,
 }
 
 /// A widget as the interface sees it: its page now and its box in user space.
@@ -40,6 +60,8 @@ pub struct FieldView {
     #[serde(flatten)]
     pub field: Field,
     pub views: Vec<WidgetView>,
+    /// What the field shows when a Format script gave it (M24).
+    pub shown: Option<String>,
 }
 
 /// Padding inside a field's box, in points.
@@ -63,8 +85,10 @@ impl Session {
         let base = self.base_fields()?.clone();
         let mut out = Vec::new();
         for mut f in base {
+            let mut shown = None;
             if let Some(e) = self.field_values.get(&f.obj) {
                 f.value = e.versions[e.cur].clone();
+                shown = e.shown_now().cloned();
             }
             let views: Vec<WidgetView> = f
                 .widgets
@@ -77,7 +101,7 @@ impl Session {
             if views.is_empty() {
                 continue;
             }
-            out.push(FieldView { id: f.obj, field: f, views });
+            out.push(FieldView { id: f.obj, field: f, views, shown });
         }
         Ok(out)
     }
@@ -93,23 +117,77 @@ impl Session {
         if field.read_only {
             return Err(EditError::Pages("this field cannot be changed".into()));
         }
-        let value = normalise(&field, value)?;
-        let now = self.field_values.get(&id).map_or(&field.value, |e| &e.versions[e.cur]);
-        if *now == value {
-            return Ok(Vec::new());
+        self.set_fields(vec![FieldSet { id, value, shown: None }])
+    }
+
+    /// Sets several fields' values and shown texts as one undo step with one
+    /// rebuild (M24: a commit and the calculations it caused). Read-only
+    /// fields take values here: calculated totals usually are. Returns the
+    /// pages to draw again.
+    pub fn set_fields(&mut self, sets: Vec<FieldSet>) -> Result<Vec<u32>, EditError> {
+        let base = self.base_fields()?.clone();
+        let mut pending = Vec::new();
+        for set in sets {
+            let field =
+                base.iter().find(|f| f.obj == set.id).ok_or_else(|| EditError::Pages("that field is gone".into()))?;
+            pending.push((field, normalise(field, set.value)?, set.shown));
         }
-        let e = self.field_values.entry(id).or_insert_with(|| FieldEntry {
-            versions: vec![field.value.clone()],
-            cur: 0,
-            saved: 0,
-        });
-        let from = e.cur;
-        e.versions.push(value);
-        e.cur = e.versions.len() - 1;
-        let to = e.cur;
-        self.push(Command::Field { obj: id, from, to });
+        let own_group = self.group.is_none();
+        if own_group {
+            self.begin_group();
+        }
+        let mut pages = Vec::new();
+        for (field, value, shown) in pending {
+            let id = field.obj;
+            let (now, now_shown) = match self.field_values.get(&id) {
+                Some(e) => (&e.versions[e.cur], e.shown_now()),
+                None => (&field.value, None),
+            };
+            if *now == value && now_shown == shown.as_ref() {
+                continue;
+            }
+            let e = self.field_values.entry(id).or_insert_with(|| FieldEntry {
+                versions: vec![field.value.clone()],
+                cur: 0,
+                saved: 0,
+                shown: Vec::new(),
+            });
+            let from = e.cur;
+            e.versions.push(value);
+            e.cur = e.versions.len() - 1;
+            e.shown.resize(e.cur, None);
+            e.shown.push(shown);
+            let to = e.cur;
+            self.push(Command::Field { obj: id, from, to });
+            pages.extend(self.field_pages(id));
+        }
+        if own_group {
+            self.end_group(true)?;
+        }
+        if pages.is_empty() {
+            return Ok(pages);
+        }
         self.rebuild()?;
-        Ok(self.field_pages(id))
+        pages.sort_unstable();
+        pages.dedup();
+        Ok(pages)
+    }
+
+    /// Resets the named fields (exactly, or a field under one: "a" resets
+    /// "a.b"), or every field when `names` is empty, to their defaults
+    /// (/DV), as one undo step.
+    pub fn reset_fields(&mut self, names: &[String]) -> Result<Vec<u32>, EditError> {
+        let named = |n: &str| {
+            names.is_empty()
+                || names.iter().any(|m| n == m || n.strip_prefix(m.as_str()).is_some_and(|r| r.starts_with('.')))
+        };
+        let sets: Vec<FieldSet> = self
+            .base_fields()?
+            .iter()
+            .filter(|f| named(&f.name) && !matches!(f.kind, FieldKind::Button | FieldKind::Other))
+            .map(|f| FieldSet { id: f.obj, value: f.default.clone(), shown: None })
+            .collect();
+        self.set_fields(sets)
     }
 
     /// The pages (indexes now) a field's widgets are on.
@@ -136,6 +214,7 @@ impl Session {
     ) -> Result<(), PdfError> {
         let mut changed: BTreeMap<Ref, &FieldValue> =
             self.field_values.iter().filter(|(_, e)| e.cur != e.saved).map(|(r, e)| (*r, &e.versions[e.cur])).collect();
+        let shown_of = |r: Ref| self.field_values.get(&r).and_then(|e| e.shown_now()).map(String::as_str);
         // Flattening needs a drawing of every filled field: those the file
         // left for readers to draw (no appearance) get one from edits.
         let read;
@@ -222,7 +301,7 @@ impl Session {
                         }
                     }
                     (FieldKind::Text | FieldKind::Combo | FieldKind::List, v) => {
-                        drawn.push((w.obj, f, self.appearance_of(f, w, v, wd)));
+                        drawn.push((w.obj, f, self.appearance_of(f, w, v, shown_of(f.obj), wd)));
                     }
                     _ => {}
                 }
@@ -290,7 +369,14 @@ impl Session {
     }
 
     /// How a text field, combo box or list widget shows `value`.
-    fn appearance_of(&self, f: &Field, w: &crate::forms::Widget, value: &FieldValue, wd: &Dict) -> Appearance {
+    fn appearance_of(
+        &self,
+        f: &Field,
+        w: &crate::forms::Widget,
+        value: &FieldValue,
+        shown_text: Option<&str>,
+        wd: &Dict,
+    ) -> Appearance {
         let (rw, rh) = (w.rect[2] - w.rect[0], w.rect[3] - w.rect[1]);
         let (bw, bh) = if w.turn % 2 == 1 { (rh, rw) } else { (rw, rh) };
         let matrix = match w.turn {
@@ -331,6 +417,7 @@ impl Session {
             (_, v) => {
                 let s = match v {
                     FieldValue::Text(t) if f.password => "*".repeat(t.chars().count()),
+                    FieldValue::Text(_) if shown_text.is_some() => shown_text.unwrap_or_default().to_string(),
                     FieldValue::Text(t) => t.clone(),
                     FieldValue::Choice(c) => c.first().map(|v| shown(v)).unwrap_or_default(),
                     FieldValue::State(_) => String::new(),
@@ -678,5 +765,117 @@ mod tests {
         assert_eq!(s.fields().unwrap().len(), 5);
         let (_, fields) = reread(&s);
         assert_eq!(fields.len(), 5);
+    }
+    fn script_session() -> Session {
+        let dir = std::env::temp_dir().join(format!("edits-fields-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("scripts-{}.pdf", rand_name()));
+        std::fs::write(&p, crate::fixtures::script_form_pdf()).unwrap();
+        Session::open(&p).unwrap()
+    }
+
+    fn id_of(s: &mut Session, name: &str) -> Ref {
+        s.fields().unwrap().iter().find(|f| f.field.name == name).unwrap().field.obj
+    }
+
+    /// The normal appearance stream of the field's first widget.
+    fn appearance(s: &Session, name: &str) -> Vec<u8> {
+        let (f, fields) = reread(s);
+        let field = fields.iter().find(|x| x.name == name).unwrap();
+        let w = f.get(field.widgets[0].obj).unwrap();
+        let ap = f.resolve(w.as_dict().unwrap().get(b"AP").unwrap()).unwrap();
+        let Obj::Stream(_, data) = f.resolve(ap.as_dict().unwrap().get(b"N").unwrap()).unwrap() else { panic!() };
+        data
+    }
+
+    #[test]
+    fn shown_text_is_drawn_and_kept() {
+        let mut s = script_session();
+        let qty = id_of(&mut s, "qty");
+        s.set_fields(vec![FieldSet {
+            id: qty,
+            value: FieldValue::Text("1234.5".into()),
+            shown: Some("1,234.50".into()),
+        }])
+        .unwrap();
+        let view = s.fields().unwrap().into_iter().find(|f| f.field.obj == qty).unwrap();
+        assert_eq!(view.field.value, FieldValue::Text("1234.5".into()));
+        assert_eq!(view.shown.as_deref(), Some("1,234.50"));
+        let (_, fields) = reread(&s);
+        assert_eq!(fields.iter().find(|f| f.name == "qty").unwrap().value, FieldValue::Text("1234.5".into()));
+        // Drawn as the shown text is drawn when it is the value.
+        let mut plain = script_session();
+        let qty2 = id_of(&mut plain, "qty");
+        plain.set_field(qty2, FieldValue::Text("1,234.50".into())).unwrap();
+        assert_eq!(appearance(&s, "qty"), appearance(&plain, "qty"));
+    }
+
+    #[test]
+    fn commit_is_one_undo_step() {
+        let mut s = script_session();
+        let [qty, price, total] = ["qty", "price", "total"].map(|n| id_of(&mut s, n));
+        s.set_field(qty, FieldValue::Text("1".into())).unwrap();
+        let sets = vec![
+            FieldSet { id: qty, value: FieldValue::Text("2".into()), shown: Some("2".into()) },
+            FieldSet { id: price, value: FieldValue::Text("3".into()), shown: Some("$3.00".into()) },
+            FieldSet { id: total, value: FieldValue::Text("5".into()), shown: Some("$5.00".into()) },
+        ];
+        s.set_fields(sets).unwrap();
+        s.undo().unwrap();
+        let now: Vec<(FieldValue, Option<String>)> = s
+            .fields()
+            .unwrap()
+            .into_iter()
+            .filter(|f| [qty, price, total].contains(&f.field.obj))
+            .map(|f| (f.field.value, f.shown))
+            .collect();
+        assert_eq!(
+            now,
+            [
+                (FieldValue::Text("1".into()), None),
+                (FieldValue::Text(String::new()), None),
+                (FieldValue::Text(String::new()), None)
+            ]
+        );
+        s.redo().unwrap();
+        let total_now = s.fields().unwrap().into_iter().find(|f| f.field.obj == total).unwrap();
+        assert_eq!(total_now.shown.as_deref(), Some("$5.00"));
+    }
+
+    #[test]
+    fn read_only_fields_take_calculated_values() {
+        let mut s = script_session();
+        let total = id_of(&mut s, "total");
+        assert!(s.set_field(total, FieldValue::Text("9".into())).is_err());
+        s.set_fields(vec![FieldSet { id: total, value: FieldValue::Text("9".into()), shown: None }]).unwrap();
+        let (_, fields) = reread(&s);
+        assert_eq!(fields.iter().find(|f| f.name == "total").unwrap().value, FieldValue::Text("9".into()));
+    }
+
+    #[test]
+    fn reset_goes_to_defaults() {
+        let mut s = script_session();
+        let [qty, price, name] = ["qty", "price", "name"].map(|n| id_of(&mut s, n));
+        for id in [qty, price, name] {
+            s.set_field(id, FieldValue::Text("7".into())).unwrap();
+        }
+        s.reset_fields(&["qty".to_string(), "price".to_string()]).unwrap();
+        let value =
+            |s: &mut Session, id| s.fields().unwrap().into_iter().find(|f| f.field.obj == id).unwrap().field.value;
+        assert_eq!(value(&mut s, qty), FieldValue::Text(String::new()));
+        assert_eq!(value(&mut s, price), FieldValue::Text("5".into()));
+        assert_eq!(value(&mut s, name), FieldValue::Text("7".into()), "not named");
+        s.reset_fields(&[]).unwrap();
+        assert_eq!(value(&mut s, name), FieldValue::Text(String::new()));
+        s.undo().unwrap();
+        s.undo().unwrap();
+        assert_eq!(value(&mut s, qty), FieldValue::Text("7".into()), "each reset one step");
+    }
+
+    #[test]
+    fn old_recovery_loads() {
+        let e: FieldEntry =
+            serde_json::from_str(r#"{"versions":[{"type":"text","value":"a"}],"cur":0,"saved":0}"#).unwrap();
+        assert!(e.shown.is_empty());
     }
 }
