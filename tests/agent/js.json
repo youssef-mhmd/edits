@@ -22,5 +22,5 @@
   {"call": "fields", "args": {"tab": "${a.tab}"}, "expect": {"json": {"$lacks": "1237.5"}}},
   {"call": "undo", "args": {"tab": "${a.tab}"}},
   {"call": "fields", "args": {"tab": "${a.tab}"}, "expect": {"json": {"$contains": "1236.5"}}},
-  {"call": "close", "args": {"tab": "${a.tab}"}}
+  {"call": "close", "args": {"tab": "${a.tab}", "discard": true}}
 ]
