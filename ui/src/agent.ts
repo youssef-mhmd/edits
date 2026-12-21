@@ -12,6 +12,7 @@ import { documentTools } from "./agent-docs";
 import { documentTabTools } from "./agent-document";
 import { docxRefusal, docxTools } from "./agent-docx";
 import { formTools } from "./agent-forms";
+import { measureTools } from "./agent-measure";
 import { pageTools } from "./agent-pages";
 import { writerTools } from "./agent-writer";
 import { AgentError, type AgentHost, type Args, type Ctx, type Gate, type Handler } from "./agent-util";
@@ -49,6 +50,7 @@ function handlersFor(h: AgentHost): Record<string, Handler> {
     ...formTools(h),
     ...contentTools(h),
     ...documentTabTools(h),
+    ...measureTools(h),
     ...writerTools(h),
     ...docxTools(h),
     batch: (a, ctx) => batch(h, a, ctx),
@@ -71,6 +73,7 @@ export const BATCHABLE = [
   "bookmark_edit",
   "properties_set",
   "sign",
+  "measure",
 ];
 const MAX_BATCH = 100;
 

@@ -488,7 +488,11 @@
               <button class="comment" class:current={c.id === selected} onclick={() => oncomment(c)}>
                 <span class="c-head">
                   <span class="dot" style:background={css(c.color)}></span>
-                  <span class="c-kind">{t(`kind.${c.kind}` as "kind.other")}</span>
+                  <span class="c-kind">
+                    {c.measure
+                      ? t(`measure.${c.measure}` as "measure.area")
+                      : t(`kind.${c.kind}` as "kind.other")}
+                  </span>
                   <span class="c-page">{t("side.page", { n: c.page + 1 })}</span>
                 </span>
                 {#if c.contents}<span class="c-text" dir="auto">{c.contents}</span>{/if}

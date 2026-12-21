@@ -40,8 +40,9 @@ This product includes third-party software:
   (pdfcraft-sign, with aws-lc-rs for RSA private-key operations), PDF/A
   checks (pdfcraft-preflight), accessibility checks (pdfcraft-a11y),
   export to Word, HTML, RTF and Markdown (pdfcraft-export), comment and
-  form data exchange (pdfcraft-xfdf) and redaction auditing
-  (pdfcraft-audit).
+  form data exchange (pdfcraft-xfdf), redaction auditing
+  (pdfcraft-audit) and measuring scales, readings and snapping
+  (pdfcraft-measure).
   Licences: licenses/pdfcraft-MIT.txt, licenses/pdfcraft-APACHE.txt.
 - This software is based in part on the work of the Independent JPEG Group
   (through jpeg-encoder, used by WordCraft).

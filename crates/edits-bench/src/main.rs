@@ -26,6 +26,8 @@
 //! edits-bench content-check [DIR]                the content model (text, images, paths) against PDFium
 //! edits-bench pdf-check [DIR]                    edits' own PDF reader and update writer on every file
 //! edits-bench craft-check [DIR]                  PdfCraft's object layer on every file, with an unsaved edit (M17)
+//! edits-bench measure-fixtures [DIR]             plans to measure on, in corpus/files/measure (M23)
+//! edits-bench measure-check [DIR [CORPUS]]       readings, snapping, saved measurements and scales; lines on every corpus file (M23)
 //! edits-bench sign-check [OUT_DIR]               certificate signatures: RSA + ECDSA test certs, incremental sign, tamper (M18)
 //! edits-bench pdfa-check [DIR]                   PDF/A-2b and PDF/A-3b checks across the corpus (M19)
 //! edits-bench a11y-check [DIR]                   accessibility 32-rule check across the corpus + Arabic Word export (M20)
@@ -54,6 +56,7 @@ mod docx;
 mod export_check;
 mod forms_check;
 mod group_check;
+mod measure_check;
 mod ocr;
 mod pdfa_check;
 mod protect;
@@ -272,6 +275,13 @@ fn main() -> ExitCode {
             export_check::run(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/word")))
         }
         "xfdf-check" => xfdf_check::run(&dir_arg(&args)),
+        "measure-fixtures" => {
+            measure_check::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(measure_check::default_dir))
+        }
+        "measure-check" => measure_check::check(
+            &args.first().map(PathBuf::from).unwrap_or_else(measure_check::default_dir),
+            &args.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CORPUS)),
+        ),
         "audit-check" => audit_check::run(&dir_arg(&args)),
         "docx-fixtures" => {
             docx::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
@@ -293,6 +303,10 @@ fn main() -> ExitCode {
         "craft-file" => match args.first() {
             Some(f) => craft::file(&PathBuf::from(f)),
             None => Err("craft-file needs a FILE".into()),
+        },
+        "measure-file" => match args.first() {
+            Some(f) => measure_check::file(&PathBuf::from(f)),
+            None => Err("measure-file needs a FILE".into()),
         },
         "pdfa-file" => match args.first() {
             Some(f) => pdfa_check::file(&PathBuf::from(f)),

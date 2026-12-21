@@ -18,6 +18,10 @@ pub enum Kind {
     Squiggly,
     Ink,
     Line,
+    /// Connected lines (a perimeter measurement, M23).
+    PolyLine,
+    /// A closed shape (an area measurement, M23).
+    Polygon,
     Square,
     Circle,
     /// A sticky note: an icon with text that opens on demand.
@@ -43,6 +47,8 @@ impl Kind {
             Kind::Squiggly => "Squiggly",
             Kind::Ink => "Ink",
             Kind::Line => "Line",
+            Kind::PolyLine => "PolyLine",
+            Kind::Polygon => "Polygon",
             Kind::Square => "Square",
             Kind::Circle => "Circle",
             Kind::Note => "Text",
@@ -61,6 +67,8 @@ impl Kind {
             b"Squiggly" => Kind::Squiggly,
             b"Ink" => Kind::Ink,
             b"Line" => Kind::Line,
+            b"PolyLine" => Kind::PolyLine,
+            b"Polygon" => Kind::Polygon,
             b"Square" => Kind::Square,
             b"Circle" => Kind::Circle,
             b"Text" => Kind::Note,
@@ -82,6 +90,74 @@ impl Kind {
         self != Kind::Other
     }
 }
+
+/// What a measurement measures (M23): its intent (/IT) in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MeasureKind {
+    /// A Line with /IT /LineDimension.
+    Distance,
+    /// A PolyLine with /IT /PolyLineDimension.
+    Perimeter,
+    /// A Polygon with /IT /PolygonDimension.
+    Area,
+}
+
+impl MeasureKind {
+    /// The annotation's /IT.
+    pub fn intent(self) -> &'static str {
+        match self {
+            MeasureKind::Distance => "LineDimension",
+            MeasureKind::Perimeter => "PolyLineDimension",
+            MeasureKind::Area => "PolygonDimension",
+        }
+    }
+
+    /// The annotation kind it is saved as.
+    pub fn annot_kind(self) -> Kind {
+        match self {
+            MeasureKind::Distance => Kind::Line,
+            MeasureKind::Perimeter => Kind::PolyLine,
+            MeasureKind::Area => Kind::Polygon,
+        }
+    }
+
+    fn from_intent(kind: Kind, it: &[u8]) -> Option<MeasureKind> {
+        match (kind, it) {
+            (Kind::Line, b"LineDimension") => Some(MeasureKind::Distance),
+            (Kind::PolyLine, b"PolyLineDimension") => Some(MeasureKind::Perimeter),
+            (Kind::Polygon, b"PolygonDimension") => Some(MeasureKind::Area),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            MeasureKind::Distance => "distance",
+            MeasureKind::Perimeter => "perimeter",
+            MeasureKind::Area => "area",
+        }
+    }
+}
+
+/// A measurement's data (M23): the scale it was made with and the value it
+/// shows. The scale is the annotation's own, so a page scale set later does
+/// not change it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Measure {
+    pub kind: MeasureKind,
+    /// The /Measure object in PDF syntax, as written into the file (a
+    /// reference when read from another app's file).
+    pub dict: Vec<u8>,
+    /// The value drawn as the caption ("4.25 m"); empty for measurements
+    /// from other apps, whose own appearance shows it.
+    pub label: String,
+}
+
+/// Text size of a measurement's caption, in points.
+pub const CAPTION_SIZE: f32 = 9.0;
+/// Space around a caption's text on its white backing, in points.
+pub const CAPTION_PAD: f32 = 2.0;
 
 /// Kinds of annotation that are part of a form or of navigation, not
 /// comments; they are never listed or edited as annotations.
@@ -109,6 +185,12 @@ pub struct Annot {
     /// A line's ends: x1, y1, x2, y2.
     #[serde(default)]
     pub line: Option<[f32; 4]>,
+    /// Corners of polylines and polygons (/Vertices), in order.
+    #[serde(default)]
+    pub vertices: Vec<[f32; 2]>,
+    /// A measurement's kind, scale and caption (M23).
+    #[serde(default)]
+    pub measure: Option<Measure>,
     /// A line with an arrowhead at its end.
     #[serde(default)]
     pub arrow: bool,
@@ -190,6 +272,8 @@ impl Annot {
             quads: Vec::new(),
             ink: Vec::new(),
             line: None,
+            vertices: Vec::new(),
+            measure: None,
             arrow: false,
             color: [0.0; 3],
             fill: None,
@@ -283,13 +367,59 @@ impl Annot {
             Kind::Ink => bounds(self.ink.iter().flatten().copied(), pad),
             Kind::Line => {
                 let Some(l) = self.line else { return };
-                // Room for an arrowhead.
+                // Room for an arrowhead, or a measurement's end ticks.
                 let pad = if self.arrow { pad + self.width.max(1.0) * 4.0 } else { pad };
+                let pad = if self.measure.is_some() { pad.max(TICK + 1.0) } else { pad };
                 bounds([[l[0], l[1]], [l[2], l[3]]].into_iter(), pad)
+            }
+            Kind::PolyLine | Kind::Polygon => {
+                if self.vertices.is_empty() {
+                    return;
+                }
+                bounds(self.vertices.iter().copied(), pad)
             }
             _ => return,
         };
-        self.rect = r;
+        self.rect = match self.caption_box() {
+            Some(c) => [r[0].min(c[0]), r[1].min(c[1]), r[2].max(c[2]), r[3].max(c[3])],
+            None => r,
+        };
+    }
+
+    /// A measurement's caption: where its text starts (left, baseline) and
+    /// the laid-out text, or None when it has none to draw.
+    pub fn caption(&self) -> Option<(edits_text::Layout, f32, f32)> {
+        let m = self.measure.as_ref().filter(|m| !m.label.is_empty())?;
+        let lay = edits_text::layout(&m.label, CAPTION_SIZE, 0.0);
+        let w = lay.lines.first().map_or(0.0, |l| l.width);
+        let (cx, cy, above) = match m.kind {
+            MeasureKind::Distance => {
+                let l = self.line?;
+                ((l[0] + l[2]) / 2.0, (l[1] + l[3]) / 2.0, true)
+            }
+            MeasureKind::Perimeter => {
+                // The middle of the longest segment.
+                let seg = self.vertices.windows(2).max_by(|a, b| seg_len(a).total_cmp(&seg_len(b)))?;
+                ((seg[0][0] + seg[1][0]) / 2.0, (seg[0][1] + seg[1][1]) / 2.0, true)
+            }
+            MeasureKind::Area => {
+                let c = centroid(&self.vertices)?;
+                (c[0], c[1], false)
+            }
+        };
+        let h = CAPTION_SIZE * 1.25;
+        // Above the line, clear of its stroke; or centred in the shape.
+        let bottom = if above { cy + self.width / 2.0 + CAPTION_PAD + 1.0 } else { cy - h / 2.0 };
+        let baseline = bottom + CAPTION_SIZE * 0.3;
+        Some((lay, cx - w / 2.0, baseline))
+    }
+
+    /// The caption's white backing (left, bottom, right, top).
+    pub fn caption_box(&self) -> Option<[f32; 4]> {
+        let (lay, x, baseline) = self.caption()?;
+        let w = lay.lines.first().map_or(0.0, |l| l.width);
+        let p = CAPTION_PAD;
+        Some([x - p, baseline - CAPTION_SIZE * 0.3 - p / 2.0, x + w + p, baseline + CAPTION_SIZE * 0.95 + p / 2.0])
     }
 
     /// Moves the annotation by `dx`, `dy` points.
@@ -310,6 +440,10 @@ impl Annot {
         if let Some(l) = &mut self.line {
             *l = [l[0] + dx, l[1] + dy, l[2] + dx, l[3] + dy];
         }
+        for p in &mut self.vertices {
+            p[0] += dx;
+            p[1] += dy;
+        }
     }
 
     /// Fits the annotation into a new rectangle, scaling its geometry.
@@ -324,6 +458,7 @@ impl Annot {
         for s in &mut self.ink {
             s.iter_mut().for_each(map);
         }
+        self.vertices.iter_mut().for_each(map);
         if let Some(l) = &mut self.line {
             let (mut a, mut b) = ([l[0], l[1]], [l[2], l[3]]);
             map(&mut a);
@@ -407,6 +542,16 @@ impl Annot {
                 .map(|strokes| strokes.iter().filter_map(Obj::numbers).map(|s| s.as_chunks::<2>().0.to_vec()).collect())
                 .unwrap_or_default();
         }
+        if matches!(kind, Kind::PolyLine | Kind::Polygon) {
+            a.vertices = nums(b"Vertices").map(|v| v.as_chunks::<2>().0.to_vec()).unwrap_or_default();
+        }
+        if let Some(mk) = d.name(b"IT").and_then(|it| MeasureKind::from_intent(kind, it))
+            && let Some(m) = d.get(b"Measure")
+        {
+            let mut dict = Vec::new();
+            crate::pdf::object::write(m, &mut dict);
+            a.measure = Some(Measure { kind: mk, dict, label: String::new() });
+        }
         if kind == Kind::Line {
             a.line = nums(b"L").filter(|l| l.len() == 4).map(|l| [l[0], l[1], l[2], l[3]]);
             a.arrow = d
@@ -417,6 +562,33 @@ impl Annot {
         }
         Some(a)
     }
+}
+
+/// Half the length of a distance measurement's end ticks, in points.
+pub const TICK: f32 = 4.0;
+
+fn seg_len(s: &[[f32; 2]]) -> f32 {
+    (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1])
+}
+
+/// A polygon's centre of area; the mean of its corners when it has none.
+fn centroid(v: &[[f32; 2]]) -> Option<[f32; 2]> {
+    let first = *v.first()?;
+    let (mut a, mut cx, mut cy) = (0.0f64, 0.0f64, 0.0f64);
+    for (p, q) in v.iter().zip(v.iter().cycle().skip(1)).take(v.len()) {
+        // Relative to the first corner, so large coordinates keep their precision.
+        let (x0, y0) = ((p[0] - first[0]) as f64, (p[1] - first[1]) as f64);
+        let (x1, y1) = ((q[0] - first[0]) as f64, (q[1] - first[1]) as f64);
+        let c = x0 * y1 - x1 * y0;
+        a += c;
+        cx += (x0 + x1) * c;
+        cy += (y0 + y1) * c;
+    }
+    if a.abs() < 1e-9 {
+        let n = v.len() as f32;
+        return Some([v.iter().map(|p| p[0]).sum::<f32>() / n, v.iter().map(|p| p[1]).sum::<f32>() / n]);
+    }
+    Some([first[0] + (cx / (3.0 * a)) as f32, first[1] + (cy / (3.0 * a)) as f32])
 }
 
 /// Bounding rectangle of points, grown by `pad`.

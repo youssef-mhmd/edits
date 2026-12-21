@@ -92,6 +92,13 @@ pub fn content(a: &Annot) -> String {
             // The shaft stops inside the arrowhead, so its end is not blunt.
             let (ex, ey) = if a.arrow { (x2 - ux * head * 0.8, y2 - uy * head * 0.8) } else { (x2, y2) };
             s += &format!("{} {} m {} {} l S\n", n(x1), n(y1), n(ex), n(ey));
+            if a.measure.is_some() {
+                // A dimension line: a short bar across each end.
+                let (px, py) = (-uy * crate::model::TICK, ux * crate::model::TICK);
+                for (x, y) in [(x1, y1), (x2, y2)] {
+                    s += &format!("{} {} m {} {} l S\n", n(x + px), n(y + py), n(x - px), n(y - py));
+                }
+            }
             if a.arrow {
                 let (bx, by) = (x2 - ux * head, y2 - uy * head);
                 let (px, py) = (-uy * head * 0.45, ux * head * 0.45);
@@ -105,6 +112,23 @@ pub fn content(a: &Annot) -> String {
                     n(by - py)
                 );
             }
+        }
+        Kind::PolyLine | Kind::Polygon => {
+            let Some(first) = a.vertices.first() else { return s };
+            s += &format!("{} {} {} RG {} w 1 J 1 j\n", n(r), n(g), n(b), n(a.width.max(0.1)));
+            let closed = a.kind == Kind::Polygon;
+            if let (true, Some([fr, fg, fb])) = (closed, a.fill) {
+                s += &format!("{} {} {} rg\n", n(fr), n(fg), n(fb));
+            }
+            s += &format!("{} {} m", n(first[0]), n(first[1]));
+            for p in &a.vertices[1..] {
+                s += &format!(" {} {} l", n(p[0]), n(p[1]));
+            }
+            s += match (closed, a.fill.is_some()) {
+                (true, true) => " h B\n",
+                (true, false) => " h S\n",
+                _ => " S\n",
+            };
         }
         Kind::Square | Kind::Circle | Kind::Redact => {
             let w = a.width.max(0.0);
@@ -190,6 +214,11 @@ pub fn content(a: &Annot) -> String {
             }
         }
         Kind::Other => {}
+    }
+    if let Some([l, bt, rt, tp]) = a.caption_box() {
+        // The caption's backing, so the value reads over the drawing; its
+        // text is added by the caller, which owns the font.
+        s += &format!("1 1 1 rg {} {} {} {} re f\n", n(l), n(bt), n(rt - l), n(tp - bt));
     }
     s
 }

@@ -759,7 +759,7 @@ static CATALOG: &[Tool] = &[
                 "edits",
                 "array<object>",
                 true,
-                "Up to 100 {tool, args}: tool one of annotate, annotation_update, annotation_remove, paragraph_set, item_add, item_set, items_set, object_set, link_set, field_set, scan_set, bookmark_edit, properties_set, sign; args as that tool takes them, without tab."
+                "Up to 100 {tool, args}: tool one of annotate, annotation_update, annotation_remove, paragraph_set, item_add, item_set, items_set, object_set, link_set, field_set, scan_set, bookmark_edit, properties_set, sign, measure; args as that tool takes them, without tab."
             ),
         ]
     ),
@@ -940,6 +940,38 @@ static CATALOG: &[Tool] = &[
         "Imports comments and/or form data from XFDF, FDF, XML, CSV or tab-delimited text as one undo step.",
         [TAB, ("path", "string", true, "File to import (.xfdf, .fdf, .xml, .csv or .txt)."),]
     ),
+    // Measuring (M23)
+    tool!(
+        "measure",
+        Front,
+        false,
+        "Measures drawings at the page's scale: list saved measurements, read points, add a distance, perimeter or area, or get or set the page's scale (ratio, or two points and real).",
+        [
+            TAB,
+            ("action", "enum:list|read|add|scale", true, "What to do."),
+            ("page", "integer", false, "Page number, from 1 (read, add, scale)."),
+            ("pages", "array<integer>", false, "list: only these pages; scale: set it on these pages (default page)."),
+            ("kind", "enum:distance|perimeter|area", false, "read, add: what to measure."),
+            (
+                "points",
+                "array<array<number>>",
+                false,
+                "[x, y] points in points (top-left origin); scale: the two ends of a known length."
+            ),
+            (
+                "ratio",
+                "string",
+                false,
+                "scale: as a plan writes it, \"1 cm = 1 m\", \"1/4 in = 1 ft\" or \"1:50\"; read: measure at this scale instead."
+            ),
+            ("real", "string", false, "scale: the real length between the two points, such as \"3.5 m\"."),
+            ("precision", "integer", false, "scale: decimal places of values (default 2)."),
+            ("in_points", "boolean", false, "read, add: on a page with no scale, measure in points."),
+            ("color", "array<number>", false, "add: [r, g, b], each 0 to 1."),
+            ("width", "number", false, "add: line width in points."),
+            ("note", "string", false, "add: a note kept after the value."),
+        ]
+    ),
     // Writing documents
     tool!(
         "writer_new",
@@ -1076,6 +1108,7 @@ pub const BATCHABLE: &[&str] = &[
     "bookmark_edit",
     "properties_set",
     "sign",
+    "measure",
 ];
 
 /// Checks `args` against the tool's schema: required keys and the types of

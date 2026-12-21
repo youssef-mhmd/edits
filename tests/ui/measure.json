@@ -1,0 +1,31 @@
+[
+  {
+    "eval": "window.__pt = (page, ux, uy) => { const v = __viewer; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); const fx = ux / 1190.55, fy = 1 - uy / 841.89; return [r.left + box.x + fx * box.pw / v.dpr - v.scroller.scrollLeft, r.top + box.y + fy * box.ph / v.dpr - v.scroller.scrollTop]; }; window.__m = (x, y) => __pt(0, 80 + x * 56.6929, 80 + y * 56.6929); window.__near = (x, y) => { const p = __m(x, y); return [p[0] + 3, p[1] - 2]; }; window.__btn = (label) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label); window.__ms = () => (__viewer.pageAnnots(0) ?? []).filter((a) => a.measure).map((a) => [a.measure, a.contents]); __viewer.setZoom(0.5); __viewer.goToPage(0); document.querySelector('.tips button[aria-label], .tipscard button[aria-label]')?.click();",
+    "wait": 1500
+  },
+  { "eval": "__btn('Comment').click()", "wait": 200 },
+  { "eval": "__btn('Distance').click()", "wait": 800, "log": "[__viewer.tool, document.querySelector('.st-scale')?.textContent.trim()]", "expect": ["mdist", "1:50"] },
+  { "tap": "__near(0, 0)", "wait": 300 },
+  { "move": "__near(7, 0.3)", "wait": 200 },
+  { "move": "__near(10, 0)", "wait": 500, "log": "[document.querySelector('.st-reading')?.textContent, document.querySelectorAll('.msnap').length > 0]", "shot": "measure-1-live" },
+  { "tap": "__near(10, 0)", "wait": 900, "log": "__ms()", "expect": [["distance", "10.00 m"]], "shot": "measure-2-distance" },
+  { "eval": "__btn('Area').click()", "wait": 300, "log": "__viewer.tool", "expect": "marea" },
+  { "tap": "__near(6, 0)", "wait": 150 },
+  { "tap": "__near(10, 0)", "wait": 150 },
+  { "tap": "__near(10, 4)", "wait": 150 },
+  { "dblclick": "__near(6, 4)", "wait": 900, "log": "__ms()", "expect": [["distance", "10.00 m"], ["area", "16.00 sq m"]], "shot": "measure-3-area" },
+  { "eval": "__btn('Perimeter').click()", "wait": 300 },
+  { "tap": "__near(0, 4)", "wait": 150 },
+  { "tap": "__near(4.5, 4)", "wait": 150 },
+  { "tap": "__near(4.5, 7.5)", "wait": 150 },
+  { "key": "Enter", "vk": 13, "wait": 900, "log": "__ms().length", "expect": 3 },
+  { "key": "Backspace", "vk": 8, "wait": 200, "log": "__ms().length", "expect": 3 },
+  { "eval": "document.querySelector('.st-scale').click()", "wait": 600, "log": "document.querySelector('.dlg h1')?.textContent", "shot": "measure-4-scale" },
+  {
+    "eval": "(() => { const i = document.querySelector('.dlg input[type=text]'); i.value = '1:100'; i.dispatchEvent(new Event('input', { bubbles: true })); })()",
+    "wait": 200
+  },
+  { "eval": "document.querySelector('.dlg .primary').click()", "wait": 1200, "log": "[!!document.querySelector('.dlg'), document.querySelector('.st-scale')?.textContent.trim(), __ms()[1]]", "expect": [false, "1:100", ["area", "16.00 sq m"]] },
+  { "key": "z", "code": "KeyZ", "ctrl": true, "vk": 90, "wait": 1000, "log": "document.querySelector('.st-scale')?.textContent.trim()", "expect": "1:50" },
+  { "key": "Escape", "vk": 27, "wait": 300, "log": "[__viewer.tool, __ms().length]", "shot": "measure-5-done" }
+]

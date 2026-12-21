@@ -691,6 +691,8 @@ export type AnnotKind =
   | "squiggly"
   | "ink"
   | "line"
+  | "polyline"
+  | "polygon"
   | "square"
   | "circle"
   | "note"
@@ -719,7 +721,115 @@ export interface AnnotView {
   font_size: number;
   label: string;
   picture: boolean;
+  /** A measurement's kind (M23); its value is in `contents`. */
+  measure?: MeasureKind | null;
 }
+
+/** What a measurement measures (M23). */
+export type MeasureKind = "distance" | "perimeter" | "area";
+
+/** A page's measurement scale (a viewport), its box in page fractions. */
+export interface ScaleView {
+  ratio: string;
+  unit: string;
+  name: string;
+  rect: number[];
+  /** Why the file's scale cannot be used, if it cannot. */
+  unsupported?: string;
+}
+
+export interface MeasurePageInfo {
+  /** The page's scales, the one that wins first. */
+  scales: ScaleView[];
+  snapping: "ready" | "loading" | "failed";
+  snap_error?: string;
+}
+
+export interface MeasureReading {
+  value: number;
+  unit: string;
+  label: string;
+}
+
+/** The pointer while measuring: where it is taken to be, and the reading so far. */
+export interface MeasureTrack {
+  at: number[];
+  snap: "endpoint" | "midpoint" | "intersection" | "path" | null;
+  reading: MeasureReading | null;
+  ratio: string | null;
+  no_scale: boolean;
+  snapping: "ready" | "loading" | "failed";
+}
+
+export interface NewMeasurement {
+  page: number;
+  kind: MeasureKind;
+  /** Page fractions. */
+  points: number[][];
+  color: number[];
+  width?: number;
+  author?: string;
+  /** Measure in points on a page with no scale. */
+  in_points?: boolean;
+  note?: string;
+}
+
+/** A scale as typed ("1 cm = 1 m", "1:50"), or two points of `page` and their real distance. */
+export interface ScaleSpec {
+  text?: string;
+  from?: number[];
+  to?: number[];
+  real?: string;
+  page?: number;
+  precision?: number;
+}
+
+export interface ScaleSet extends Changed {
+  ratio: string;
+  unit: string;
+}
+
+export interface MeasureListed {
+  page: number;
+  kind: MeasureKind;
+  value: number;
+  unit: string;
+  label: string;
+  ratio: string;
+  /** Page fractions. */
+  points: number[][];
+  author: string;
+}
+
+export interface MeasureListing {
+  measurements: MeasureListed[];
+  unsupported: { page: number; reason: string }[];
+  truncated: boolean;
+}
+
+export const measurePage = (doc: number, page: number) =>
+  invoke<MeasurePageInfo>("measure_page", { doc, page });
+export const measureEnd = (doc: number) => invoke<void>("measure_end", { doc });
+export const measureTrack = (
+  doc: number,
+  page: number,
+  kind: MeasureKind,
+  points: number[][],
+  at: number[],
+  o: { snap: boolean; ortho: boolean; tolerance: number; inPoints: boolean },
+) => invoke<MeasureTrack>("measure_track", { doc, page, kind, points, at, ...o });
+export const measureAdd = (doc: number, m: NewMeasurement) => invoke<Changed>("measure_add", { doc, m });
+export const measureSetScale = (doc: number, pages: number[], spec: ScaleSpec) =>
+  invoke<ScaleSet>("measure_set_scale", { doc, pages, spec });
+export const measureList = (doc: number) => invoke<MeasureListing>("measure_list", { doc });
+export const measureRead = (
+  doc: number,
+  page: number,
+  kind: MeasureKind,
+  points: number[][],
+  spec: ScaleSpec | null,
+  inPoints: boolean,
+) => invoke<MeasureReading & { ratio: string }>("measure_read", { doc, page, kind, points, spec, inPoints });
 
 export interface NewAnnot {
   page: number;

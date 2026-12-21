@@ -16,6 +16,7 @@ mod export;
 mod forms;
 mod items;
 mod linkedit;
+mod measure;
 mod nav;
 mod objedit;
 mod ocr;
@@ -148,9 +149,11 @@ fn close_doc(
     live: tauri::State<'_, textedit::LiveAffine>,
     ocr: tauri::State<'_, ocr::OcrState>,
     docx: tauri::State<'_, docx::DocxState>,
+    measures: tauri::State<'_, measure::MeasureState>,
     doc: DocId,
 ) {
     ocr.cancel(doc);
+    measures.closed(doc);
     edits.closed(doc);
     live.forget(doc);
     state.engine.close(doc);
@@ -257,6 +260,7 @@ pub fn run() {
         })
         .manage(Arc::new(text::Searches::default()))
         .manage(edit::EditState::default())
+        .manage(measure::MeasureState::default())
         .manage(textedit::LiveAffine::default())
         .manage(textedit::Readers::default())
         .manage(ocr::OcrState::default())
@@ -335,6 +339,13 @@ pub fn run() {
             sign::sign_certificate,
             pdfa::pdfa_check,
             a11y::a11y_check,
+            measure::measure_page,
+            measure::measure_end,
+            measure::measure_track,
+            measure::measure_add,
+            measure::measure_set_scale,
+            measure::measure_list,
+            measure::measure_read,
             a11y::a11y_fix_language,
             a11y::a11y_fix_title,
             a11y::a11y_save_report,

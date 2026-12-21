@@ -31,6 +31,7 @@ mod ocr;
 mod pages;
 mod protect;
 mod redact;
+mod scales;
 mod scan;
 mod text;
 pub use crate::textedit::caret::{Caret, CaretLine};
@@ -51,6 +52,7 @@ pub(crate) use pages::tests::temp;
 pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
 pub use protect::{Protection, SecurityInfo};
 pub use redact::Redacted;
+pub use scales::Viewport;
 pub use scan::ScanLook;
 pub(crate) use scan::scan_style;
 #[cfg(test)]
@@ -209,6 +211,8 @@ pub struct Recovery {
     #[serde(default)]
     link_lists: Vec<Arc<Vec<LinkEdit>>>,
     #[serde(default)]
+    scale_lists: Vec<Arc<Vec<Viewport>>>,
+    #[serde(default)]
     outlines: Vec<Arc<Vec<Bookmark>>>,
     #[serde(default)]
     outline_at: Option<usize>,
@@ -282,6 +286,8 @@ pub struct Session {
     object_lists: Vec<Arc<Vec<ObjEdit>>>,
     /// Lists of links added, changed or deleted.
     link_lists: Vec<Arc<Vec<LinkEdit>>>,
+    /// Lists of measurement viewports added to pages (M23).
+    scale_lists: Vec<Arc<Vec<Viewport>>>,
     /// Bookmark trees, one per change; `outline_at` is the current one
     /// (None: the file's own outline).
     outlines: Vec<Arc<Vec<Bookmark>>>,
@@ -362,6 +368,7 @@ impl Session {
             group_lists: Vec::new(),
             object_lists: Vec::new(),
             link_lists: Vec::new(),
+            scale_lists: Vec::new(),
             outlines: Vec::new(),
             outline_at: None,
             props: Vec::new(),
@@ -440,6 +447,7 @@ impl Session {
             group_lists: self.group_lists.clone(),
             object_lists: self.object_lists.clone(),
             link_lists: self.link_lists.clone(),
+            scale_lists: self.scale_lists.clone(),
             outlines: self.outlines.clone(),
             outline_at: self.outline_at,
             next_item: self.next_item,
@@ -506,6 +514,7 @@ impl Session {
             self.group_lists = r.group_lists;
             self.object_lists = r.object_lists;
             self.link_lists = r.link_lists;
+            self.scale_lists = r.scale_lists;
             self.outlines = r.outlines;
             self.outline_at = r.outline_at.filter(|&k| k < self.outlines.len());
             self.next_item = r.next_item;
@@ -1192,6 +1201,11 @@ fn appearance(a: &Annot, alloc: &mut dyn FnMut(Obj) -> Ref) -> Obj {
                 (lay, x, top, w)
             })
         }
+        Kind::Line | Kind::PolyLine | Kind::Polygon => a.caption().map(|(lay, x, baseline)| {
+            let top = baseline + lay.first_baseline();
+            let w = lay.lines.first().map_or(0.0, |x| x.width);
+            (lay, x, top, w)
+        }),
         _ => None,
     };
     if let Some((lay, left, top, width)) = text {
@@ -1324,9 +1338,30 @@ fn annot_dict(a: &Annot, base: Option<Dict>, page: Ref, ap: Option<Ref>, irt: Op
     if a.kind == crate::model::Kind::Ink {
         d.set(b"InkList", Obj::Array(a.ink.iter().map(|s| reals(&s.concat())).collect()));
     }
+    if matches!(a.kind, crate::model::Kind::PolyLine | crate::model::Kind::Polygon) {
+        d.set(b"Vertices", reals(&a.vertices.concat()));
+    }
+    if a.kind == crate::model::Kind::Polygon {
+        match a.fill {
+            Some(f) => d.set(b"IC", reals(&f)),
+            None => d.remove(b"IC"),
+        }
+    }
+    if let Some(m) = &a.measure {
+        d.set(b"IT", Obj::name(m.kind.intent()));
+        if let Ok(o) = crate::pdf::object::parse(&m.dict, &mut 0) {
+            d.set(b"Measure", o);
+        }
+    }
     if let Some(l) = a.line {
         d.set(b"L", reals(&l));
-        d.set(b"LE", Obj::Array(vec![Obj::name("None"), Obj::name(if a.arrow { "ClosedArrow" } else { "None" })]));
+        let end = match (a.arrow, a.measure.is_some()) {
+            (true, _) => "ClosedArrow",
+            (false, true) => "Butt",
+            (false, false) => "None",
+        };
+        let start = if a.measure.is_some() { "Butt" } else { "None" };
+        d.set(b"LE", Obj::Array(vec![Obj::name(start), Obj::name(end)]));
         if a.arrow {
             d.set(b"IC", reals(&a.color));
         }
@@ -1615,5 +1650,109 @@ Hello"
         let mut s3 = Session::open(&path).unwrap();
         assert!(!s3.can_restore(&r));
         assert!(s3.restore(r).is_err());
+    }
+
+    fn measurement(kind: crate::model::MeasureKind, pts: &[[f32; 2]]) -> Annot {
+        use crate::model::{Measure, MeasureKind};
+        let mut a = Annot::new(0, kind.annot_kind());
+        match kind {
+            MeasureKind::Distance => a.line = Some([pts[0][0], pts[0][1], pts[1][0], pts[1][1]]),
+            _ => a.vertices = pts.to_vec(),
+        }
+        a.color = [0.8, 0.1, 0.1];
+        a.measure = Some(Measure {
+            kind,
+            dict: b"<< /Type /Measure /Subtype /RL /R (1 cm = 1 m) /X [<< /U (m) /C 0.0352778 /D 100 >>] \
+/D [<< /U (m) /C 1 /D 100 >>] /A [<< /U (m\xb2) /C 1 /D 100 >>] >>"
+                .to_vec(),
+            label: "1.23 m".into(),
+        });
+        a.contents = "1.23 m".into();
+        a.fit_rect();
+        a
+    }
+
+    #[test]
+    fn measurements_are_written_and_read_back_with_their_scale() {
+        use crate::model::MeasureKind;
+        let path = temp_pdf("measure.pdf");
+        let mut s = Session::open(&path).unwrap();
+        s.import(0).unwrap();
+        let d = measurement(MeasureKind::Distance, &[[50.0, 50.0], [150.0, 50.0]]);
+        let caption = d.caption_box().unwrap();
+        assert!(d.rect[3] >= caption[3] && caption[1] > 50.0, "the caption sits above the line, inside /Rect");
+        s.add(d).unwrap();
+        s.add(measurement(MeasureKind::Perimeter, &[[20.0, 20.0], [80.0, 20.0], [80.0, 60.0]])).unwrap();
+        let (area, _) =
+            s.add(measurement(MeasureKind::Area, &[[100.0, 100.0], [180.0, 100.0], [180.0, 160.0]])).unwrap();
+        let now = seen(&s);
+        let kinds: Vec<_> = now.iter().filter_map(|a| a.measure.as_ref().map(|m| (a.kind, m.kind))).collect();
+        assert_eq!(
+            kinds,
+            [
+                (Kind::Line, MeasureKind::Distance),
+                (Kind::PolyLine, MeasureKind::Perimeter),
+                (Kind::Polygon, MeasureKind::Area)
+            ]
+        );
+        let poly = now.iter().find(|a| a.kind == Kind::Polygon).unwrap();
+        assert_eq!(poly.vertices, [[100.0, 100.0], [180.0, 100.0], [180.0, 160.0]]);
+        let m = crate::pdf::object::parse(&poly.measure.as_ref().unwrap().dict, &mut 0).unwrap();
+        assert_eq!(m.as_dict().and_then(|d| d.name(b"Subtype")), Some(&b"RL"[..]));
+        assert_eq!(poly.contents, "1.23 m");
+
+        // Moving keeps the shape (and so the value).
+        let mut moved = s.get(area).unwrap().clone();
+        moved.translate(10.0, -5.0);
+        s.change(area, moved).unwrap();
+        let poly = seen(&s).into_iter().find(|a| a.kind == Kind::Polygon).unwrap();
+        assert_eq!(poly.vertices[0], [110.0, 95.0]);
+        assert!(poly.measure.is_some());
+    }
+
+    #[test]
+    fn a_page_scale_is_one_undo_step_and_kept_after_the_pages_own() {
+        let path = temp_pdf("scale.pdf");
+        let mut s = Session::open(&path).unwrap();
+        let vp = |name: &str| Viewport {
+            bbox: [0.0, 0.0, 200.0, 200.0],
+            name: name.into(),
+            measure: b"<< /Type /Measure /Subtype /RL /R (1:50) /X [<< /U (m) /C 0.0176389 >>] \
+/D [<< /U (m) /C 1 >>] /A [<< /U (sq m) /C 1 >>] >>"
+                .to_vec(),
+        };
+        let vps = |s: &Session| -> Vec<String> {
+            let mut bytes = std::fs::read(s.path()).unwrap();
+            if let Some(t) = s.tail() {
+                bytes.extend_from_slice(&t);
+            }
+            let f = PdfFile::open(bytes).unwrap();
+            let r = f.pages().unwrap()[0];
+            let page = f.get(r).unwrap();
+            let Some(list) = page.as_dict().and_then(|d| d.get(b"VP")) else { return Vec::new() };
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_dict().and_then(|d| d.get(b"Name")).and_then(Obj::text).unwrap_or_default())
+                .collect()
+        };
+        assert!(vps(&s).is_empty());
+        s.add_page_scale(0, vp("Plan")).unwrap();
+        assert_eq!(vps(&s), ["Plan"]);
+        assert!(!s.take_layout_changed(), "a scale changes no page layout");
+        s.add_page_scale(0, vp("Detail")).unwrap();
+        assert_eq!(vps(&s), ["Plan", "Detail"]);
+        assert_eq!(s.page_scales(0).len(), 2);
+        s.undo().unwrap();
+        assert_eq!(vps(&s), ["Plan"]);
+        s.undo().unwrap();
+        assert!(vps(&s).is_empty());
+        s.redo().unwrap();
+        s.save(&path).unwrap();
+        let s2 = Session::open(&path).unwrap();
+        assert_eq!(vps(&s2), ["Plan"]);
+        let bad = Viewport { measure: b"(not a dict)".to_vec(), ..vp("x") };
+        assert!(s.add_page_scale(0, bad).is_err());
+        assert!(s.add_page_scale(9, vp("x")).is_err());
     }
 }

@@ -22,6 +22,7 @@ use pdfcraft_cos::{CosError, Document, ObjRef, Object};
 pub mod a11y;
 pub mod audit;
 pub mod export;
+pub mod measure;
 pub mod pdfa;
 pub mod sign;
 pub mod xfdf;
@@ -44,6 +45,8 @@ pub enum Error {
     Xfdf(String),
     #[error("{0}")]
     Audit(String),
+    #[error("{0}")]
+    Measure(String),
     #[error("PdfCraft's reader failed on this file")]
     Panicked,
 }

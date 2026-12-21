@@ -22,6 +22,7 @@ import {
   type FieldValue,
   type FormField,
   type NewAnnot,
+  type NewMeasurement,
   type Link,
   type RenderSpec,
   type Target,
@@ -37,6 +38,7 @@ import {
 import { ItemLayer, isItemTool, type ItemDefaults, type ItemTool } from "./items";
 import { BoxEdits, linkSource, objectSource, type Box as EditBox } from "./objedit";
 import { TextEdits } from "./textedit";
+import { Measurer, isMeasureTool, type MeasureStatus, type MeasureTool } from "./measure";
 import { t as tr } from "./i18n.svelte";
 import { toolCursor } from "./cursors";
 import { caretAt, cleanCopy, lineAt, overText, rangeRects, wordAt, type LoadedText } from "./textgeom";
@@ -104,6 +106,8 @@ export type Tool =
   | "redact"
   /** Drag a box on the page for a certificate signature (M18). */
   | "certsign"
+  /** Measure distance, perimeter or area, or draw a known length for a scale (M23). */
+  | MeasureTool
   | ItemTool;
 
 /** Tools that place something where the page is clicked (or a box is dragged). */
@@ -116,6 +120,8 @@ export interface Editor {
   resize(id: number, rect: number[]): Promise<void>;
   /** A placing tool was used: `rect` is the box dragged, or a point (left = right). */
   place(tool: Tool, page: number, rect: number[]): void;
+  /** Adds a measurement (M23). */
+  measure(m: Omit<NewMeasurement, "color" | "author">): Promise<void>;
   /** The document's form fields. */
   fields(): Promise<FormField[]>;
   setField(id: [number, number], value: FieldValue): Promise<void>;
@@ -475,6 +481,28 @@ export class Viewer {
     },
     linkSource,
   );
+
+  /** Measuring (M23): the shape being drawn, snapping and the live value. */
+  readonly measure: Measurer = new Measurer({
+    doc: () => this.info.doc,
+    pageSize: (i) => this.info.pages[i] ?? { w: 1, h: 1 },
+    zoom: () => this._zoom,
+    current: () => this.currentPage(),
+    redraw: (i) => this.drawAnnotLayer(i),
+    add: (m) => this.editor?.measure(m) ?? null,
+    noScale: (page) => this.onNoScale(page),
+    calibrated: (page, from, to) => this.onCalibrated(page, from, to),
+    status: (st) => this.onMeasure(st),
+    color: () => this.drawStyle.color,
+    width: () => this.drawStyle.width,
+    error: (e) => this.onError(e),
+  });
+  /** Measuring found a page with no scale (M23). */
+  onNoScale: (page: number) => void = () => {};
+  /** A known length was drawn for a scale (M23). */
+  onCalibrated: (page: number, from: number[], to: number[]) => void = () => {};
+  /** What the status bar shows while measuring, or null (M23). */
+  onMeasure: (s: MeasureStatus | null) => void = () => {};
 
   /** The box tool in use ("Edit objects" or "Links"), if any. */
   get boxEdits(): BoxEdits<EditBox> | null {
@@ -1457,6 +1485,12 @@ export class Viewer {
       this.items.down(this._tool, at.page, at.fx, at.fy, e);
       return;
     }
+    if (isMeasureTool(this._tool)) {
+      if (!this.editor) return;
+      this.selectAnnot(null);
+      void this.measure.down(at.page, at.fx, at.fy, e);
+      return;
+    }
     if (this._tool !== "select") {
       if (!this.editor && this._tool !== "snip") return;
       this.selectAnnot(null);
@@ -1548,6 +1582,11 @@ export class Viewer {
   /** The text cursor over text, so it is clear what can be selected. */
   private onHover(e: MouseEvent) {
     if (this.dragging || this.gesture) return;
+    if (this.measure.active) {
+      const at = this.pointToPage(e.clientX, e.clientY);
+      if (at) this.measure.move(at.page, at.fx, at.fy, e);
+      return;
+    }
     if (this._tool === "etext") {
       this.scroller.style.cursor = "text";
       const at = this.pointToPage(e.clientX, e.clientY);
@@ -1801,6 +1840,7 @@ export class Viewer {
     if (t !== "eobj") this.objEdits.clear();
     if (t !== "elink") this.linkEdits.clear();
     this._tool = t;
+    this.measure.setTool(t);
     if (t !== "select") {
       this.selectAnnot(null);
       this.items.clear();
@@ -1891,9 +1931,9 @@ export class Viewer {
     return !["highlight", "underline", "strikeout", "squiggly"].includes(a.kind);
   }
 
-  /** Has resize handles: not text markup, notes (a fixed icon) or other apps' kinds. */
+  /** Has resize handles: not text markup, notes (a fixed icon), other apps' kinds or measurements. */
   private resizable(a: AnnotView): boolean {
-    return this.movable(a) && a.kind !== "other" && a.kind !== "note";
+    return this.movable(a) && a.kind !== "other" && a.kind !== "note" && !a.measure;
   }
 
   /** The resize handle of the selected annotation under a point, if any. */
@@ -2320,6 +2360,7 @@ export class Viewer {
         });
       v.alayer.append(svg);
     }
+    this.measure.draw(i, v.alayer);
   }
 
   // ----------------------------------------------------------------- links
