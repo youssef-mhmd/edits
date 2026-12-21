@@ -28,6 +28,7 @@ pub mod script;
 pub mod script_worker;
 pub mod sign;
 pub mod xfa;
+pub mod xfa_worker;
 pub mod xfdf;
 
 #[derive(Debug, thiserror::Error)]

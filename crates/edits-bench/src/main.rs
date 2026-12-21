@@ -87,6 +87,10 @@ fn main() -> ExitCode {
     if edits_craft::script_worker::serve_if_requested() {
         return ExitCode::SUCCESS;
     }
+    // Started again to lay out an XFA form (M25).
+    if edits_craft::xfa_worker::serve_if_requested() {
+        return ExitCode::SUCCESS;
+    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!("{}", USAGE);

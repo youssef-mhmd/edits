@@ -270,16 +270,7 @@ struct Worker {
 
 impl Worker {
     fn spawn() -> std::io::Result<Worker> {
-        let exe = std::env::current_exe()?;
-        let mut c = Command::new(exe);
-        c.arg(SCRIPT_WORKER_ARG).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            c.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = c.spawn()?;
+        let mut child = spawn_self(SCRIPT_WORKER_ARG)?;
         let input = BufWriter::new(child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?);
         let mut output = BufReader::new(child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?);
         let (tx, replies) = sync_channel(1);
@@ -324,14 +315,7 @@ impl Worker {
     }
 
     fn memory(&mut self) -> u64 {
-        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
-        let pid = Pid::from_u32(self.child.id());
-        self.sys.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            true,
-            ProcessRefreshKind::nothing().with_memory(),
-        );
-        self.sys.process(pid).map(|p| if cfg!(windows) { p.virtual_memory() } else { p.memory() }).unwrap_or(0)
+        process_memory(&mut self.sys, self.child.id())
     }
 }
 
@@ -342,14 +326,37 @@ impl Drop for Worker {
     }
 }
 
-fn send_json(w: &mut impl Write, v: &impl Serialize) -> std::io::Result<()> {
+/// Starts this program again with `arg`, its stdin and stdout piped, and no
+/// window on Windows.
+pub(crate) fn spawn_self(arg: &str) -> std::io::Result<Child> {
+    let exe = std::env::current_exe()?;
+    let mut c = Command::new(exe);
+    c.arg(arg).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c.spawn()
+}
+
+/// The memory process `pid` uses: private bytes on Windows.
+pub(crate) fn process_memory(sys: &mut sysinfo::System, pid: u32) -> u64 {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+    let pid = Pid::from_u32(pid);
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing().with_memory());
+    sys.process(pid).map(|p| if cfg!(windows) { p.virtual_memory() } else { p.memory() }).unwrap_or(0)
+}
+
+pub(crate) fn send_json(w: &mut impl Write, v: &impl Serialize) -> std::io::Result<()> {
     let body = serde_json::to_vec(v).map_err(std::io::Error::other)?;
     let len = u32::try_from(body.len()).map_err(std::io::Error::other)?;
     w.write_all(&len.to_le_bytes())?;
     w.write_all(&body)
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(r: &mut impl Read) -> std::io::Result<T> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(r: &mut impl Read) -> std::io::Result<T> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;

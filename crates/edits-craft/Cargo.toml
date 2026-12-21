@@ -36,5 +36,9 @@ png = "0.17"
 name = "script_worker"
 harness = false
 
+[[test]]
+name = "xfa_worker"
+harness = false
+
 [lints]
 workspace = true
