@@ -35,6 +35,8 @@ export interface Settings {
   tipsSeen: boolean;
   /** AI agents may control the app over MCP (`edits.exe --mcp`). */
   agents: boolean;
+  /** Form scripts run (M24). */
+  scripts: boolean;
 }
 
 interface Saved {
@@ -64,6 +66,7 @@ let saved: Saved = {
     ribbonSingle: false,
     tipsSeen: false,
     agents: true,
+    scripts: true,
   },
 };
 let timer = 0;

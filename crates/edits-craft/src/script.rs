@@ -360,6 +360,10 @@ impl Scripts {
             work.shown.insert(id, shown.clone());
             sets.push(FieldSet { id, value, shown });
         }
+        let snapshot = |s: &mut Session| -> HashMap<Ref, (FieldValue, Option<String>)> {
+            s.fields().map(|v| v.into_iter().map(|v| (v.field.obj, (v.field.value, v.shown))).collect()).unwrap_or_default()
+        };
+        let before = if work.resets.is_empty() { HashMap::new() } else { snapshot(s) };
         let mut pages = Vec::new();
         s.begin_group();
         let applied = (|| {
@@ -380,7 +384,16 @@ impl Scripts {
         }
         pages.sort_unstable();
         pages.dedup();
-        let changed = sets.into_iter().map(|f| (f.id, f.value, f.shown)).collect();
+        let mut changed: Vec<(Ref, FieldValue, Option<String>)> = sets.into_iter().map(|f| (f.id, f.value, f.shown)).collect();
+        // What resets changed too.
+        if !work.resets.is_empty() {
+            for (id, now) in snapshot(s) {
+                if before.get(&id) != Some(&now) {
+                    changed.retain(|c| c.0 != id);
+                    changed.push((id, now.0, now.1));
+                }
+            }
+        }
         Ok(Commit { ok: true, message: None, pages, changed, effects: work.effects })
     }
 
@@ -713,7 +726,8 @@ mod tests {
         assert_eq!(now(&mut s, "total").0, "1", "calculations follow a script's change");
         js.commit(&mut s, name, text("Ali")).unwrap();
         js.commit(&mut s, price, text("9")).unwrap();
-        js.button(&mut s, reset).unwrap();
+        let c = js.button(&mut s, reset).unwrap();
+        assert!(c.changed.iter().any(|(r, v, _)| *r == name && *v == text("")), "a reset names what it changed");
         assert_eq!(now(&mut s, "name").0, "");
         assert_eq!(now(&mut s, "price").0, "5", "its default");
         s.undo().unwrap();

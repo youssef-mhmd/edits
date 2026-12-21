@@ -21,6 +21,7 @@ import {
   type DocInfo,
   type FieldValue,
   type FormField,
+  type ScriptChanged,
   type NewAnnot,
   type NewMeasurement,
   type Link,
@@ -124,7 +125,12 @@ export interface Editor {
   measure(m: Omit<NewMeasurement, "color" | "author">): Promise<void>;
   /** The document's form fields. */
   fields(): Promise<FormField[]>;
-  setField(id: [number, number], value: FieldValue): Promise<void>;
+  /** Commits a field's value, through its scripts when they may run (M24); null when it did not run. */
+  commitField(id: [number, number], value: FieldValue): Promise<ScriptChanged | null>;
+  /** Presses a push button with a script (M24). */
+  pressButton(id: [number, number]): Promise<ScriptChanged | null>;
+  /** A key typed into a field with a keystroke check: may it go in, and as what (M24)? */
+  keystroke(id: [number, number], value: string, change: string): Promise<{ rc: boolean; change: string }>;
 }
 
 /** An annotation being pressed, moved, resized or drawn. */
@@ -2097,6 +2103,52 @@ export class Viewer {
     return this.formFields;
   }
 
+  /** Moves the keyboard to the field named `name` (a script's `setFocus`). */
+  focusFieldNamed(name: string) {
+    const list = this.formFields?.filter((f) => this.fillable(f)) ?? [];
+    const k = list.findIndex((f) => f.name === name);
+    if (k >= 0) this.focusField(k);
+  }
+
+  /**
+   * Takes in what a commit with scripts changed (M24): the fields' values
+   * and shown texts, and the controls that show them (the one typed into
+   * keeps its text).
+   */
+  applyFieldChanges(c: ScriptChanged) {
+    if (!this.formFields) return;
+    for (const ch of c.fields) {
+      const f = this.formFields.find((x) => x.id[0] === ch.id[0] && x.id[1] === ch.id[1]);
+      if (!f) continue;
+      f.value = ch.value;
+      f.shown = ch.shown;
+      const fid = f.id.join(" ");
+      for (const v of this.views.values()) {
+        for (const el of v.flayer?.querySelectorAll<HTMLElement>(`[data-fid="${fid}"]`) ?? []) {
+          this.showValue(f, el);
+        }
+      }
+    }
+  }
+
+  /** Puts field `f`'s value into its control `el`. */
+  private showValue(f: FormField, el: HTMLElement) {
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      if (document.activeElement === el) return;
+      const text = f.value.type === "text" ? f.value.value : "";
+      el.value = f.shown ?? text;
+    } else if (el instanceof HTMLSelectElement) {
+      const chosen = f.value.type === "choice" ? f.value.value : [];
+      for (const o of el.options) o.selected = chosen.includes(o.value);
+    } else if (el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "radio") {
+      const on = f.boxes[Number(el.dataset.n ?? 0)]?.on;
+      el.setAttribute(
+        "aria-checked",
+        String(f.value.type === "state" && f.value.value !== null && f.value.value === on),
+      );
+    }
+  }
+
   /** Moves the keyboard to field number `k` of the tab order, showing its page. */
   focusField(k: number) {
     const list = this.formFields?.filter((f) => this.fillable(f)) ?? [];
@@ -2118,7 +2170,7 @@ export class Viewer {
   }
 
   private fillable(f: FormField) {
-    return !f.read_only && f.kind !== "other" && f.boxes.length > 0;
+    return (!f.read_only || f.kind === "button") && f.kind !== "other" && f.boxes.length > 0;
   }
 
   /** Draws page `i`'s form fields: controls over the widgets, filled in place. */
@@ -2179,6 +2231,7 @@ export class Viewer {
           Math.max(4, f.font_size > 0 ? f.font_size * ptPx : Math.min(12 * ptPx, hPx * 0.72)),
         );
         el.classList.add("field");
+        el.dataset.n = String(n);
         if (f.required) el.classList.add("required");
         el.dataset.fid = f.id.join(" ");
         el.title = f.tooltip || f.name;
@@ -2204,11 +2257,33 @@ export class Viewer {
 
   /** The control for widget `n` of field `f`. */
   private fieldControl(f: FormField, n: number, fontPx: number): HTMLElement {
-    const commit = (value: FieldValue) => {
+    // The value goes through the form's scripts (M24): they may change it,
+    // refuse it (the control gets its old value back) or change other fields.
+    const commit = (value: FieldValue, el: HTMLElement) => {
+      const [before, beforeShown] = [f.value, f.shown];
       f.value = value;
-      void this.editor?.setField(f.id, value);
+      f.shown = null;
+      void this.editor?.commitField(f.id, value).then((c) => {
+        if (c && !c.ok) {
+          f.value = before;
+          f.shown = beforeShown;
+          this.showValue(f, el);
+        } else if (c) {
+          this.applyFieldChanges(c);
+        }
+      });
     };
     const font = `${fontPx}px`;
+    if (f.kind === "button") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fbutton";
+      btn.addEventListener(
+        "click",
+        () => void this.editor?.pressButton(f.id).then((c) => c && this.applyFieldChanges(c)),
+      );
+      return btn;
+    }
     if (f.kind === "check" || f.kind === "radio") {
       const on = f.boxes[n].on;
       const btn = document.createElement("button");
@@ -2220,7 +2295,7 @@ export class Viewer {
       btn.addEventListener("click", () => {
         const next = isOn() ? (f.kind === "radio" && f.no_toggle_off ? on : null) : on;
         btn.setAttribute("aria-checked", String(next !== null && next === on));
-        commit({ type: "state", value: next ?? null });
+        commit({ type: "state", value: next ?? null }, btn);
       });
       return btn;
     }
@@ -2243,7 +2318,7 @@ export class Viewer {
       sel.dir = "auto";
       sel.addEventListener("change", () => {
         const vals = [...sel.selectedOptions].map((o) => o.value).filter((x) => x !== "");
-        commit({ type: "choice", value: vals });
+        commit({ type: "choice", value: vals }, sel);
       });
       return sel;
     }
@@ -2257,10 +2332,36 @@ export class Viewer {
     input.style.fontSize = font;
     if (f.max_len) input.maxLength = f.max_len;
     if (f.comb && f.max_len) input.classList.add("comb");
-    const text = f.value.type === "text" ? f.value.value : "";
-    input.value = text;
-    let start = text;
-    input.addEventListener("focus", () => (start = input.value));
+    const raw = () => (f.value.type === "text" ? f.value.value : "");
+    // Shown formatted ("$1,234.50") until focused, then as stored ("1234.5").
+    input.value = f.shown ?? raw();
+    let start = raw();
+    input.addEventListener("focus", () => {
+      input.value = raw();
+      start = input.value;
+    });
+    input.addEventListener("blur", () => {
+      if (input.value === start) input.value = f.shown ?? raw();
+    });
+    if (f.keystroke) {
+      // Each key goes past the field's keystroke check; a refused one is taken out again.
+      input.addEventListener("beforeinput", (e) => {
+        const ie = e as InputEvent;
+        if (ie.inputType !== "insertText" && ie.inputType !== "insertFromPaste") return;
+        const change = ie.data ?? ie.dataTransfer?.getData("text/plain") ?? "";
+        if (!change) return;
+        const before = input.value;
+        const [s0, s1] = [input.selectionStart ?? before.length, input.selectionEnd ?? before.length];
+        const typed = before.slice(0, s0) + change + before.slice(s1);
+        void this.editor?.keystroke(f.id, before, change).then((k) => {
+          // Only while the text is still what this key made.
+          if (input.value !== typed || (k.rc && k.change === change)) return;
+          const put = k.rc ? k.change : "";
+          input.value = before.slice(0, s0) + put + before.slice(s1);
+          input.setSelectionRange(s0 + put.length, s0 + put.length);
+        });
+      });
+    }
     input.addEventListener("keydown", (e) => {
       const k = e as KeyboardEvent;
       if (k.key === "Escape") {
@@ -2272,7 +2373,7 @@ export class Viewer {
       k.stopPropagation();
     });
     input.addEventListener("change", () => {
-      if (input.value !== start) commit({ type: "text", value: input.value });
+      if (input.value !== start) commit({ type: "text", value: input.value }, input);
       start = input.value;
     });
     return input;

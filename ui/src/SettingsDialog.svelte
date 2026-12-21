@@ -23,6 +23,9 @@
     /** AI agents may control the app. */
     agents: boolean;
     onagents: (on: boolean) => void;
+    /** Form scripts run (M24). */
+    scripts: boolean;
+    onscripts: (on: boolean) => void;
     author: string;
     /** Used when `author` is empty. */
     defaultAuthor: string;
@@ -38,6 +41,8 @@
     checkUpdates,
     agents,
     onagents,
+    scripts,
+    onscripts,
     author,
     defaultAuthor,
     onauthor,
@@ -51,6 +56,7 @@
   let lg: LangSetting = $state(untrack(() => language));
   let up = $state(untrack(() => checkUpdates));
   let ag = $state(untrack(() => agents));
+  let sc = $state(untrack(() => scripts));
   let version = $state("");
   let checking = $state(false);
   let checkResult = $state("");
@@ -177,6 +183,22 @@
           <input class="switch" type="checkbox" role="switch" bind:checked={up} onchange={changed} />
         </label>
         {#if checkResult}<p class="result" aria-live="polite">{checkResult}</p>{/if}
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <span class="row-label"><Icon name="textbox" size={18} />{t("set.scriptsTitle")}</span>
+        </div>
+        <label class="row switch-row">
+          <span class="muted">{t("set.scripts")}</span>
+          <input
+            class="switch scripts-switch"
+            type="checkbox"
+            role="switch"
+            bind:checked={sc}
+            onchange={() => onscripts(sc)}
+          />
+        </label>
       </section>
 
       <section class="card">

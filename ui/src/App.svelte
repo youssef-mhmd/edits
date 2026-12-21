@@ -47,7 +47,11 @@
     pagesSplit,
     pagesUndecorate,
     formFields,
-    fieldSet,
+    fieldButton,
+    fieldCommit,
+    fieldKeystroke,
+    formScripts,
+    formScriptsAllow,
     flattenDoc,
     securityInfo,
     protectDoc,
@@ -110,6 +114,7 @@
     loadSignatures,
     saveSignatures,
     type Changed,
+    type ScriptChanged,
     type Decor,
     type DocInfo,
     type AnnotStyle,
@@ -522,6 +527,15 @@
   let checkUpdates = $state(true);
   /** AI agents may control the app (Settings). */
   let agentsOn = $state(true);
+  /** Form scripts run (Settings, M24). */
+  let scriptsOn = $state(true);
+  /** Tabs whose form scripts were decided on (allowed, refused or asked). */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping, never shown
+  const scriptsDecided = new Set<number>();
+  /** A tab whose file came from the internet: may its scripts run? */
+  let scriptAsk: { tabId: number; name: string } | null = $state(null);
+  /** Messages form scripts showed (`app.alert`), first first. */
+  let scriptAlerts: string[] = $state([]);
   let update: Update | null = $state.raw(null);
   let updatePct = $state(-1); // -1 until installing
   // Back and forward point the other way in a right-to-left interface.
@@ -1077,8 +1091,14 @@
       place: (tl, page, rect) => void place(id, tl, page, rect),
       measure: (m) =>
         runEdit(id, (doc) => measureAdd(doc, { ...m, color: drawColor, author: author || defaultAuthor })),
-      fields: () => formFields(info.doc),
-      setField: (fid, value) => runEdit(id, (doc) => fieldSet(doc, fid, value)),
+      fields: () =>
+        formFields(info.doc).then((f) => {
+          if (f.length) void decideScripts(id, info.doc);
+          return f;
+        }),
+      commitField: (fid, value) => runScriptEdit(id, (doc) => fieldCommit(doc, fid, value)),
+      pressButton: (fid) => runScriptEdit(id, (doc) => fieldButton(doc, fid)),
+      keystroke: (fid, value, change) => fieldKeystroke(info.doc, fid, value, change),
     };
     // A Word tab's view is a PDF made from the document: nothing is drawn on it.
     if (docx) v.editor = null;
@@ -1426,6 +1446,79 @@
     };
     editQueue = editQueue.then(run);
     return editQueue;
+  }
+
+  /** `runEdit` for form scripts (M24), then what the scripts showed and asked for. */
+  function runScriptEdit(
+    tabId: number,
+    fn: (doc: number) => Promise<ScriptChanged>,
+  ): Promise<ScriptChanged | null> {
+    let out: ScriptChanged | null = null;
+    return runEdit(tabId, async (doc) => {
+      out = await fn(doc);
+      return out;
+    }).then(() => {
+      if (out) scriptEffects(tabId, out);
+      return out;
+    });
+  }
+
+  /** Shows what a form's scripts said and does what they asked for (M24). */
+  function scriptEffects(tabId: number, c: ScriptChanged) {
+    const v = tabs.find((x) => x.id === tabId)?.viewer;
+    if (!c.ok && c.message) notice = { text: c.message, path: null };
+    for (const e of c.effects.errors) notice = { text: t("scripts.error", { msg: e }), path: null };
+    if (c.effects.alerts.length) scriptAlerts = [...scriptAlerts, ...c.effects.alerts];
+    if (!v) return;
+    v.applyFieldChanges(c);
+    for (const r of c.effects.requests) {
+      if (r.type === "print" && tabId === activeId) openPrint();
+      else if (r.type === "page") v.goToPage(r.value);
+      else if (r.type === "focus") v.focusFieldNamed(r.value);
+    }
+  }
+
+  /**
+   * Whether a tab's form scripts run (M24): not when Settings turns them
+   * off; a file from the internet asks first; else they run. Once per tab.
+   */
+  async function decideScripts(tabId: number, doc: number) {
+    if (scriptsDecided.has(tabId)) return;
+    scriptsDecided.add(tabId);
+    try {
+      const s = await formScripts(doc);
+      if (!s.has_scripts) return;
+      if (!scriptsOn) {
+        await formScriptsAllow(doc, false);
+        return;
+      }
+      const tab = tabs.find((x) => x.id === tabId);
+      if (s.internet) scriptAsk = { tabId, name: tab ? nameOf(tab.path) : "" };
+      else await allowScripts(tabId, true);
+    } catch {
+      // The form fills as a plain one.
+    }
+  }
+
+  /** Lets a tab's scripts run, or not; allowed, the open action runs and fields show their formats. */
+  async function allowScripts(tabId: number, yes: boolean) {
+    await runScriptEdit(tabId, (doc) => formScriptsAllow(doc, yes));
+    if (yes) tabs.find((x) => x.id === tabId)?.viewer?.reloadFields();
+  }
+
+  /** The Settings switch for form scripts. */
+  function setScriptsOn(on: boolean) {
+    scriptsOn = on;
+    updateSettings({ scripts: on });
+    for (const tab of tabs) {
+      if (!tab.viewer || !scriptsDecided.has(tab.id)) continue;
+      if (on) {
+        scriptsDecided.delete(tab.id);
+        void decideScripts(tab.id, tab.viewer.info.doc);
+      } else {
+        void formScriptsAllow(tab.viewer.info.doc, false).catch(() => {});
+      }
+    }
   }
 
   /** Edits the active tab (see `runEdit`). */
@@ -2851,7 +2944,17 @@
     }
     if (paletteOpen) return;
     // Dialogs handle their own keys.
-    if (printOpen || settingsOpen || pwPrompt || unsavedPrompt || noteEdit || restoreOffer) return;
+    if (
+      printOpen ||
+      settingsOpen ||
+      pwPrompt ||
+      unsavedPrompt ||
+      noteEdit ||
+      restoreOffer ||
+      scriptAsk ||
+      scriptAlerts.length
+    )
+      return;
     if (
       cropFor ||
       headerFor ||
@@ -2980,6 +3083,7 @@
         language = settings().language;
         checkUpdates = settings().checkUpdates;
         agentsOn = settings().agents !== false;
+        scriptsOn = settings().scripts !== false;
         author = settings().author;
         if (Array.isArray(settings().markupColor)) markupColor = settings().markupColor;
         ocrOptions = settings().ocr;
@@ -4412,6 +4516,55 @@
           </div>
         </div>
       {/if}
+      {#if scriptAsk}
+        {@const ask = scriptAsk}
+        <div class="overlay">
+          <div class="password" role="alertdialog" aria-modal="true" aria-labelledby="scripts-title">
+            <p id="scripts-title"><strong>{t("scripts.askTitle")}</strong></p>
+            <p dir="auto">{t("scripts.ask", { name: ask.name })}</p>
+            <div class="actions">
+              <!-- svelte-ignore a11y_autofocus -->
+              <button
+                class="primary scripts-run"
+                autofocus
+                onclick={() => {
+                  scriptAsk = null;
+                  void allowScripts(ask.tabId, true);
+                }}
+              >
+                {t("scripts.run")}
+              </button>
+              <button
+                class="scripts-dont"
+                onclick={() => {
+                  scriptAsk = null;
+                  void allowScripts(ask.tabId, false);
+                }}
+              >
+                {t("scripts.dontRun")}
+              </button>
+            </div>
+          </div>
+        </div>
+      {:else if scriptAlerts.length}
+        <div class="overlay">
+          <div
+            class="password script-alert"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="alert-title"
+          >
+            <p id="alert-title"><strong>{t("scripts.alertTitle")}</strong></p>
+            <p dir="auto" class="alert-text">{scriptAlerts[0]}</p>
+            <div class="actions">
+              <!-- svelte-ignore a11y_autofocus -->
+              <button class="primary" autofocus onclick={() => (scriptAlerts = scriptAlerts.slice(1))}>
+                {t("scripts.ok")}
+              </button>
+            </div>
+          </div>
+        </div>
+      {/if}
       {#if noteEdit}
         <div class="overlay">
           <form
@@ -4480,6 +4633,8 @@
           {theme}
           {language}
           {checkUpdates}
+          scripts={scriptsOn}
+          onscripts={setScriptsOn}
           agents={agentsOn}
           onagents={(on) => {
             agentsOn = on;
