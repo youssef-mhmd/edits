@@ -132,7 +132,7 @@ impl Session {
                 base.iter().find(|f| f.obj == set.id).ok_or_else(|| EditError::Pages("that field is gone".into()))?;
             pending.push((field, normalise(field, set.value)?, set.shown));
         }
-        let own_group = self.group.is_none();
+        let own_group = !self.in_group();
         if own_group {
             self.begin_group();
         }

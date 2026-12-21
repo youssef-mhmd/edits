@@ -653,6 +653,11 @@ impl Session {
         self.group = Some(None);
     }
 
+    /// Whether a group is open (changes go into its undo step).
+    pub fn in_group(&self) -> bool {
+        self.group.is_some()
+    }
+
     /// Ends the group `begin_group` started. With `keep` false its changes
     /// are taken back and cannot be redone (a batch that failed part way);
     /// returns the pages to draw again.

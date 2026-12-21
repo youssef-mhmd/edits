@@ -361,18 +361,8 @@ impl Scripts {
             work.shown.insert(id, shown.clone());
             sets.push(FieldSet { id, value, shown });
         }
-        let mut pages = Vec::new();
-        s.begin_group();
-        let applied = s.set_fields(sets.clone()).map(|p| pages.extend(p));
-        match applied {
-            Ok(()) => {
-                s.end_group(true).map_err(|e| e.to_string())?;
-            }
-            Err(e) => {
-                let _ = s.end_group(false);
-                return Err(e.to_string());
-            }
-        }
+        // set_fields is one undo step, or part of the group already open (an agent's batch).
+        let mut pages = s.set_fields(sets.clone()).map_err(|e| e.to_string())?;
         pages.sort_unstable();
         pages.dedup();
         let changed = sets.into_iter().map(|f| (f.id, f.value, f.shown)).collect();
@@ -776,6 +766,21 @@ mod tests {
         assert_eq!(now(&mut s, "a.x").0, "X");
         js.commit(&mut s, input, text("go")).unwrap();
         assert_eq!(["a", "a.x", "ab"].map(|n| now(&mut s, n).0), ["", "", "B"]);
+    }
+
+    #[test]
+    fn commits_inside_a_group_are_one_step() {
+        // An agent's batch: a commit and a button, then one undo.
+        let (mut s, mut js) = form();
+        let (qty, reset) = (id(&mut s, "qty"), id(&mut s, "reset"));
+        js.commit(&mut s, qty, text("2")).unwrap();
+        s.begin_group();
+        js.commit(&mut s, qty, text("3")).unwrap();
+        js.button(&mut s, reset).unwrap();
+        s.end_group(true).unwrap();
+        assert_eq!(now(&mut s, "qty").0, "");
+        s.undo().unwrap();
+        assert_eq!(now(&mut s, "qty").0, "2", "the whole group is taken back");
     }
 
     #[test]
