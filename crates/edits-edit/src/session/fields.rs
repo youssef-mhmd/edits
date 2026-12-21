@@ -124,6 +124,38 @@ impl Session {
     /// rebuild (M24: a commit and the calculations it caused). Read-only
     /// fields take values here: calculated totals usually are. Returns the
     /// pages to draw again.
+    /// Writes the appearances of the fields `ids` again from their values,
+    /// in edits' own type (M25: values a converted XFA form's appearances
+    /// can't show). One undo step; the values do not change.
+    pub fn redraw_fields(&mut self, ids: &[Ref]) -> Result<(), EditError> {
+        let base = self.base_fields()?.clone();
+        let own_group = !self.in_group();
+        if own_group {
+            self.begin_group();
+        }
+        for &id in ids {
+            let Some(field) = base.iter().find(|f| f.obj == id) else { continue };
+            let e = self.field_values.entry(id).or_insert_with(|| FieldEntry {
+                versions: vec![field.value.clone()],
+                cur: 0,
+                saved: 0,
+                shown: Vec::new(),
+            });
+            let from = e.cur;
+            let (value, shown) = (e.versions[e.cur].clone(), e.shown_now().cloned());
+            e.versions.push(value);
+            e.cur = e.versions.len() - 1;
+            e.shown.resize(e.cur, None);
+            e.shown.push(shown);
+            let to = e.cur;
+            self.push(Command::Field { obj: id, from, to });
+        }
+        if own_group {
+            self.end_group(true)?;
+        }
+        Ok(self.rebuild()?)
+    }
+
     pub fn set_fields(&mut self, sets: Vec<FieldSet>) -> Result<Vec<u32>, EditError> {
         let base = self.base_fields()?.clone();
         let mut pending = Vec::new();
@@ -720,6 +752,22 @@ mod tests {
         let mut s3 = Session::open(&path).unwrap();
         let f3 = s3.fields().unwrap();
         assert!(matches!(&f3[0].field.value, FieldValue::Text(t) if t.starts_with("علي")));
+    }
+
+    #[test]
+    fn redrawn_fields_get_edits_appearance_with_their_value() {
+        let mut s = session();
+        let name = s.fields().unwrap()[0].field.obj;
+        assert!(s.tail().is_none());
+        s.redraw_fields(&[name]).unwrap();
+        let (f, fields) = reread(&s);
+        assert_eq!(fields[0].value, FieldValue::Text("Ali".into()), "the value stays");
+        let w = f.get(fields[0].widgets[0].obj).unwrap();
+        let ap = f.resolve(w.as_dict().unwrap().get(b"AP").unwrap()).unwrap();
+        let n = f.resolve(ap.as_dict().unwrap().get(b"N").unwrap()).unwrap();
+        let Obj::Stream(d, _) = n else { panic!("no appearance stream") };
+        let fonts = d.get(b"Resources").unwrap().as_dict().unwrap().get(b"Font").unwrap().as_dict().unwrap().clone();
+        assert!(fonts.get(b"EditsF0").is_some());
     }
 
     #[test]

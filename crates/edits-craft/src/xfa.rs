@@ -100,6 +100,55 @@ fn convert_doc(doc: &mut Document) -> Result<Option<Converted>, Error> {
     Ok(Some(Converted { bytes, pages: written.pages, fields: written.fields, warnings, redraw }))
 }
 
+/// What converting a form to a file gave.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Report {
+    pub pages: usize,
+    pub fields: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Converts the dynamic XFA form at `src` into a file at `out`, written
+/// through `out.part` and renamed, with the values PdfCraft's fonts can't
+/// draw drawn again by edits. `Ok(None)`: not a dynamic XFA form, nothing
+/// written. `src` is only read.
+pub fn convert_file(src: &std::path::Path, password: &str, out: &std::path::Path) -> Result<Option<Report>, Error> {
+    let data = Arc::new(std::fs::read(src)?);
+    let Some(c) = convert(data, password)? else { return Ok(None) };
+    let mut part = out.as_os_str().to_owned();
+    part.push(".part");
+    let part = std::path::PathBuf::from(part);
+    let done = (|| -> Result<(), Error> {
+        std::fs::write(&part, &c.bytes)?;
+        if c.redraw.is_empty() {
+            std::fs::rename(&part, out)?;
+            return Ok(());
+        }
+        let pdf = |e: edits_edit::pdf::PdfError| Error::Xfa(e.to_string());
+        let mut s = if password.is_empty() {
+            edits_edit::Session::open(&part).map_err(pdf)?
+        } else {
+            edits_edit::Session::open_with_password(&part, password).map_err(pdf)?
+        };
+        let ids: Vec<_> = s
+            .fields()
+            .map_err(pdf)?
+            .into_iter()
+            .filter(|f| c.redraw.contains(&f.field.name))
+            .map(|f| f.field.obj)
+            .collect();
+        s.redraw_fields(&ids)?;
+        s.save(out)?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&part);
+    if done.is_err() {
+        let _ = std::fs::remove_file(out);
+    }
+    done?;
+    Ok(Some(Report { pages: c.pages, fields: c.fields, warnings: c.warnings }))
+}
+
 /// A line of the form's printed text that the standard fonts can't draw,
 /// in PdfCraft's page coordinates (points, y down from the top).
 #[derive(Debug, Clone, PartialEq)]
@@ -412,6 +461,36 @@ mod tests {
         assert!(text.iter().any(|t| t.contains("الاسم الكامل")), "{text:?}");
         assert!(!text.iter().any(|t| t.contains('?')), "{text:?}");
         assert!(c.redraw.iter().any(|n| n.ends_with("name")), "{:?}", c.redraw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arabic_value_gets_edits_appearance() {
+        let dir = temp_dir("value");
+        let src = dir.join("form.pdf");
+        let original = shell(&arabic_xdp());
+        std::fs::write(&src, &original).unwrap();
+        let out = dir.join("copy.pdf");
+        let r = convert_file(&src, "", &out).unwrap().expect("converted");
+        assert!(r.fields >= 1);
+        assert_eq!(std::fs::read(&src).unwrap(), original, "the original is untouched");
+        assert!(!dir.join("copy.pdf.part").exists());
+        let mut s = Session::open(&out).unwrap();
+        assert_eq!(value(&mut s, "name"), FieldValue::Text("محمد".into()));
+        let f = PdfFile::open(std::fs::read(&out).unwrap()).unwrap();
+        let field = edits_edit::forms::read_fields(&f).unwrap().into_iter().find(|x| x.name.ends_with("name")).unwrap();
+        let w = f.get(field.widgets[0].obj).unwrap();
+        let ap = f.resolve(w.as_dict().unwrap().get(b"AP").unwrap()).unwrap();
+        let n = f.resolve(ap.as_dict().unwrap().get(b"N").unwrap()).unwrap();
+        let edits_edit::pdf::Obj::Stream(d, _) = n else { panic!("no appearance stream") };
+        let res = f.resolve(d.get(b"Resources").unwrap()).unwrap();
+        let fonts = f.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).unwrap();
+        assert!(fonts.as_dict().unwrap().get(b"EditsF0").is_some(), "drawn by edits");
+        assert!(convert_file(&dir.join("missing.pdf"), "", &dir.join("x.pdf")).is_err());
+        let blank = dir.join("blank.pdf");
+        std::fs::write(&blank, edits_edit::blank_pdf(595.0, 842.0, 1, None)).unwrap();
+        assert!(convert_file(&blank, "", &dir.join("y.pdf")).unwrap().is_none());
+        assert!(!dir.join("y.pdf").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
