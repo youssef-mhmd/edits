@@ -43,10 +43,18 @@ pub fn convert(data: Arc<Vec<u8>>, password: &str) -> Result<Option<Converted>, 
 }
 
 fn convert_doc(doc: &mut Document) -> Result<Option<Converted>, Error> {
+    let fail = |e: xfa::XfaError| Error::Xfa(e.to_string());
+    // A form that would be laid out but whose packets can't be read (too
+    // large, say) is refused with the reason, not passed over in silence.
+    if let Some(shape) = xfa::xfa_shape(doc)
+        && !shape.laid_out
+        && (shape.needs_rendering || !shape.has_fields)
+    {
+        xfa::read_packets(doc).map_err(fail)?;
+    }
     if !xfa::is_dynamic(doc) {
         return Ok(None);
     }
-    let fail = |e: xfa::XfaError| Error::Xfa(e.to_string());
     let packets =
         xfa::read_packets(doc).map_err(fail)?.ok_or_else(|| Error::Xfa("the form has no XFA packets".into()))?;
     if packets.xdp.trim().is_empty() {
@@ -93,11 +101,42 @@ fn convert_doc(doc: &mut Document) -> Result<Option<Converted>, Error> {
             warnings.push(format!("{}: {e}", f.name));
         }
     }
+    settle_appearances(doc, &mut redraw)?;
     let bytes = pdfcraft_cos::write_full(doc, &SaveOptions::default())?;
     let mut seen = std::collections::HashSet::new();
     warnings.retain(|w| seen.insert(w.clone()));
     warnings.truncate(MAX_WARNINGS);
     Ok(Some(Converted { bytes, pages: written.pages, fields: written.fields, warnings, redraw }))
+}
+
+/// Every field PdfCraft drew with `?` (its mark on a widget) goes to
+/// `redraw`, for edits to draw again, and the marks come off. So does the
+/// form's /NeedAppearances that PdfCraft set for them: with it on, readers
+/// build their own appearance (PDFium's has no shaping) over edits' one.
+fn settle_appearances(doc: &mut Document, redraw: &mut Vec<String>) -> Result<(), Error> {
+    for f in pdfcraft_forms::fields(doc) {
+        for w in &f.widgets {
+            if doc.get(w.obj).as_dict().is_some_and(|d| pdfcraft_fonts::undrawn_mark(d).is_some()) {
+                if !redraw.contains(&f.name) {
+                    redraw.push(f.name.clone());
+                }
+                doc.update_dict(w.obj, |d| pdfcraft_fonts::set_undrawn_mark(d, None))?;
+            }
+        }
+    }
+    let Some(root) = doc.root() else { return Ok(()) };
+    match doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()) {
+        Some(Object::Ref(r)) => doc.update_dict(r, |d| {
+            d.remove(b"NeedAppearances");
+        })?,
+        Some(Object::Dict(mut af)) => {
+            if af.remove(b"NeedAppearances").is_some() {
+                doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af)))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// What converting a form to a file gave.
@@ -381,6 +420,18 @@ pub mod samples {
         )
     }
 
+    /// PdfCraft's own sample of every field kind (choice lists, password,
+    /// signature, image, barcode, a calculated field).
+    pub fn kinds_xdp() -> String {
+        pdfcraft_xfa::fixtures::fields_template("")
+    }
+
+    /// PdfCraft's sample form with a table of `rows` rows that runs onto
+    /// more pages, its header repeated.
+    pub fn rows_xdp(rows: usize) -> String {
+        pdfcraft_xfa::fixtures::template(rows)
+    }
+
     /// A template with nothing to lay out.
     pub fn empty_xdp() -> String {
         r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"></template></xdp:xdp>"#.into()
@@ -486,6 +537,12 @@ mod tests {
         let res = f.resolve(d.get(b"Resources").unwrap()).unwrap();
         let fonts = f.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).unwrap();
         assert!(fonts.as_dict().unwrap().get(b"EditsF0").is_some(), "drawn by edits");
+        // Readers must keep edits' appearance, not build their own unshaped one.
+        let root = f.resolve(f.trailer.get(b"Root").unwrap()).unwrap();
+        let acro = f.resolve(root.as_dict().unwrap().get(b"AcroForm").unwrap()).unwrap();
+        let need = acro.as_dict().unwrap().get(b"NeedAppearances").map(|o| f.resolve(o).unwrap());
+        assert!(!matches!(need, Some(edits_edit::pdf::Obj::Bool(true))), "NeedAppearances left on");
+        assert!(w.as_dict().unwrap().get(b"PCUndrawn").is_none(), "PdfCraft's mark left in the copy");
         assert!(convert_file(&dir.join("missing.pdf"), "", &dir.join("x.pdf")).is_err());
         let blank = dir.join("blank.pdf");
         std::fs::write(&blank, edits_edit::blank_pdf(595.0, 842.0, 1, None)).unwrap();
@@ -508,6 +565,13 @@ mod tests {
     #[test]
     fn empty_template_is_refused() {
         assert!(convert(Arc::new(shell(&empty_xdp())), "").is_err());
+    }
+
+    #[test]
+    fn oversized_packet_is_refused_with_a_reason() {
+        let huge = format!("<!--{}-->", "x".repeat(65 << 20));
+        let e = convert(Arc::new(shell(&xdp(&huge, ""))), "").unwrap_err();
+        assert!(e.to_string().contains("limit"), "{e}");
     }
 
     #[test]
