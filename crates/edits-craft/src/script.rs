@@ -102,7 +102,6 @@ struct Work {
     /// Fields given a new value (in the order they were).
     changed: Vec<Ref>,
     effects: Effects,
-    resets: Vec<Vec<String>>,
     started: Instant,
     pages: usize,
 }
@@ -256,7 +255,6 @@ impl Scripts {
             shown: views.into_iter().map(|v| (v.field.obj, v.shown)).collect(),
             changed: Vec::new(),
             effects: Effects::default(),
-            resets: Vec::new(),
             started: Instant::now(),
             pages: s.page_count().map_or(1, |n| n as usize),
         })
@@ -313,7 +311,7 @@ impl Scripts {
     /// Runs the calculations once each in order, formats what changed, and
     /// applies it all to the session as one step.
     fn finish(&mut self, s: &mut Session, mut work: Work) -> Result<Commit, String> {
-        if !work.changed.is_empty() || !work.resets.is_empty() {
+        if !work.changed.is_empty() {
             for id in self.order.clone() {
                 if work.time_left().is_zero() {
                     self.report(
@@ -363,21 +361,9 @@ impl Scripts {
             work.shown.insert(id, shown.clone());
             sets.push(FieldSet { id, value, shown });
         }
-        let snapshot = |s: &mut Session| -> HashMap<Ref, (FieldValue, Option<String>)> {
-            s.fields()
-                .map(|v| v.into_iter().map(|v| (v.field.obj, (v.field.value, v.shown))).collect())
-                .unwrap_or_default()
-        };
-        let before = if work.resets.is_empty() { HashMap::new() } else { snapshot(s) };
         let mut pages = Vec::new();
         s.begin_group();
-        let applied = (|| {
-            pages.extend(s.set_fields(sets.clone())?);
-            for names in &work.resets {
-                pages.extend(s.reset_fields(names)?);
-            }
-            Ok::<(), edits_edit::EditError>(())
-        })();
+        let applied = s.set_fields(sets.clone()).map(|p| pages.extend(p));
         match applied {
             Ok(()) => {
                 s.end_group(true).map_err(|e| e.to_string())?;
@@ -389,17 +375,7 @@ impl Scripts {
         }
         pages.sort_unstable();
         pages.dedup();
-        let mut changed: Vec<(Ref, FieldValue, Option<String>)> =
-            sets.into_iter().map(|f| (f.id, f.value, f.shown)).collect();
-        // What resets changed too.
-        if !work.resets.is_empty() {
-            for (id, now) in snapshot(s) {
-                if before.get(&id) != Some(&now) {
-                    changed.retain(|c| c.0 != id);
-                    changed.push((id, now.0, now.1));
-                }
-            }
-        }
+        let changed = sets.into_iter().map(|f| (f.id, f.value, f.shown)).collect();
         Ok(Commit { ok: true, message: None, pages, changed, effects: work.effects })
     }
 
@@ -470,13 +446,28 @@ impl Scripts {
         }
         for r in &o.requests {
             match r {
-                WireRequest::Reset(names) => work.resets.push(names.clone()),
+                WireRequest::Reset(names) => self.reset(work, names),
                 WireRequest::Print => work.effects.requests.push(Request::Print),
                 WireRequest::Page(p) => work.effects.requests.push(Request::Page(*p as u32)),
                 WireRequest::Focus(n) => work.effects.requests.push(Request::Focus(n.clone())),
             }
         }
         Some(o)
+    }
+
+    /// `resetForm`: the named fields (and those under them; all when none
+    /// are named) go back to their defaults in the working copy, so the
+    /// calculations that follow see them, as in Acrobat.
+    fn reset(&self, work: &mut Work, names: &[String]) {
+        let named = |n: &str| {
+            names.is_empty()
+                || names.iter().any(|m| n == m || n.strip_prefix(m.as_str()).is_some_and(|r| r.starts_with('.')))
+        };
+        for f in
+            self.fields.iter().filter(|f| named(&f.name) && !matches!(f.kind, FieldKind::Button | FieldKind::Other))
+        {
+            work.set(f.obj, f.default.clone());
+        }
     }
 
     /// Reports an error the first time for this script.
@@ -765,8 +756,26 @@ mod tests {
         assert!(c.changed.iter().any(|(r, v, _)| *r == name && *v == text("")), "a reset names what it changed");
         assert_eq!(now(&mut s, "name").0, "");
         assert_eq!(now(&mut s, "price").0, "5", "its default");
+        assert_eq!(now(&mut s, "total"), ("5".into(), Some("$5.00".into())), "calculated again after the reset");
         s.undo().unwrap();
         assert_eq!(now(&mut s, "name").0, "Ali", "a reset is one step");
+    }
+
+    #[test]
+    fn reset_takes_named_fields_and_those_under_them() {
+        let calcs = [
+            ("a", "event.value = 'A';"),
+            ("a.x", "event.value = 'X';"),
+            ("ab", "event.value = 'B';"),
+            ("r", "if (this.getField('in').value == 'go') this.resetForm(['a']);"),
+        ];
+        let mut s = session(edits_edit::fixtures::calc_form_pdf(&calcs));
+        let mut js = Scripts::new(&mut s, "r.pdf").unwrap().unwrap();
+        let input = id(&mut s, "in");
+        js.commit(&mut s, input, text("1")).unwrap();
+        assert_eq!(now(&mut s, "a.x").0, "X");
+        js.commit(&mut s, input, text("go")).unwrap();
+        assert_eq!(["a", "a.x", "ab"].map(|n| now(&mut s, n).0), ["", "", "B"]);
     }
 
     #[test]

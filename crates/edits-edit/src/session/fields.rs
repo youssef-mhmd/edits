@@ -173,23 +173,6 @@ impl Session {
         Ok(pages)
     }
 
-    /// Resets the named fields (exactly, or a field under one: "a" resets
-    /// "a.b"), or every field when `names` is empty, to their defaults
-    /// (/DV), as one undo step.
-    pub fn reset_fields(&mut self, names: &[String]) -> Result<Vec<u32>, EditError> {
-        let named = |n: &str| {
-            names.is_empty()
-                || names.iter().any(|m| n == m || n.strip_prefix(m.as_str()).is_some_and(|r| r.starts_with('.')))
-        };
-        let sets: Vec<FieldSet> = self
-            .base_fields()?
-            .iter()
-            .filter(|f| named(&f.name) && !matches!(f.kind, FieldKind::Button | FieldKind::Other))
-            .map(|f| FieldSet { id: f.obj, value: f.default.clone(), shown: None })
-            .collect();
-        self.set_fields(sets)
-    }
-
     /// The pages (indexes now) a field's widgets are on.
     pub(super) fn field_pages(&self, id: Ref) -> Vec<u32> {
         let mut v: Vec<u32> = self
@@ -850,26 +833,6 @@ mod tests {
         s.set_fields(vec![FieldSet { id: total, value: FieldValue::Text("9".into()), shown: None }]).unwrap();
         let (_, fields) = reread(&s);
         assert_eq!(fields.iter().find(|f| f.name == "total").unwrap().value, FieldValue::Text("9".into()));
-    }
-
-    #[test]
-    fn reset_goes_to_defaults() {
-        let mut s = script_session();
-        let [qty, price, name] = ["qty", "price", "name"].map(|n| id_of(&mut s, n));
-        for id in [qty, price, name] {
-            s.set_field(id, FieldValue::Text("7".into())).unwrap();
-        }
-        s.reset_fields(&["qty".to_string(), "price".to_string()]).unwrap();
-        let value =
-            |s: &mut Session, id| s.fields().unwrap().into_iter().find(|f| f.field.obj == id).unwrap().field.value;
-        assert_eq!(value(&mut s, qty), FieldValue::Text(String::new()));
-        assert_eq!(value(&mut s, price), FieldValue::Text("5".into()));
-        assert_eq!(value(&mut s, name), FieldValue::Text("7".into()), "not named");
-        s.reset_fields(&[]).unwrap();
-        assert_eq!(value(&mut s, name), FieldValue::Text(String::new()));
-        s.undo().unwrap();
-        s.undo().unwrap();
-        assert_eq!(value(&mut s, qty), FieldValue::Text("7".into()), "each reset one step");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // Drives the edits app through WebView2's DevTools protocol.
 // usage: node scripts/ui-drive.mjs <pdf or ""> <steps.json> <screenshot dir>
 // Needs a release build (npx tauri build --no-bundle). The viewer is on window.__viewer.
-// steps: [{eval: "js"}, {key: "PageDown", ctrl?, shift?, code?}, {click: "css selector"},
+// steps: [{eval: "js"}, {key: "PageDown", ctrl?, shift?, code?, text?}, {click: "css selector"},
 //         {select: ["css", "value"]}, {wait: ms}, {shot: "name"}, {log: "js expr", expect?: value}]
 //        {mcp: [requests]}: an agent (`edits.exe --mcp`, started on first use) sends JSON-RPC requests;
 //        {mcpClose: true} ends it; {mcpLog: true, expect?: "text"} prints its replies (and checks one holds the text).
@@ -106,7 +106,8 @@ for (const s of steps) {
   if (s.key) {
     const mods = (s.alt ? 1 : 0) | (s.ctrl ? 2 : 0) | (s.shift ? 8 : 0);
     const base = { key: s.key, code: s.code ?? s.key, modifiers: mods, windowsVirtualKeyCode: s.vk ?? 0 };
-    await send("Input.dispatchKeyEvent", { type: "keyDown", ...base });
+    // `text` types that character too (a key with no text only presses).
+    await send("Input.dispatchKeyEvent", { type: "keyDown", ...base, ...(s.text ? { text: s.text } : {}) });
     await send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
   }
   if (s.launch) {
