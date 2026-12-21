@@ -21,6 +21,27 @@ pub fn pdf_of(objs: &[(u32, String)]) -> Vec<u8> {
     b
 }
 
+/// A one-page form of text fields: `in`, then calculated fields with the
+/// given scripts as literal strings (each run, in order, when `in` changes).
+pub fn calc_form_pdf(calcs: &[(&str, &str)]) -> Vec<u8> {
+    let mut objs: Vec<(u32, String)> = Vec::new();
+    let n = calcs.len() as u32 + 1;
+    let refs: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + i)).collect();
+    objs.push((1, format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{}] >> >>", refs.join(" "))));
+    objs.push((2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()));
+    objs.push((3, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [{}] >>", refs.join(" "))));
+    let w = |i: u32, rest: String| {
+        let y = 380 - 22 * i;
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 {} 200 {}] /P 3 0 R {rest} >>", y - 18, y)
+    };
+    objs.push((4, w(0, "/T (in)".into())));
+    for (i, (name, script)) in calcs.iter().enumerate() {
+        let i = i as u32 + 1;
+        objs.push((4 + i, w(i, format!("/T ({name}) /AA << /C {} >>", js(script)))));
+    }
+    pdf_of(&objs)
+}
+
 /// A JavaScript action with `js` as a literal string (balanced brackets only).
 fn js(js: &str) -> String {
     format!("<< /S /JavaScript /JS ({js}) >>")

@@ -502,7 +502,7 @@ static CATALOG: &[Tool] = &[
         "field_set",
         Front,
         false,
-        "Fills in a form field (names from fields). Text, true/false for check boxes, a choice.",
+        "Fills in a form field (names from fields); the form's scripts run. Text, true/false for check boxes, a choice.",
         [
             TAB,
             ("field", "string", true, "The field's name."),
@@ -513,6 +513,13 @@ static CATALOG: &[Tool] = &[
                 "Text (taken literally); true or false; a radio state; a choice or list of choices."
             ),
         ]
+    ),
+    tool!(
+        "field_button",
+        Front,
+        false,
+        "Presses a form's push button (kind button in fields), running its script.",
+        [TAB, ("field", "string", true, "The button's name.")]
     ),
     tool!("flatten", Front, true, "Makes form fields and comments part of the pages (no longer editable).", [TAB]),
     tool!(
@@ -759,7 +766,7 @@ static CATALOG: &[Tool] = &[
                 "edits",
                 "array<object>",
                 true,
-                "Up to 100 {tool, args}: tool one of annotate, annotation_update, annotation_remove, paragraph_set, item_add, item_set, items_set, object_set, link_set, field_set, scan_set, bookmark_edit, properties_set, sign, measure; args as that tool takes them, without tab."
+                "Up to 100 {tool, args}: tool one of annotate, annotation_update, annotation_remove, paragraph_set, item_add, item_set, items_set, object_set, link_set, field_set, field_button, scan_set, bookmark_edit, properties_set, sign, measure; args as that tool takes them, without tab."
             ),
         ]
     ),
@@ -1104,6 +1111,7 @@ pub const BATCHABLE: &[&str] = &[
     "object_set",
     "link_set",
     "field_set",
+    "field_button",
     "scan_set",
     "bookmark_edit",
     "properties_set",

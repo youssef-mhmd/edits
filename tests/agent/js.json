@@ -1,0 +1,26 @@
+[
+  {"copy": ["corpus/files/js/calc.pdf", "calc.pdf"]},
+  {"call": "open", "args": {"path": "calc.pdf"}, "save": "a"},
+  {"call": "fields", "args": {"tab": "${a.tab}"}, "expect": {"json": {"$contains": "\"total\"", "$lacks": "AFSimple_Calculate"}}},
+  {"call": "field_set", "args": {"tab": "${a.tab}", "field": "qty", "value": 2}, "expect": {"json": {"value": "2", "dirty": true}}},
+  {"call": "field_set", "args": {"tab": "${a.tab}", "field": "price", "value": "1234.5"},
+   "expect": {"json": {"shown": "$1,234.50", "changed": {"$contains": "$1,236.50"}}}},
+  {"call": "field_set", "args": {"tab": "${a.tab}", "field": "pct", "value": "150"}, "expect": {"error": "Invalid value"}},
+  {"call": "field_set", "args": {"tab": "${a.tab}", "field": "when", "value": "not a date"}, "expect": {"error": "when"}},
+  {"call": "field_set", "args": {"tab": "${a.tab}", "field": "boom", "value": "x"}, "expect": {"json": {"errors": {"$contains": "boom"}}}},
+  {"call": "field_button", "args": {"tab": "${a.tab}", "field": "go"}, "expect": {"json": {"changed": {"$contains": "1235.5"}}}},
+  {"call": "undo", "args": {"tab": "${a.tab}"}},
+  {"call": "fields", "args": {"tab": "${a.tab}"}, "expect": {"json": {"$contains": "1236.5"}}},
+  {"call": "field_button", "args": {"tab": "${a.tab}", "field": "total"}, "expect": {"error": "not a push button"}},
+  {"call": "save", "args": {"tab": "${a.tab}", "path": "saved.pdf", "copy": true}},
+  {"call": "open", "args": {"path": "saved.pdf", "silent": true}, "save": "s"},
+  {"call": "fields", "args": {"tab": "${s.tab}"}, "expect": {"json": {"$contains": "1236.5"}}},
+  {"call": "batch", "args": {"tab": "${a.tab}", "edits": [
+    {"tool": "field_set", "args": {"field": "qty", "value": 3}},
+    {"tool": "field_button", "args": {"field": "reset"}}
+  ]}},
+  {"call": "fields", "args": {"tab": "${a.tab}"}, "expect": {"json": {"$lacks": "1237.5"}}},
+  {"call": "undo", "args": {"tab": "${a.tab}"}},
+  {"call": "fields", "args": {"tab": "${a.tab}"}, "expect": {"json": {"$contains": "1236.5"}}},
+  {"call": "close", "args": {"tab": "${a.tab}"}}
+]

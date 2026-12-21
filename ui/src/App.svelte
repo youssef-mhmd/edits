@@ -531,7 +531,7 @@
   let scriptsOn = $state(true);
   /** Tabs whose form scripts were decided on (allowed, refused or asked). */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping, never shown
-  const scriptsDecided = new Set<number>();
+  const scriptsDecided = new Map<number, Promise<void>>();
   /** A tab whose file came from the internet: may its scripts run? */
   let scriptAsk: { tabId: number; name: string } | null = $state(null);
   /** Messages form scripts showed (`app.alert`), first first. */
@@ -1358,6 +1358,10 @@
         changed(id, c);
         return c;
       }),
+    async scriptsReady(id) {
+      const v = tabs.find((t) => t.id === id)?.viewer;
+      if (v) await decideScripts(id, v.info.doc);
+    },
     afterHistory(id) {
       tabs.find((t) => t.id === id)?.viewer?.reloadFields();
       reloadOutline(id);
@@ -1482,9 +1486,16 @@
    * Whether a tab's form scripts run (M24): not when Settings turns them
    * off; a file from the internet asks first; else they run. Once per tab.
    */
-  async function decideScripts(tabId: number, doc: number) {
-    if (scriptsDecided.has(tabId)) return;
-    scriptsDecided.add(tabId);
+  function decideScripts(tabId: number, doc: number): Promise<void> {
+    let p = scriptsDecided.get(tabId);
+    if (!p) {
+      p = decide(tabId, doc);
+      scriptsDecided.set(tabId, p);
+    }
+    return p;
+  }
+
+  async function decide(tabId: number, doc: number) {
     try {
       const s = await formScripts(doc);
       if (!s.has_scripts) return;

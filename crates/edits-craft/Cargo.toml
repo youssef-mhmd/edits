@@ -22,10 +22,16 @@ pdfcraft-xfdf = { workspace = true }
 wordcraft-doc = { workspace = true }
 wordcraft-docx = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 png = "0.17"
+
+[[test]]
+name = "script_worker"
+harness = false
 
 [lints]
 workspace = true

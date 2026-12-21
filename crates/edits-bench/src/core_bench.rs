@@ -238,7 +238,7 @@ pub fn run(files: &[PathBuf], json: Option<&str>, workers: Option<usize>) -> Res
 }
 
 /// Private memory of this process in MB.
-fn private_mb() -> f64 {
+pub(crate) fn private_mb() -> f64 {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
     let Ok(mut sys) = System::new() else { return 0.0 };
     let pid = Pid::from_u32(std::process::id());

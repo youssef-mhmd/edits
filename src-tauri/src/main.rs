@@ -6,6 +6,10 @@ fn main() {
     if edits_core::worker::serve_if_requested() {
         return;
     }
+    // Started again to run a document's form scripts (M24).
+    if edits_craft::script_worker::serve_if_requested() {
+        return;
+    }
     // `edits --mcp`: the stdio bridge for AI agents (connects to, or starts, the app).
     if edits_app::agent::bridge::bridge_if_requested() {
         return;

@@ -21,14 +21,17 @@ use edits_edit::forms::{Field, FieldKind, FieldValue, FormScripts, has_scripts, 
 use edits_edit::pdf::{PdfFile, Ref};
 use edits_edit::session::FieldSet;
 use pdfcraft_forms::af;
-use pdfcraft_js::session::{Job, ScriptSession};
-use pdfcraft_js::{DocInfo, Event, FieldState, FieldType, Outcome};
+
+use crate::script_worker::{ScriptEngine, WireField, WireJob, WireOutcome, WireRequest};
 use serde::Serialize;
 
 /// One script run's limit.
 const RUN_LIMIT: Duration = Duration::from_secs(1);
 /// A commit's (or a button's, or the open action's) whole budget.
 const COMMIT_LIMIT: Duration = Duration::from_secs(2);
+/// Characters of a script's error shown.
+const MAX_ERROR: usize = 200;
+
 /// Alerts kept from one commit.
 const MAX_ALERTS: usize = 5;
 
@@ -81,7 +84,7 @@ pub struct Scripts {
     actions: HashMap<Ref, af::Actions>,
     /// Calculated fields in calculation order.
     order: Vec<Ref>,
-    engine: Option<ScriptSession>,
+    engine: ScriptEngine,
     reported: HashSet<(String, &'static str)>,
     opened: bool,
 }
@@ -142,7 +145,7 @@ impl Scripts {
             form,
             actions,
             order,
-            engine: None,
+            engine: ScriptEngine::default(),
             reported: HashSet::new(),
             opened: false,
         }))
@@ -163,7 +166,7 @@ impl Scripts {
         }
         let Some(js) = field.scripts.keystroke.clone() else { return pass };
         let Ok(mut work) = self.work(s) else { return pass };
-        let mut ev = Event::field("Keystroke", &field.name, value);
+        let mut ev = Ev::field("Keystroke", &field.name, value);
         ev.change = change.to_string();
         ev.will_commit = false;
         match self.run(&mut work, &js, ev, &field.name, "keystroke") {
@@ -203,7 +206,7 @@ impl Scripts {
         let field = self.field(id)?.clone();
         let mut work = self.work(s)?;
         if let Some(js) = &field.action {
-            let mut ev = Event::field("Mouse Up", &field.name, "");
+            let mut ev = Ev::field("Mouse Up", &field.name, "");
             ev.will_commit = false;
             self.run(&mut work, js, ev, &field.name, "action");
         }
@@ -216,7 +219,7 @@ impl Scripts {
         if !self.opened {
             self.opened = true;
             if let Some(js) = self.form.open.clone() {
-                self.run(&mut work, &js, Event::doc("Open"), "<document>", "open");
+                self.run(&mut work, &js, Ev::doc("Open"), "<document>", "open");
             }
         }
         self.finish(s, work)
@@ -267,7 +270,7 @@ impl Scripts {
         if actions.format != af::Format::None {
             t = actions.keystroke(&field.name, &t)?;
         } else if let Some(js) = &field.scripts.keystroke {
-            let ev = Event::field("Keystroke", &field.name, &t);
+            let ev = Ev::field("Keystroke", &field.name, &t);
             if let Some(o) = self.run(work, js, ev, &field.name, "keystroke") {
                 if !o.rc {
                     return Err(refusal(
@@ -285,7 +288,7 @@ impl Scripts {
         if actions.validate != af::Validate::None {
             af::validate(&actions.validate, &t)?;
         } else if let Some(js) = &field.scripts.validate {
-            let ev = Event::field("Validate", &field.name, &t);
+            let ev = Ev::field("Validate", &field.name, &t);
             if let Some(o) = self.run(work, js, ev, &field.name, "validate")
                 && !o.rc
             {
@@ -302,7 +305,7 @@ impl Scripts {
             return Some(actions.format_value(t));
         }
         let js = field.scripts.format.clone()?;
-        let ev = Event::field("Format", &field.name, t);
+        let ev = Ev::field("Format", &field.name, t);
         let o = self.run(work, &js, ev, &field.name, "format")?;
         o.value_set.then_some(o.value)
     }
@@ -333,7 +336,7 @@ impl Scripts {
                     }
                     _ => match &field.scripts.calculate {
                         Some(js) => {
-                            let ev = Event::field("Calculate", &field.name, &current);
+                            let ev = Ev::field("Calculate", &field.name, &current);
                             self.run(&mut work, js, ev, &field.name, "calculate")
                                 .filter(|o| o.value_set)
                                 .map(|o| o.value)
@@ -361,7 +364,9 @@ impl Scripts {
             sets.push(FieldSet { id, value, shown });
         }
         let snapshot = |s: &mut Session| -> HashMap<Ref, (FieldValue, Option<String>)> {
-            s.fields().map(|v| v.into_iter().map(|v| (v.field.obj, (v.field.value, v.shown))).collect()).unwrap_or_default()
+            s.fields()
+                .map(|v| v.into_iter().map(|v| (v.field.obj, (v.field.value, v.shown))).collect())
+                .unwrap_or_default()
         };
         let before = if work.resets.is_empty() { HashMap::new() } else { snapshot(s) };
         let mut pages = Vec::new();
@@ -384,7 +389,8 @@ impl Scripts {
         }
         pages.sort_unstable();
         pages.dedup();
-        let mut changed: Vec<(Ref, FieldValue, Option<String>)> = sets.into_iter().map(|f| (f.id, f.value, f.shown)).collect();
+        let mut changed: Vec<(Ref, FieldValue, Option<String>)> =
+            sets.into_iter().map(|f| (f.id, f.value, f.shown)).collect();
         // What resets changed too.
         if !work.resets.is_empty() {
             for (id, now) in snapshot(s) {
@@ -414,24 +420,29 @@ impl Scripts {
 
     /// Runs one script in boa. None when it failed (its error reported once)
     /// or was refused; the values it set go into the working copy.
-    fn run(&mut self, work: &mut Work, js: &str, mut ev: Event, who: &str, what: &'static str) -> Option<Outcome> {
+    fn run(&mut self, work: &mut Work, js: &str, ev: Ev, who: &str, what: &'static str) -> Option<WireOutcome> {
         let limit = work.time_left();
         if limit.is_zero() {
             self.report(work, who, what, "the form's scripts ran out of time".into());
             return None;
         }
-        ev.target_id = self.fields.iter().find(|f| f.name == who).map(|f| object_id(f.obj));
-        let job = Job {
+        let target_id =
+            ev.target.as_ref().and_then(|t| self.fields.iter().find(|f| f.name == *t)).map(|f| object_id(f.obj));
+        let job = WireJob {
             script: js.to_string(),
-            event: ev,
-            doc: DocInfo { file_name: self.file_name.clone(), num_pages: work.pages, ..Default::default() },
-            fields: std::sync::Arc::new(self.fields.iter().map(|f| state(f, &work.values)).collect()),
+            event: ev.name.into(),
+            target: ev.target,
+            target_id,
+            value: ev.value,
+            change: ev.change,
+            will_commit: ev.will_commit,
+            file_name: self.file_name.clone(),
+            num_pages: work.pages,
+            fields: self.fields.iter().map(|f| state(f, &work.values)).collect(),
             doc_scripts: self.form.document.iter().map(|(_, js)| js.clone()).collect(),
-            calculations: Vec::new(),
-            timer: None,
+            limit_ms: limit.as_millis().max(1) as u64,
         };
-        let engine = self.engine.get_or_insert_with(ScriptSession::default);
-        let o = engine.run_with_limit(job, &[], limit);
+        let o = self.engine.run(job);
         for e in &o.doc_errors {
             self.report(work, "<document>", "document", e.clone());
         }
@@ -439,7 +450,7 @@ impl Scripts {
             self.report(work, who, what, e.clone());
             return None;
         }
-        if o.execution_refused || o.reset_limit_exceeded || o.calculation_limit_exceeded {
+        if o.refused {
             return None;
         }
         for st in &o.changed {
@@ -454,18 +465,15 @@ impl Scripts {
         }
         for m in &o.alerts {
             if work.effects.alerts.len() < MAX_ALERTS {
-                work.effects.alerts.push(m.text.clone());
+                work.effects.alerts.push(m.clone());
             }
         }
         for r in &o.requests {
             match r {
-                pdfcraft_js::Request::Reset(names) => work.resets.push(names.clone()),
-                pdfcraft_js::Request::Print => work.effects.requests.push(Request::Print),
-                pdfcraft_js::Request::GoToPage(p) => work.effects.requests.push(Request::Page(*p as u32)),
-                pdfcraft_js::Request::Focus(n) | pdfcraft_js::Request::FocusField { name: n, .. } => {
-                    work.effects.requests.push(Request::Focus(n.clone()))
-                }
-                _ => {}
+                WireRequest::Reset(names) => work.resets.push(names.clone()),
+                WireRequest::Print => work.effects.requests.push(Request::Print),
+                WireRequest::Page(p) => work.effects.requests.push(Request::Page(*p as u32)),
+                WireRequest::Focus(n) => work.effects.requests.push(Request::Focus(n.clone())),
             }
         }
         Some(o)
@@ -474,20 +482,26 @@ impl Scripts {
     /// Reports an error the first time for this script.
     fn report(&mut self, work: &mut Work, who: &str, what: &'static str, error: String) {
         if self.reported.insert((who.to_string(), what)) {
-            work.effects.errors.push(format!("{who} ({what}): {error}"));
+            // Only the first line, cut short: a stack trace is no use to the reader.
+            let line = error.lines().next().unwrap_or("");
+            let mut short: String = line.chars().take(MAX_ERROR).collect();
+            if short.len() < line.len() {
+                short.push('…');
+            }
+            work.effects.errors.push(format!("{who} ({what}): {short}"));
         }
     }
 }
 
 /// The message refusing a value: the script's own alert (taken out of the
 /// alerts), else Acrobat's wording.
-fn refusal(work: &mut Work, o: &Outcome, default: &str, name: &str) -> String {
+fn refusal(work: &mut Work, o: &WireOutcome, default: &str, name: &str) -> String {
     match o.alerts.last() {
         Some(m) => {
-            if let Some(at) = work.effects.alerts.iter().rposition(|a| *a == m.text) {
+            if let Some(at) = work.effects.alerts.iter().rposition(|a| a == m) {
                 work.effects.alerts.remove(at);
             }
-            m.text.clone()
+            m.clone()
         }
         None => format!("{default} [ {name} ]"),
     }
@@ -543,37 +557,58 @@ fn object_id(r: Ref) -> u64 {
 }
 
 /// A field as scripts see it, with its value in the working copy.
-fn state(f: &Field, values: &HashMap<Ref, FieldValue>) -> FieldState {
+fn state(f: &Field, values: &HashMap<Ref, FieldValue>) -> WireField {
     let kind = match f.kind {
-        FieldKind::Text => FieldType::Text,
-        FieldKind::Check => FieldType::CheckBox,
-        FieldKind::Radio => FieldType::RadioButton,
-        FieldKind::Combo => FieldType::ComboBox,
-        FieldKind::List => FieldType::ListBox,
-        FieldKind::Button | FieldKind::Other => FieldType::Button,
+        FieldKind::Text => "text",
+        FieldKind::Check => "check",
+        FieldKind::Radio => "radio",
+        FieldKind::Combo => "combo",
+        FieldKind::List => "list",
+        FieldKind::Button | FieldKind::Other => "button",
     };
     let list = |v: &FieldValue| match v {
         FieldValue::Text(t) => vec![t.clone()],
         FieldValue::State(s) => s.iter().cloned().collect(),
         FieldValue::Choice(c) => c.clone(),
     };
-    let mut st = FieldState::new(f.name.clone(), kind, list(values.get(&f.obj).unwrap_or(&f.value)));
-    st.object_id = Some(object_id(f.obj));
-    st.default = list(&f.default);
-    st.readonly = f.read_only;
-    st.required = f.required;
-    st.char_limit = f.max_len.map(|m| m as usize);
-    st.options = match f.kind {
-        FieldKind::Check | FieldKind::Radio => {
-            f.widgets.iter().filter_map(|w| w.on.clone()).map(|o| (o.clone(), o)).collect()
-        }
-        _ => f.options.clone(),
-    };
-    st.text_size = f64::from(f.font_size);
-    if let Some(w) = f.widgets.first() {
-        st.rect = Some(w.rect.map(f64::from));
+    WireField {
+        name: f.name.clone(),
+        object_id: object_id(f.obj),
+        kind: kind.into(),
+        value: list(values.get(&f.obj).unwrap_or(&f.value)),
+        default: list(&f.default),
+        readonly: f.read_only,
+        required: f.required,
+        options: match f.kind {
+            FieldKind::Check | FieldKind::Radio => {
+                f.widgets.iter().filter_map(|w| w.on.clone()).map(|o| (o.clone(), o)).collect()
+            }
+            _ => f.options.clone(),
+        },
+        char_limit: f.max_len.map(|m| m as usize),
+        rect: f.widgets.first().map(|w| w.rect.map(f64::from)),
+        text_size: f64::from(f.font_size),
     }
-    st
+}
+
+/// An event for a script: its name, the field it is for (None: the
+/// document), the value, the change and whether the value is committed.
+struct Ev {
+    name: &'static str,
+    target: Option<String>,
+    value: String,
+    change: String,
+    will_commit: bool,
+}
+
+impl Ev {
+    fn field(name: &'static str, target: &str, value: &str) -> Ev {
+        Ev { name, target: Some(target.into()), value: value.into(), change: String::new(), will_commit: true }
+    }
+
+    fn doc(name: &'static str) -> Ev {
+        Ev { name, target: None, value: String::new(), change: String::new(), will_commit: false }
+    }
 }
 
 /// A value a script gave a field, as the field holds it.

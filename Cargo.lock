@@ -2437,6 +2437,8 @@ dependencies = [
  "pdfcraft-xfdf",
  "png 0.17.16",
  "serde",
+ "serde_json",
+ "sysinfo",
  "thiserror 2.0.21",
  "wordcraft-doc",
  "wordcraft-docx",
