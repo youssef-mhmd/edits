@@ -87,7 +87,7 @@ static CATALOG: &[Tool] = &[
         "open",
         Front,
         false,
-        "Opens a PDF, Word document (.docx, answered docx: true), .edoc or picture in a new tab; returns its tab id, page count and page sizes (points). silent: read only, no tab.",
+        "Opens a PDF, Word document (.docx, answered docx: true), .edoc or picture in a new tab; returns its tab id, page count and page sizes (points). silent: read only, no tab. A dynamic XFA form opens as a converted copy (answered converted: true, original, xfa_warnings): an ordinary form whose save needs path.",
         [
             (
                 "path",
@@ -131,7 +131,7 @@ static CATALOG: &[Tool] = &[
         "save",
         Front,
         true,
-        "Saves a tab to its own file, to path (Save As: the tab moves), or a copy to path. Word tabs save .docx; a path ending in .pdf writes their pages as a PDF.",
+        "Saves a tab to its own file, to path (Save As: the tab moves), or a copy to path. Word tabs save .docx; a path ending in .pdf writes their pages as a PDF. A converted XFA form needs path, and overwrite to replace its original.",
         [
             TAB,
             ("path", "string", false, "Save to this file instead."),

@@ -52,6 +52,7 @@
     fieldKeystroke,
     formScripts,
     formScriptsAllow,
+    xfaOpen,
     flattenDoc,
     securityInfo,
     protectDoc,
@@ -117,6 +118,7 @@
     type ScriptChanged,
     type Decor,
     type DocInfo,
+    type XfaOpened,
     type AnnotStyle,
     type AnnotView,
     type MarkupKind,
@@ -213,6 +215,11 @@
     writer: Writer | null;
     /** A Word document (M15), shown through a PDF laid out from it: never marked up as a PDF. */
     docx: boolean;
+    /**
+     * A dynamic XFA form shown as its converted copy (M25): `path` stays the
+     * original until the copy is saved somewhere; saving is always Save As.
+     */
+    xfa?: { original: string; copy: string; warnings: string[] } | null;
     /**
      * A comparison shown on this tab (M16): the other file, which side this
      * tab's file is, the answer and the selected change. On screen only.
@@ -354,6 +361,8 @@
   let stampWord = $state(STAMP_WORDS[0]);
   // Set while asking whether to save a document before it closes.
   let unsavedPrompt: { tab: Tab; resolve: (r: "save" | "discard" | "cancel") => void } | null = $state(null);
+  /** Saving a converted XFA form over its original asks first (M25). */
+  let xfaReplace: { name: string; resolve: (yes: boolean) => void } | null = $state(null);
   let settingsOpen = $state(false);
   const appWindow = getCurrentWindow();
   let maximized = $state(false);
@@ -720,7 +729,8 @@
       const info = await openDoc(path, pw);
       pwPrompt = null;
       password = "";
-      return (await addPdfTab(realPath, info)).v;
+      const { id, v } = await addPdfTab(realPath, info);
+      return (await xfaFollow(id, v, pw)) ?? v;
     } catch (e) {
       if (needsPassword(e)) {
         pwPrompt = { path, wrong: pw !== null };
@@ -732,6 +742,60 @@
       }
       return null;
     }
+  }
+
+  /**
+   * A dynamic XFA form (M25) shows "requires Adobe Reader": once the first
+   * page is up, it is laid out as a copy and the tab shows the copy. The
+   * new viewer, or null when the file is not such a form.
+   */
+  async function xfaFollow(tabId: number, v: Viewer, pw: string | null): Promise<Viewer | null> {
+    // After the first page is drawn, so other files open as fast as before.
+    // (Frames stop while the window is minimised: an agent's open must not wait on them.)
+    await new Promise((r) => {
+      requestAnimationFrame(() => requestAnimationFrame(r));
+      setTimeout(r, 250);
+    });
+    let x: XfaOpened | null;
+    // Other files answer at once; a form being laid out says so.
+    let converting: typeof notice = null;
+    const slow = setTimeout(() => {
+      const name = tabs.find((t) => t.id === tabId)?.name ?? "";
+      notice = { text: t("xfa.converting", { name }), path: null, sticky: true };
+      converting = notice;
+    }, 400);
+    try {
+      x = await xfaOpen(v.info.doc);
+    } catch (e) {
+      notice = { text: t("xfa.failed", { error: String(e) }), path: null };
+      return null;
+    } finally {
+      clearTimeout(slow);
+      if (converting && notice === converting) notice = null;
+    }
+    const tab = tabs.find((t) => t.id === tabId);
+    if (!x || !tab || tab.viewer !== v) return null;
+    let info: DocInfo;
+    try {
+      info = await openDoc(x.copy, pw);
+    } catch (e) {
+      notice = { text: t("xfa.failed", { error: String(e) }), path: null };
+      return null;
+    }
+    void closeDoc(v.info.doc);
+    replaceViewer(tabId, info);
+    patchTab(tabId, { xfa: { original: tab.path, copy: x.copy, warnings: x.warnings } });
+    const more = x.warnings.length ? ` ${t("xfa.warnings", { n: x.warnings.length })}` : "";
+    notice = { text: t("xfa.converted") + more, path: null };
+    return tabs.find((t) => t.id === tabId)?.viewer ?? null;
+  }
+
+  /** Where a converted form is saved unless the reader says otherwise: beside the original. */
+  const convertedName = (p: string) => p.replace(/(\.pdf)?$/i, ` ${t("xfa.suffix")}.pdf`);
+
+  /** Asks whether a converted form may replace its original. */
+  function askXfaReplace(name: string): Promise<boolean> {
+    return new Promise((resolve) => (xfaReplace = { name, resolve }));
   }
 
   /** Opens a Word document: WordCraft lays it out, and its pages show as a PDF. */
@@ -1271,7 +1335,10 @@
           throw new AgentError(pw === null ? "the file needs a password: pass `password`" : "wrong password");
         throw new AgentError(`${realPath}: ${e}`);
       }
-      return (await addPdfTab(realPath, info)).id;
+      const { id, v } = await addPdfTab(realPath, info);
+      // A dynamic XFA form is answered as its converted copy (M25).
+      await xfaFollow(id, v, pw);
+      return id;
     },
     async newDocument(path, size, pages, margins) {
       const out = await newDocument(normalize(path), size, pages, margins);
@@ -1297,6 +1364,7 @@
         return saveDoc(v.info.doc, path === null ? null : normalize(path));
       });
       patchTab(id, {
+        xfa: null,
         path: r.path,
         name: nameOf(r.path),
         dirty: r.status.dirty,
@@ -2557,16 +2625,23 @@
       }
     }
     let path: string | null = null;
-    if (as) {
-      path = await pickSavePath({ defaultPath: tab.path, filters: [{ name: "PDF", extensions: ["pdf"] }] });
+    // A converted XFA form (M25) is never saved over its original unasked.
+    const xfa = tab.xfa;
+    if (as || xfa) {
+      path = await pickSavePath({
+        defaultPath: xfa ? convertedName(xfa.original) : tab.path,
+        filters: [{ name: "PDF", extensions: ["pdf"] }],
+      });
       if (!path) return false;
       path = normalize(path);
+      if (xfa && samePath(path, xfa.original) && !(await askXfaReplace(nameOf(xfa.original)))) return false;
     }
     try {
       // A paragraph being typed is saved with the rest.
       await v.textEdits.finish();
       const r = await saveDoc(v.info.doc, path);
       patchTab(tab.id, {
+        xfa: null,
         path: r.path,
         name: nameOf(r.path),
         dirty: r.status.dirty,
@@ -2962,6 +3037,7 @@
       unsavedPrompt ||
       noteEdit ||
       restoreOffer ||
+      xfaReplace ||
       scriptAsk ||
       scriptAlerts.length
     )
@@ -4523,6 +4599,37 @@
                 {t("restore.keep")}
               </button>
               <button onclick={() => answerRestore(false)}>{t("restore.discard")}</button>
+            </div>
+          </div>
+        </div>
+      {/if}
+      {#if xfaReplace}
+        {@const ask = xfaReplace}
+        <div class="overlay">
+          <div class="password" role="alertdialog" aria-modal="true" aria-labelledby="xfa-title">
+            <p id="xfa-title"><strong>{t("xfa.replaceTitle")}</strong></p>
+            <p dir="auto">{t("xfa.replaceBody", { name: ask.name })}</p>
+            <div class="actions">
+              <button
+                class="xfa-replace"
+                onclick={() => {
+                  xfaReplace = null;
+                  ask.resolve(true);
+                }}
+              >
+                {t("xfa.replace")}
+              </button>
+              <!-- svelte-ignore a11y_autofocus -->
+              <button
+                class="primary xfa-cancel"
+                autofocus
+                onclick={() => {
+                  xfaReplace = null;
+                  ask.resolve(false);
+                }}
+              >
+                {t("xfa.cancel")}
+              </button>
             </div>
           </div>
         </div>

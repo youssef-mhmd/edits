@@ -542,8 +542,9 @@ async fn open_silent(app: &tauri::AppHandle, args: &Value, cwd: Option<&std::pat
         password.as_deref().unwrap_or(""),
     );
     crate::xfa::opened(info.doc, &path);
-    let id = app.state::<AgentState>().add_silent(info.doc, path.display().to_string());
-    let mut out = silent_info(id, &path.display().to_string());
+    // Named by the file the agent opened, not by a converted copy.
+    let id = app.state::<AgentState>().add_silent(info.doc, original.display().to_string());
+    let mut out = silent_info(id, &original.display().to_string());
     out["pages"] = Value::from(info.page_count);
     if let Some(x) = xfa {
         out["converted"] = Value::from(true);

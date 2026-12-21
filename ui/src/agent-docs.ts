@@ -62,6 +62,7 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
         pages: t?.viewer?.pageCount ?? null,
         name: t?.name,
         ...(t?.docx ? { docx: true } : {}),
+        ...(t?.xfa ? { converted: true, original: t.xfa.original, xfa_warnings: t.xfa.warnings } : {}),
         ...(made ? { made } : {}),
         ...sizes,
       };
@@ -106,7 +107,15 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
         await h.saveCopy(t.id, path);
         return { copy: path, ...tabStatus(t.id) };
       }
-      if (path) await checkOverwrite(a, path, t.path);
+      if (t.xfa) {
+        // A converted XFA form (M25): written only where the agent says, never
+        // over the original without `overwrite`.
+        if (!path)
+          throw new AgentError(
+            `tab ${t.id} is a converted XFA form: pass \`path\` to save it (the original is never written without \`overwrite\`)`,
+          );
+        await checkOverwrite(a, path);
+      } else if (path) await checkOverwrite(a, path, t.path);
       await h.saveTab(t.id, path);
       return tabStatus(t.id);
     },

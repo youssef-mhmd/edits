@@ -657,6 +657,15 @@ export const formFields = (doc: number) => invoke<FormField[]>("form_fields", { 
 export const fieldSet = (doc: number, id: [number, number], value: FieldValue) =>
   invoke<Changed>("field_set", { doc, id, value });
 /** Whether the document has form scripts and came from the internet (M24). */
+/** A dynamic XFA form converted to a plain copy (M25): the copy's path and what laying it out gave. */
+export interface XfaOpened {
+  copy: string;
+  pages: number;
+  fields: number;
+  warnings: string[];
+}
+/** Converts the open document if it is a dynamic XFA form; null for any other file. */
+export const xfaOpen = (doc: number) => invoke<XfaOpened | null>("xfa_open", { doc });
 export const formScripts = (doc: number) =>
   invoke<{ has_scripts: boolean; internet: boolean }>("form_scripts", { doc });
 export const formScriptsAllow = (doc: number, yes: boolean) =>
