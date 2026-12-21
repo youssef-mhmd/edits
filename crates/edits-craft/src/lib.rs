@@ -24,6 +24,7 @@ pub mod audit;
 pub mod export;
 pub mod measure;
 pub mod pdfa;
+pub mod script;
 pub mod sign;
 pub mod xfdf;
 

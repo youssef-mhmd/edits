@@ -40,7 +40,7 @@ pub use bookmarks::{Bookmark, BookmarkOp};
 pub use clean::{Clean, Cleaned, DocProperties, HiddenData, Properties};
 pub use compress::{CompressLevel, Compressed};
 pub use decor::Decor;
-pub use fields::{FieldView, WidgetView};
+pub use fields::{FieldSet, FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families, system_fonts};
 pub use links::{LinkChange, LinkEdit, PageLink, Target};
 pub use live::{LiveBlock, LiveSet, LiveStep};
