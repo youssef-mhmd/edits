@@ -1,13 +1,15 @@
 /** Agent tools for forms and signing: fill fields, flatten, sign (M12). */
 import {
   annotAdd,
-  fieldSet,
+  fieldButton,
+  fieldCommit,
   flattenDoc,
   formFields,
   loadSignatures,
   pictureDataUrl,
   type FieldValue,
   type FormField,
+  type ScriptChanged,
 } from "./api";
 import {
   AgentError,
@@ -60,19 +62,60 @@ function valueFor(f: FormField, value: unknown): FieldValue {
   }
 }
 
+/** The field named `field` (exactly, else the only one ending with it). */
+function findField(all: FormField[], field: unknown): FormField {
+  const name = String(field ?? "");
+  const f = all.find((x) => x.name === name) ?? all.filter((x) => x.name.endsWith(name)).at(0);
+  if (!f) throw new AgentError(`no field "${name}"; see fields`);
+  return f;
+}
+
+/** What a form's scripts did, for an agent: other fields they changed, alerts and errors (M24). */
+function scriptAnswer(all: FormField[], c: ScriptChanged, self: FormField | null) {
+  const changed = c.fields
+    .filter((x) => !self || x.id[0] !== self.id[0] || x.id[1] !== self.id[1])
+    .map((x) => ({
+      field: all.find((f) => f.id[0] === x.id[0] && f.id[1] === x.id[1])?.name ?? x.id.join(" "),
+      value: x.value.value,
+      ...(x.shown ? { shown: x.shown } : {}),
+    }));
+  return {
+    ...(changed.length ? { changed } : {}),
+    ...(c.effects.alerts.length ? { alerts: c.effects.alerts } : {}),
+    ...(c.effects.errors.length ? { errors: c.effects.errors } : {}),
+  };
+}
+
 export function formTools(h: AgentHost): Record<string, Handler> {
   return {
     field_set: async (a) => {
       const { tab, v } = viewerOf(h, a);
-      const name = String(a.field ?? "");
       const all = await formFields(v.info.doc);
-      const f = all.find((x) => x.name === name) ?? all.filter((x) => x.name.endsWith(name)).at(0);
-      if (!f) throw new AgentError(`no field "${name}"; see fields`);
+      const f = findField(all, a.field);
       if (f.read_only) throw new AgentError(`${f.name} is read-only`);
       const value = valueFor(f, a.value);
-      const c = await h.edit(tab.id, (doc) => fieldSet(doc, f.id, value));
+      await h.scriptsReady(tab.id);
+      const c = (await h.edit(tab.id, (doc) => fieldCommit(doc, f.id, value))) as ScriptChanged;
+      if (!c.ok) throw new AgentError(`${f.name}: ${c.message ?? "the form refused that value"}`);
       h.afterHistory(tab.id);
-      return { field: f.name, value: value.value, ...status(tab.id, c) };
+      const mine = c.fields.find((x) => x.id[0] === f.id[0] && x.id[1] === f.id[1]);
+      return {
+        field: f.name,
+        value: mine?.value.value ?? value.value,
+        ...(mine?.shown ? { shown: mine.shown } : {}),
+        ...scriptAnswer(all, c, f),
+        ...status(tab.id, c),
+      };
+    },
+    field_button: async (a) => {
+      const { tab, v } = viewerOf(h, a);
+      const all = await formFields(v.info.doc);
+      const f = findField(all, a.field);
+      if (f.kind !== "button") throw new AgentError(`${f.name} is not a push button with a script`);
+      await h.scriptsReady(tab.id);
+      const c = (await h.edit(tab.id, (doc) => fieldButton(doc, f.id))) as ScriptChanged;
+      h.afterHistory(tab.id);
+      return { field: f.name, ...scriptAnswer(all, c, null), ...status(tab.id, c) };
     },
     flatten: async (a) => {
       const { tab } = viewerOf(h, a);

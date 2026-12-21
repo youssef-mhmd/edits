@@ -403,6 +403,28 @@ body,
   cursor: pointer;
 }
 
+/* A push button with a script (M24): the page draws it; this only takes the click. */
+.flayer > .fbutton {
+  cursor: pointer;
+  background: transparent;
+}
+
+.flayer > .fbutton:hover {
+  background: var(--field-hover);
+}
+
+.flayer > .fbutton:focus {
+  background: transparent;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* What a form's script said (app.alert, M24). */
+.script-alert .alert-text {
+  white-space: pre-wrap;
+  max-height: 50vh;
+  overflow: auto;
+}
+
 .flayer > .fchoice:not(:focus) {
   appearance: none;
 }

@@ -23,13 +23,19 @@ pub struct FieldOut {
     #[serde(flatten)]
     pub field: Field,
     pub boxes: Vec<WidgetOut>,
+    /// What the field shows when its format changes the value (M24).
+    pub shown: Option<String>,
+    /// It has a keystroke check to run while typing (M24).
+    pub keystroke: bool,
 }
 
 /// The document's form fields, in tab order (page by page, as the file lists them).
 #[tauri::command]
 pub async fn form_fields(app: tauri::AppHandle, doc: DocId) -> Result<Vec<FieldOut>, String> {
+    let a = app.clone();
     with_session(app, doc, move |engine, s| {
         let mut out = Vec::new();
+        let mut from_scripts = crate::scripts::shown_texts(&a, doc, s);
         for f in s.fields().map_err(|e| e.to_string())? {
             let mut boxes = Vec::new();
             for w in &f.views {
@@ -39,7 +45,13 @@ pub async fn form_fields(app: tauri::AppHandle, doc: DocId) -> Result<Vec<FieldO
                 let rect = [p[0][0].min(p[1][0]), p[0][1].min(p[1][1]), p[0][0].max(p[1][0]), p[0][1].max(p[1][1])];
                 boxes.push(WidgetOut { page: w.page, rect, on: w.on.clone() });
             }
-            out.push(FieldOut { id: f.id, field: f.field, boxes });
+            let shown = f.shown.or_else(|| from_scripts.remove(&f.id));
+            let mut field = f.field;
+            let keystroke = field.scripts.keystroke.is_some() || field.scripts.format.is_some();
+            // The scripts stay here; the front end needs to know only that they are there.
+            field.scripts = Default::default();
+            field.action = None;
+            out.push(FieldOut { id: f.id, field, boxes, shown, keystroke });
         }
         // Tab order: by page, then as the file lists them.
         out.sort_by_key(|f| f.boxes.first().map_or(u32::MAX, |b| b.page));

@@ -460,7 +460,7 @@ pub fn forms_all(dir: &Path, keep: Option<&Path>) -> Res<bool> {
                     Some(o) => FieldValue::Choice(vec![o.0.clone()]),
                     None => continue,
                 },
-                FieldKind::Other => continue,
+                FieldKind::Other | FieldKind::Button => continue,
             };
             match s.set_field(f.id, v) {
                 Ok(_) => want.push(f.id),

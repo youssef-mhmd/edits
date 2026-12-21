@@ -28,6 +28,8 @@
 //! edits-bench craft-check [DIR]                  PdfCraft's object layer on every file, with an unsaved edit (M17)
 //! edits-bench measure-fixtures [DIR]             plans to measure on, in corpus/files/measure (M23)
 //! edits-bench measure-check [DIR [CORPUS]]       readings, snapping, saved measurements and scales; lines on every corpus file (M23)
+//! edits-bench js-fixtures [DIR]                  forms with scripts, in corpus/files/js (M24)
+//! edits-bench js-check [DIR [CORPUS]]            form scripts: values, formats, refusals, failing scripts; every corpus form (M24)
 //! edits-bench sign-check [OUT_DIR]               certificate signatures: RSA + ECDSA test certs, incremental sign, tamper (M18)
 //! edits-bench pdfa-check [DIR]                   PDF/A-2b and PDF/A-3b checks across the corpus (M19)
 //! edits-bench a11y-check [DIR]                   accessibility 32-rule check across the corpus + Arabic Word export (M20)
@@ -56,6 +58,7 @@ mod docx;
 mod export_check;
 mod forms_check;
 mod group_check;
+mod js_check;
 mod measure_check;
 mod ocr;
 mod pdfa_check;
@@ -78,6 +81,10 @@ const DEFAULT_CORPUS: &str = "corpus/files";
 fn main() -> ExitCode {
     // `core` starts this executable again as a render worker.
     if edits_core::worker::serve_if_requested() {
+        return ExitCode::SUCCESS;
+    }
+    // Started again to run a document's form scripts (M24).
+    if edits_craft::script_worker::serve_if_requested() {
         return ExitCode::SUCCESS;
     }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -282,6 +289,11 @@ fn main() -> ExitCode {
             &args.first().map(PathBuf::from).unwrap_or_else(measure_check::default_dir),
             &args.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CORPUS)),
         ),
+        "js-fixtures" => js_check::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(js_check::default_dir)),
+        "js-check" => js_check::check(
+            &args.first().map(PathBuf::from).unwrap_or_else(js_check::default_dir),
+            &args.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CORPUS)),
+        ),
         "audit-check" => audit_check::run(&dir_arg(&args)),
         "docx-fixtures" => {
             docx::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("corpus/files/docx")))
@@ -303,6 +315,10 @@ fn main() -> ExitCode {
         "craft-file" => match args.first() {
             Some(f) => craft::file(&PathBuf::from(f)),
             None => Err("craft-file needs a FILE".into()),
+        },
+        "js-file" => match args.first() {
+            Some(f) => js_check::file(&PathBuf::from(f)),
+            None => Err("js-file needs a FILE".into()),
         },
         "measure-file" => match args.first() {
             Some(f) => measure_check::file(&PathBuf::from(f)),

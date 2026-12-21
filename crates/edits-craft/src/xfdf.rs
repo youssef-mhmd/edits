@@ -313,7 +313,7 @@ pub fn import_session(session: &mut Session, bytes: &[u8]) -> Result<ImportRepor
                 FieldKind::Combo | FieldKind::List => {
                     FieldValue::Choice(vals.into_iter().filter(|s| !s.is_empty()).collect())
                 }
-                FieldKind::Other => continue,
+                FieldKind::Other | FieldKind::Button => continue,
             };
             match session.set_field(fv.id, val) {
                 Ok(pages) => {

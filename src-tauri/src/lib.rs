@@ -22,6 +22,7 @@ mod objedit;
 mod ocr;
 mod pages;
 mod pdfa;
+mod scripts;
 #[cfg(windows)]
 mod shm;
 mod sign;
@@ -143,6 +144,7 @@ async fn open_doc(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // one state per kind of per-document work
 fn close_doc(
     state: tauri::State<'_, AppState>,
     edits: tauri::State<'_, edit::EditState>,
@@ -150,10 +152,12 @@ fn close_doc(
     ocr: tauri::State<'_, ocr::OcrState>,
     docx: tauri::State<'_, docx::DocxState>,
     measures: tauri::State<'_, measure::MeasureState>,
+    scripts: tauri::State<'_, scripts::ScriptState>,
     doc: DocId,
 ) {
     ocr.cancel(doc);
     measures.closed(doc);
+    scripts.closed(doc);
     edits.closed(doc);
     live.forget(doc);
     state.engine.close(doc);
@@ -261,6 +265,7 @@ pub fn run() {
         .manage(Arc::new(text::Searches::default()))
         .manage(edit::EditState::default())
         .manage(measure::MeasureState::default())
+        .manage(scripts::ScriptState::default())
         .manage(textedit::LiveAffine::default())
         .manage(textedit::Readers::default())
         .manage(ocr::OcrState::default())
@@ -321,6 +326,11 @@ pub fn run() {
             pages::images_to_pdf,
             forms::form_fields,
             forms::field_set,
+            scripts::form_scripts,
+            scripts::form_scripts_allow,
+            scripts::field_keystroke,
+            scripts::field_commit,
+            scripts::field_button,
             edit::flatten_doc,
             document::security_info,
             document::protect_doc,

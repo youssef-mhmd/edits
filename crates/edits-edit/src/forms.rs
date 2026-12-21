@@ -21,9 +21,41 @@ pub enum FieldKind {
     Radio,
     Combo,
     List,
-    /// Push buttons and signature fields: shown, not filled.
+    /// Push buttons with a JavaScript action (M24): pressed, not filled.
+    Button,
+    /// Other push buttons and signature fields: shown, not filled.
     Other,
 }
+
+/// A field's JavaScript for each field event (M24), from its /AA.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldScripts {
+    pub keystroke: Option<String>,
+    pub format: Option<String>,
+    pub validate: Option<String>,
+    pub calculate: Option<String>,
+}
+
+impl FieldScripts {
+    pub fn is_empty(&self) -> bool {
+        self.keystroke.is_none() && self.format.is_none() && self.validate.is_none() && self.calculate.is_none()
+    }
+}
+
+/// The document's own scripts (M24): document-level JavaScript (/Names
+/// /JavaScript, by name), the open action's, and the calculation order
+/// (/AcroForm /CO).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FormScripts {
+    pub document: Vec<(String, String)>,
+    pub open: Option<String>,
+    pub order: Vec<Ref>,
+}
+
+/// Script text over this many bytes is left out.
+const MAX_SCRIPT: usize = 64 * 1024;
+/// At most this many document-level scripts are read.
+const MAX_DOC_SCRIPTS: usize = 1000;
 
 /// A field's value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +117,19 @@ pub struct Field {
     /// Alignment: 0 left, 1 centre, 2 right.
     pub align: u8,
     pub widgets: Vec<Widget>,
+    /// Field scripts (M24).
+    #[serde(default)]
+    pub scripts: FieldScripts,
+    /// A push button's JavaScript (/A, or /AA /U), M24.
+    #[serde(default)]
+    pub action: Option<String>,
+    /// The value a reset gives (/DV).
+    #[serde(default = "empty_text")]
+    pub default: FieldValue,
+}
+
+fn empty_text() -> FieldValue {
+    FieldValue::Text(String::new())
 }
 
 const READ_ONLY: i64 = 1;
@@ -105,6 +150,7 @@ struct Inherited {
     ft: Option<Vec<u8>>,
     ff: Option<i64>,
     v: Option<Obj>,
+    dv: Option<Obj>,
     da: Option<Vec<u8>>,
     q: Option<i64>,
     opt: Option<Obj>,
@@ -201,6 +247,9 @@ fn walk<S: Source>(
     if let Some(v) = d.get(b"V") {
         inh.v = Some(f.resolve(v)?);
     }
+    if let Some(v) = d.get(b"DV") {
+        inh.dv = Some(f.resolve(v)?);
+    }
     if let Some(v) = d.get(b"DA").and_then(|o| str_bytes(f, o)) {
         inh.da = Some(v);
     }
@@ -245,7 +294,7 @@ fn walk<S: Source>(
     let ff = inh.ff.unwrap_or(0);
     let kind = match inh.ft.as_deref() {
         Some(b"Tx") => FieldKind::Text,
-        Some(b"Btn") if ff & PUSH != 0 => FieldKind::Other,
+        Some(b"Btn") if ff & PUSH != 0 => FieldKind::Other, // a Button when it has an action, below
         Some(b"Btn") if ff & RADIO != 0 => FieldKind::Radio,
         Some(b"Btn") => FieldKind::Check,
         Some(b"Ch") if ff & COMBO != 0 => FieldKind::Combo,
@@ -304,6 +353,38 @@ fn walk<S: Source>(
             .collect(),
         _ => Vec::new(),
     };
+    // Scripts: the field's /AA, else its first widget's (merged or kid).
+    let first = widgets.first().and_then(|w| f.get(w.obj).ok());
+    let first = first.as_ref().and_then(Obj::as_dict);
+    let aa_of = |dict: Option<&Dict>, key: &[u8]| {
+        let aa = f.resolve(dict?.get(b"AA")?).ok()?;
+        action_js(f, aa.as_dict()?.get(key)?)
+    };
+    let script = |key: &[u8]| aa_of(Some(d), key).or_else(|| aa_of(first, key));
+    let scripts =
+        FieldScripts { keystroke: script(b"K"), format: script(b"F"), validate: script(b"V"), calculate: script(b"C") };
+    let action = if inh.ft.as_deref() == Some(b"Btn") && ff & PUSH != 0 {
+        d.get(b"A")
+            .and_then(|a| action_js(f, a))
+            .or_else(|| first.and_then(|w| w.get(b"A")).and_then(|a| action_js(f, a)))
+            .or_else(|| script(b"U"))
+    } else {
+        None
+    };
+    let kind = if action.is_some() { FieldKind::Button } else { kind };
+    let text_value = |o: &Option<Obj>| match kind {
+        FieldKind::Check | FieldKind::Radio => FieldValue::State(match o {
+            Some(Obj::Name(n)) if n != b"Off" => Some(String::from_utf8_lossy(n).into_owned()),
+            _ => None,
+        }),
+        FieldKind::Combo | FieldKind::List => FieldValue::Choice(match o {
+            Some(Obj::Array(a)) => a.iter().filter_map(text_of).collect(),
+            Some(o) => text_of(o).into_iter().collect(),
+            None => Vec::new(),
+        }),
+        _ => FieldValue::Text(o.as_ref().and_then(text_of).unwrap_or_default()),
+    };
+    let default = text_value(&inh.dv);
     let value = match kind {
         FieldKind::Check | FieldKind::Radio => {
             let v = match &inh.v {
@@ -350,8 +431,101 @@ fn walk<S: Source>(
         color,
         align: inh.q.unwrap_or(0).clamp(0, 2) as u8,
         widgets,
+        scripts,
+        action,
+        default,
     });
     Ok(())
+}
+
+/// The JavaScript of action `a`: a JavaScript action's /JS as a string or a
+/// stream, at most `MAX_SCRIPT` bytes. Chained actions (/Next) are not run.
+fn action_js<S: Source>(f: &PdfFile<S>, a: &Obj) -> Option<String> {
+    let a = f.resolve(a).ok()?;
+    let a = a.as_dict()?;
+    if !matches!(a.get(b"S"), Some(Obj::Name(n)) if n == b"JavaScript") {
+        return None;
+    }
+    let bytes = match f.resolve(a.get(b"JS")?).ok()? {
+        Obj::Str(s) => s,
+        Obj::Stream(d, raw) => {
+            if raw.len() > MAX_SCRIPT * 16 {
+                return None;
+            }
+            crate::pdf::file::decode(&d, &raw).ok()?
+        }
+        _ => return None,
+    };
+    if bytes.len() > MAX_SCRIPT {
+        return None;
+    }
+    let text = decode_text(&bytes);
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The document's own scripts (M24); what cannot be read is left out.
+pub fn read_form_scripts<S: Source>(f: &PdfFile<S>) -> FormScripts {
+    let mut out = FormScripts::default();
+    let Ok(catalog) = f.resolve(f.trailer.get(b"Root").unwrap_or(&Obj::Null)) else { return out };
+    let Some(catalog) = catalog.as_dict() else { return out };
+    out.open = catalog.get(b"OpenAction").and_then(|a| action_js(f, a));
+    let names = catalog.get(b"Names").and_then(|n| f.resolve(n).ok());
+    if let Some(tree) = names.as_ref().and_then(Obj::as_dict).and_then(|n| n.get(b"JavaScript")) {
+        let mut seen = HashSet::new();
+        name_tree(f, tree, 0, &mut seen, &mut out.document);
+    }
+    let form = catalog.get(b"AcroForm").and_then(|a| f.resolve(a).ok());
+    if let Some(Ok(Obj::Array(co))) =
+        form.as_ref().and_then(Obj::as_dict).and_then(|a| a.get(b"CO")).map(|c| f.resolve(c))
+    {
+        out.order =
+            co.iter().filter_map(Obj::as_ref).filter(|r| f.get(*r).is_ok_and(|o| o.as_dict().is_some())).collect();
+    }
+    out
+}
+
+/// The JavaScript entries of a name tree, depth first, bounded.
+fn name_tree<S: Source>(
+    f: &PdfFile<S>,
+    node: &Obj,
+    depth: usize,
+    seen: &mut HashSet<u32>,
+    out: &mut Vec<(String, String)>,
+) {
+    if depth > 16 || out.len() >= MAX_DOC_SCRIPTS {
+        return;
+    }
+    if let Obj::Ref(r) = node
+        && !seen.insert(r.0)
+    {
+        return;
+    }
+    let Ok(node) = f.resolve(node) else { return };
+    let Some(d) = node.as_dict() else { return };
+    if let Some(Ok(Obj::Array(names))) = d.get(b"Names").map(|n| f.resolve(n)) {
+        for pair in names.chunks(2) {
+            if out.len() >= MAX_DOC_SCRIPTS {
+                return;
+            }
+            if let [Obj::Str(name), action] = pair
+                && let Some(js) = action_js(f, action)
+            {
+                out.push((decode_text(name), js));
+            }
+        }
+    }
+    if let Some(Ok(Obj::Array(kids))) = d.get(b"Kids").map(|k| f.resolve(k)) {
+        for k in &kids {
+            name_tree(f, k, depth + 1, seen, out);
+        }
+    }
+}
+
+/// Whether the form has anything for a script engine to run (M24).
+pub fn has_scripts(fields: &[Field], form: &FormScripts) -> bool {
+    !form.document.is_empty()
+        || form.open.is_some()
+        || fields.iter().any(|f| !f.scripts.is_empty() || f.action.is_some())
 }
 
 /// The name of a button widget's "on" appearance (any state but Off).
@@ -419,21 +593,7 @@ pub(crate) mod tests {
             (11, "<< /Type /Annot /Subtype /Widget /T (langs) /FT /Ch /Ff 2097152 /Opt [(Arabic) (English) (French)] /V [(Arabic) (French)] /Rect [10 150 200 240] /P 3 0 R >>".into()),
             (12, "<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Length 0 >>\nstream\n\nendstream".into()),
         ];
-        let mut b = b"%PDF-1.7\n".to_vec();
-        let mut offs = Vec::new();
-        for (num, o) in &objs {
-            offs.push(b.len());
-            b.extend_from_slice(format!("{num} 0 obj\n{o}\nendobj\n").as_bytes());
-        }
-        let x = b.len();
-        b.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
-        for o in offs {
-            b.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
-        }
-        b.extend_from_slice(
-            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF", objs.len() + 1).as_bytes(),
-        );
-        b
+        crate::fixtures::pdf_of(&objs)
     }
 
     #[test]
@@ -501,5 +661,79 @@ pub(crate) mod tests {
         assert_eq!(parse_da(b"/Helv 0 Tf 0 g"), (0.0, [0.0; 3]));
         assert_eq!(parse_da(b"0 0 1 rg /F1 9 Tf"), (9.0, [0.0, 0.0, 1.0]));
         assert_eq!(parse_da(b"/Cour 12 Tf 0 0 0 1 k").1, [0.0; 3]);
+    }
+    #[test]
+    fn scripts_are_read() {
+        let f = PdfFile::open(crate::fixtures::script_form_pdf()).unwrap();
+        let fields = read_fields(&f).unwrap();
+        let by = |n: &str| fields.iter().find(|f| f.name == n).unwrap();
+        assert!(by("qty").scripts.keystroke.as_deref().unwrap().starts_with("AFNumber_Keystroke"));
+        assert!(by("qty").scripts.format.as_deref().unwrap().starts_with("AFNumber_Format(0"));
+        assert_eq!(
+            by("price").scripts.format.as_deref(),
+            Some("AFNumber_Format(2, 0, 0, 0, \"$\", true);"),
+            "from a stream"
+        );
+        assert!(by("total").scripts.calculate.as_deref().unwrap().contains("AFSimple_Calculate"));
+        assert_eq!(by("total").widgets.len(), 1, "a field with a widget kid");
+        assert!(by("name").scripts.is_empty());
+    }
+
+    #[test]
+    fn button_action_is_read() {
+        let f = PdfFile::open(crate::fixtures::script_form_pdf()).unwrap();
+        let fields = read_fields(&f).unwrap();
+        let go = fields.iter().find(|f| f.name == "go").unwrap();
+        assert_eq!(go.kind, FieldKind::Button);
+        assert_eq!(go.action.as_deref(), Some("this.getField(\"qty\").value = 1;"));
+    }
+
+    #[test]
+    fn form_scripts_are_read() {
+        let f = PdfFile::open(crate::fixtures::script_form_pdf()).unwrap();
+        let fields = read_fields(&f).unwrap();
+        let form = read_form_scripts(&f);
+        assert_eq!(form.document, [("lib".to_string(), "function twice(x){return 2*x;}".to_string())]);
+        assert_eq!(form.open.as_deref(), Some("app.alert(\"hi\");"));
+        let names: Vec<&str> =
+            form.order.iter().map(|r| fields.iter().find(|f| f.obj == *r).unwrap().name.as_str()).collect();
+        assert_eq!(names, ["total", "tax", "tick"]);
+        assert!(has_scripts(&fields, &form));
+        let plain = PdfFile::open(form_pdf()).unwrap();
+        assert!(!has_scripts(&read_fields(&plain).unwrap(), &read_form_scripts(&plain)));
+    }
+
+    #[test]
+    fn defaults_are_read() {
+        let f = PdfFile::open(crate::fixtures::script_form_pdf()).unwrap();
+        let fields = read_fields(&f).unwrap();
+        let price = fields.iter().find(|f| f.name == "price").unwrap();
+        assert_eq!(price.default, FieldValue::Text("5".into()));
+        let qty = fields.iter().find(|f| f.name == "qty").unwrap();
+        assert_eq!(qty.default, FieldValue::Text(String::new()));
+    }
+
+    #[test]
+    fn junk_scripts_are_errors() {
+        let big = "x".repeat(10 << 20);
+        let objs: Vec<(u32, String)> = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] /CO [9 0 R (x) 4 0 R] >> /Names << /JavaScript << /Kids [1 0 R] >> >> /OpenAction << /S /JavaScript /JS 42 >> >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 5 0 R 6 0 R] >>".into()),
+            (4, "<< /Type /Annot /Subtype /Widget /T (a) /FT /Tx /Rect [0 0 10 10] /P 3 0 R /AA << /K << /S /JavaScript /JS /Name >> /C 7 0 R >> >>".into()),
+            (5, "<< /Type /Annot /Subtype /Widget /T (b) /FT /Tx /Rect [0 20 10 30] /P 3 0 R /AA << /F << /S /JavaScript /JS 8 0 R >> >> >>".into()),
+            (6, "<< /Type /Annot /Subtype /Widget /T (c) /FT /Btn /Ff 65536 /Rect [0 40 10 50] /P 3 0 R /A << /S /JavaScript /JS (ok) /Next 7 0 R >> >>".into()),
+            (7, "<< /S /JavaScript /JS (fine) /Next 7 0 R >>".into()),
+            (8, format!("<< /Length {} >>\nstream\n{big}\nendstream", big.len())),
+        ];
+        let f = PdfFile::open(crate::fixtures::pdf_of(&objs)).unwrap();
+        let fields = read_fields(&f).unwrap();
+        assert_eq!(fields[0].scripts.keystroke, None, "a name is no script");
+        assert_eq!(fields[0].scripts.calculate.as_deref(), Some("fine"));
+        assert_eq!(fields[1].scripts.format, None, "over 64 KB");
+        assert_eq!(fields[2].action.as_deref(), Some("ok"));
+        let form = read_form_scripts(&f);
+        assert!(form.document.is_empty() && form.open.is_none());
+        assert_eq!(form.order, [fields[0].obj], "unknown entries left out");
     }
 }

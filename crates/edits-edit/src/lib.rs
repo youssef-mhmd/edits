@@ -4,6 +4,8 @@
 
 pub mod ap;
 pub mod content;
+#[doc(hidden)]
+pub mod fixtures;
 pub mod forms;
 pub mod image;
 pub mod model;

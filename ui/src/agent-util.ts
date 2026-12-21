@@ -73,6 +73,8 @@ export interface AgentHost {
     run: (edit: (fn: (doc: number) => Promise<Changed>) => Promise<Changed>) => Promise<T>,
     gate?: Gate,
   ): Promise<T>;
+  /** Once the tab's form scripts are allowed or refused (M24; a file from the internet may still be asking). */
+  scriptsReady(id: number): Promise<void>;
   /** After undo or redo: fields and bookmarks read again. */
   afterHistory(id: number): void;
   /** The author name for new comments. */

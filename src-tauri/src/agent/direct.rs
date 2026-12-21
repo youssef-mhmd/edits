@@ -310,7 +310,8 @@ fn shorten(tool: &str, v: &mut Value) {
                 }
             }
             "fields" => {
-                for k in ["obj", "widgets", "font_size", "color", "align"] {
+                for k in ["obj", "widgets", "font_size", "color", "align", "default", "keystroke", "scripts", "action"]
+                {
                     o.remove(k);
                 }
             }

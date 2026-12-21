@@ -40,7 +40,7 @@ pub use bookmarks::{Bookmark, BookmarkOp};
 pub use clean::{Clean, Cleaned, DocProperties, HiddenData, Properties};
 pub use compress::{CompressLevel, Compressed};
 pub use decor::Decor;
-pub use fields::{FieldView, WidgetView};
+pub use fields::{FieldSet, FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families, system_fonts};
 pub use links::{LinkChange, LinkEdit, PageLink, Target};
 pub use live::{LiveBlock, LiveSet, LiveStep};
@@ -651,6 +651,11 @@ impl Session {
     /// (agents' batch, M14).
     pub fn begin_group(&mut self) {
         self.group = Some(None);
+    }
+
+    /// Whether a group is open (changes go into its undo step).
+    pub fn in_group(&self) -> bool {
+        self.group.is_some()
     }
 
     /// Ends the group `begin_group` started. With `keep` false its changes

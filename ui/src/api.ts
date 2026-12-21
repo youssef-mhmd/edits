@@ -609,7 +609,8 @@ export interface FormField {
   id: [number, number];
   name: string;
   tooltip: string;
-  kind: "text" | "check" | "radio" | "combo" | "list" | "other";
+  /** "button": a push button with a script (M24). */
+  kind: "text" | "check" | "radio" | "combo" | "list" | "button" | "other";
   read_only: boolean;
   required: boolean;
   multiline: boolean;
@@ -625,6 +626,26 @@ export interface FormField {
   color: number[];
   align: number;
   boxes: { page: number; rect: number[]; on: string | null }[];
+  /** What the field shows when its format changes the value (M24). */
+  shown: string | null;
+  /** It checks keys as they are typed (M24). */
+  keystroke: boolean;
+}
+
+/** What form scripts showed, asked for, and their errors (each reported once), M24. */
+export interface ScriptEffects {
+  alerts: string[];
+  requests: ({ type: "print" } | { type: "page"; value: number } | { type: "focus"; value: string })[];
+  errors: string[];
+}
+
+/** A field commit, button press or open action with scripts (M24). */
+export interface ScriptChanged extends Changed {
+  /** False: the value was refused and nothing changed; `message` says why. */
+  ok: boolean;
+  message: string | null;
+  fields: { id: [number, number]; value: FieldValue; shown: string | null }[];
+  effects: ScriptEffects;
 }
 
 export const flattenDoc = (doc: number) => invoke<Changed>("flatten_doc", { doc });
@@ -635,6 +656,18 @@ export const pictureDataUrl = (path: string) => invoke<string>("picture_data_url
 export const formFields = (doc: number) => invoke<FormField[]>("form_fields", { doc });
 export const fieldSet = (doc: number, id: [number, number], value: FieldValue) =>
   invoke<Changed>("field_set", { doc, id, value });
+/** Whether the document has form scripts and came from the internet (M24). */
+export const formScripts = (doc: number) =>
+  invoke<{ has_scripts: boolean; internet: boolean }>("form_scripts", { doc });
+export const formScriptsAllow = (doc: number, yes: boolean) =>
+  invoke<ScriptChanged>("form_scripts_allow", { doc, yes });
+export const fieldKeystroke = (doc: number, id: [number, number], value: string, change: string) =>
+  invoke<{ rc: boolean; change: string }>("field_keystroke", { doc, id, value, change });
+/** Commits a field's value through its scripts (a plain fill when they may not run). */
+export const fieldCommit = (doc: number, id: [number, number], value: FieldValue) =>
+  invoke<ScriptChanged>("field_commit", { doc, id, value });
+export const fieldButton = (doc: number, id: [number, number]) =>
+  invoke<ScriptChanged>("field_button", { doc, id });
 
 // ------------------------------------------------------------------ pages
 

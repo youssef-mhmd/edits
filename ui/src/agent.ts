@@ -69,6 +69,7 @@ export const BATCHABLE = [
   "object_set",
   "link_set",
   "field_set",
+  "field_button",
   "scan_set",
   "bookmark_edit",
   "properties_set",
@@ -103,9 +104,12 @@ async function batch(h: AgentHost, a: Args, ctx: Ctx) {
   const refuse = () => {
     throw new AgentError("saves and rewrites cannot be in a batch");
   };
+  // Decided before the batch's turn: deciding runs an edit, and the queue would wait on itself.
+  if (list.some((e) => e.tool.startsWith("field_"))) await h.scriptsReady(tab);
   const results = await h.batch(tab, async (edit) => {
     const inner: AgentHost = {
       ...h,
+      scriptsReady: async () => {},
       edit: (_id, fn) => edit(fn),
       saveTab: refuse,
       saveCopy: refuse,
