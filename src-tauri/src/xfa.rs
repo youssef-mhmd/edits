@@ -22,6 +22,10 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 /// Copies open as documents.
 static OPEN: Mutex<Option<HashMap<DocId, PathBuf>>> = Mutex::new(None);
 
+/// One conversion at a time: a tab and an agent opening the same form
+/// would otherwise write the same copy together.
+static PREPARE: Mutex<()> = Mutex::new(());
+
 /// Sets where copies go and removes old ones.
 pub fn set_dir(dir: PathBuf) {
     let _ = std::fs::create_dir_all(&dir);
@@ -79,6 +83,7 @@ pub fn prepare(dir: &Path, original: &Path, password: &str) -> Result<Option<Xfa
     if !quick {
         return Ok(None);
     }
+    let _one = PREPARE.lock().unwrap_or_else(|e| e.into_inner());
     let copy = copy_path(dir, original).map_err(|e| e.to_string())?;
     let opened = |r: Report| XfaOpened {
         copy: copy.display().to_string(),
@@ -114,9 +119,14 @@ pub fn opened(doc: DocId, path: &Path) {
     }
 }
 
-/// A document closed (after the engine let go of its file): its copy goes.
+/// A document closed (after the engine let go of its file): its copy goes,
+/// unless another document (a tab and an agent's silent open) still has it.
 pub fn closed(doc: DocId) {
-    let copy = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.remove(&doc));
+    let copy = {
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        let m = open.get_or_insert_with(HashMap::new);
+        m.remove(&doc).filter(|c| !m.values().any(|o| o == c))
+    };
     if let Some(c) = copy {
         let _ = std::fs::remove_file(&c);
         let _ = std::fs::remove_file(report_path(&c));
@@ -181,6 +191,37 @@ mod tests {
         assert!(Path::new(&a.copy).exists() && a.fields >= 3);
         let b = prepare(&d, &form, "").unwrap().expect("reused");
         assert_eq!(a, b);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_shared_copy_stays_until_its_last_document_closes() {
+        let _ = std::fs::create_dir_all(dir());
+        let copy = dir().join("shared-test.pdf");
+        std::fs::write(&copy, b"x").unwrap();
+        opened(9001, &copy);
+        opened(9002, &copy);
+        closed(9001);
+        assert!(copy.exists(), "the other document still reads it");
+        closed(9002);
+        assert!(!copy.exists());
+    }
+
+    #[test]
+    fn the_same_form_converted_twice_at_once() {
+        let d = temp("twice");
+        let form = d.join("form.pdf");
+        std::fs::write(&form, edits_craft::xfa::samples::shell(&edits_craft::xfa::samples::rows_xdp(60))).unwrap();
+        let runs: Vec<_> = (0..4)
+            .map(|_| {
+                let (d, form) = (d.clone(), form.clone());
+                std::thread::spawn(move || prepare(&d, &form, ""))
+            })
+            .collect();
+        let got: Vec<_> = runs.into_iter().map(|r| r.join().unwrap()).collect();
+        for g in &got {
+            assert_eq!(g.as_ref().map(|x| x.as_ref().map(|x| x.fields)), Ok(Some(185)), "{got:?}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }
