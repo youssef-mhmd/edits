@@ -1090,7 +1090,8 @@ fn deflate(d: &[u8]) -> Vec<u8> {
 
 /// The objects of an embedded subset font; returns the Type0 font. The
 /// program is compressed when `compress` says so.
-pub(crate) fn font_objects(f: &edits_text::PdfFont, compress: bool, alloc: &mut dyn FnMut(Obj) -> Ref) -> Ref {
+#[doc(hidden)]
+pub fn font_objects(f: &edits_text::PdfFont, compress: bool, alloc: &mut dyn FnMut(Obj) -> Ref) -> Ref {
     let mut file = Dict::default();
     file.set(b"Length1", Obj::Int(f.program.len() as i64));
     let program = if compress {

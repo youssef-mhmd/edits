@@ -19,6 +19,9 @@ pdfcraft-forms = { workspace = true }
 pdfcraft-preflight = { workspace = true }
 pdfcraft-sign = { workspace = true }
 pdfcraft-xfdf = { workspace = true }
+pdfcraft-xfa = { workspace = true }
+pdfcraft-fonts = { workspace = true }
+edits-text = { workspace = true }
 wordcraft-doc = { workspace = true }
 wordcraft-docx = { workspace = true }
 serde = { workspace = true }
@@ -31,6 +34,10 @@ png = "0.17"
 
 [[test]]
 name = "script_worker"
+harness = false
+
+[[test]]
+name = "xfa_worker"
 harness = false
 
 [lints]

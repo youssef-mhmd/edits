@@ -41,6 +41,8 @@ export interface AgentTab {
   canRedo: boolean;
   /** A text recognition run in progress. */
   ocr?: { run: number; done: number; total: number } | null;
+  /** A dynamic XFA form shown as its converted copy (M25); `path` is the original. */
+  xfa?: { original: string; copy: string; warnings: string[] } | null;
 }
 
 /** What App.svelte gives the handlers. Every method throws on failure. */

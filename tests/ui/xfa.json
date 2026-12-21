@@ -1,0 +1,15 @@
+[
+  {"wait": 3000},
+  {"log": "document.querySelector('.toast.notice > span')?.textContent ?? ''", "expect": "Converted from an XFA form. Saving writes a new file.", "shot": "xfa-1-converted"},
+  {"log": "document.querySelector('.tab.active .tab-name')?.textContent", "expect": "fields"},
+  {
+    "eval": "window.__f = (k) => document.querySelectorAll('.flayer > .field')[k]; window.__type = (el, text) => { el.focus(); el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }; __viewer.goToPage(0);",
+    "wait": 1500,
+    "log": "(__viewer.fields ?? []).map((f) => f.value)"
+  },
+  {"log": "(__viewer.fields ?? []).some((f) => f.value?.value === 'Ada Lovelace')", "expect": true},
+  {"log": "!!document.querySelector('.tab .dirty')", "expect": false},
+  {"eval": "__type([...document.querySelectorAll('.flayer > .field')].find((e) => e.value === 'Ada Lovelace'), 'محمد علي')", "wait": 1500},
+  {"log": "(__viewer.fields ?? []).some((f) => f.value?.value === 'محمد علي')", "expect": true},
+  {"log": "!!document.querySelector('.tab .dirty')", "expect": true, "shot": "xfa-2-typed"}
+]
