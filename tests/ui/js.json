@@ -14,8 +14,8 @@
   {
     "eval": "__type(__el('price'), '1234.5')",
     "wait": 1200,
-    "log": "[__fv('total'), __el('price').value, __el('total').value]",
-    "expect": [["1236.5", "$1,236.50"], "$1,234.50", "$1,236.50"],
+    "log": "[__fv('total'), __el('price').value, !!__el('total')]",
+    "expect": [["1236.5", "$1,236.50"], "$1,234.50", false],
     "shot": "js-2-calculated"
   },
   {
