@@ -30,6 +30,9 @@
 //! edits-bench measure-check [DIR [CORPUS]]       readings, snapping, saved measurements and scales; lines on every corpus file (M23)
 //! edits-bench js-fixtures [DIR]                  forms with scripts, in corpus/files/js (M24)
 //! edits-bench js-check [DIR [CORPUS]]            form scripts: values, formats, refusals, failing scripts; every corpus form (M24)
+//! edits-bench xfa-fixtures [DIR]                 dynamic XFA forms, in corpus/files/xfa (M25)
+//! edits-bench xfa-check [DIR [CORPUS]]           XFA forms converted to plain forms; every corpus file (M25)
+//! edits-bench xfa-file FILE [OUT]                convert one XFA form (OUT keeps the copy) (M25)
 //! edits-bench sign-check [OUT_DIR]               certificate signatures: RSA + ECDSA test certs, incremental sign, tamper (M18)
 //! edits-bench pdfa-check [DIR]                   PDF/A-2b and PDF/A-3b checks across the corpus (M19)
 //! edits-bench a11y-check [DIR]                   accessibility 32-rule check across the corpus + Arabic Word export (M20)
@@ -71,6 +74,7 @@ mod style_check;
 mod targets;
 mod text_type;
 mod writer;
+mod xfa_check;
 mod xfdf_check;
 
 use std::path::{Path, PathBuf};
@@ -293,6 +297,15 @@ fn main() -> ExitCode {
             &args.first().map(PathBuf::from).unwrap_or_else(measure_check::default_dir),
             &args.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CORPUS)),
         ),
+        "xfa-fixtures" => xfa_check::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(xfa_check::default_dir)),
+        "xfa-check" => xfa_check::check(
+            &args.first().map(PathBuf::from).unwrap_or_else(xfa_check::default_dir),
+            &args.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CORPUS)),
+        ),
+        "xfa-file" => match args.first() {
+            Some(f) => xfa_check::file(&PathBuf::from(f), args.get(1).map(Path::new)),
+            None => Err("xfa-file needs a FILE".into()),
+        },
         "js-fixtures" => js_check::fixtures(&args.first().map(PathBuf::from).unwrap_or_else(js_check::default_dir)),
         "js-check" => js_check::check(
             &args.first().map(PathBuf::from).unwrap_or_else(js_check::default_dir),

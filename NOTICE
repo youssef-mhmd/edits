@@ -41,9 +41,10 @@ This product includes third-party software:
   checks (pdfcraft-preflight), accessibility checks (pdfcraft-a11y),
   export to Word, HTML, RTF and Markdown (pdfcraft-export), comment and
   form data exchange (pdfcraft-xfdf), redaction auditing
-  (pdfcraft-audit) and measuring scales, readings and snapping
-  (pdfcraft-measure), and form scripts (pdfcraft-js, with Acrobat's
-  form functions from pdfcraft-forms).
+  (pdfcraft-audit), measuring scales, readings and snapping
+  (pdfcraft-measure), form scripts (pdfcraft-js, with Acrobat's
+  form functions from pdfcraft-forms), and laying out XFA forms
+  (pdfcraft-xfa, with craft-libs' craft-xfa, and pdfcraft-fonts).
   Licences: licenses/pdfcraft-MIT.txt, licenses/pdfcraft-APACHE.txt.
 - boa (https://github.com/boa-dev/boa), a JavaScript engine in Rust,
   MIT OR Unlicense, runs form scripts through pdfcraft-js.
