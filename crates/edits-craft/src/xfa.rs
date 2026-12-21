@@ -8,7 +8,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use pdfcraft_cos::{Document, SaveOptions};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, Stream};
 use pdfcraft_xfa as xfa;
 
 use crate::{Error, open_bytes};
@@ -64,7 +64,19 @@ fn convert_doc(doc: &mut Document) -> Result<Option<Converted>, Error> {
         return Err(Error::Xfa("the template laid out to no pages".into()));
     }
     warnings.extend(form.warnings.iter().cloned());
+    // The form's printed text the standard fonts can't draw (Arabic, say)
+    // is taken out here and drawn by edits once the pages exist.
+    let mut form = form;
+    let lines = take_unlatin(&mut form);
     let written = xfa::pdf::write_form(doc, &form).map_err(fail)?;
+    let pages = crate::pages(doc);
+    for (i, page_lines) in lines.iter().enumerate() {
+        if page_lines.is_empty() {
+            continue;
+        }
+        let (Some(&page), Some(laid)) = (pages.get(i), form.pages.get(i)) else { continue };
+        draw_lines(doc, page, laid.height, page_lines)?;
+    }
     warnings.extend(written.warnings);
     if written.usage_rights {
         warnings.push("Adobe Reader's usage rights were taken off: laying the form out voids them.".into());
@@ -86,6 +98,203 @@ fn convert_doc(doc: &mut Document) -> Result<Option<Converted>, Error> {
     warnings.retain(|w| seen.insert(w.clone()));
     warnings.truncate(MAX_WARNINGS);
     Ok(Some(Converted { bytes, pages: written.pages, fields: written.fields, warnings, redraw }))
+}
+
+/// A line of the form's printed text that the standard fonts can't draw,
+/// in PdfCraft's page coordinates (points, y down from the top).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnLine {
+    /// Left of the first span and right of the last, as PdfCraft measured them.
+    pub x0: f64,
+    pub x1: f64,
+    pub baseline: f64,
+    /// The spans joined in reading order (PdfCraft places words in logical order).
+    pub text: String,
+    pub size: f64,
+    pub color: [f64; 3],
+    pub bold: bool,
+}
+
+/// Takes out of `form` every line of text with a character the standard
+/// fonts can't draw, page by page. A line is a run of text items one after
+/// another on one baseline, each starting near where the last ended.
+pub fn take_unlatin(form: &mut xfa::Form) -> Vec<Vec<UnLine>> {
+    let mut out = Vec::with_capacity(form.pages.len());
+    for page in &mut form.pages {
+        let mut lines = Vec::new();
+        let mut drop = vec![false; page.items.len()];
+        let mut run: Vec<usize> = Vec::new();
+        let flush = |run: &mut Vec<usize>, items: &[xfa::Item], drop: &mut Vec<bool>, lines: &mut Vec<UnLine>| {
+            let spans: Vec<&xfa::text::Span> = run
+                .iter()
+                .filter_map(|&i| match &items[i] {
+                    xfa::Item::Text(s) => Some(s),
+                    _ => None,
+                })
+                .collect();
+            if spans.iter().any(|s| pdfcraft_fonts::first_undrawable(&s.text).is_some()) {
+                lines.push(line_of(&spans));
+                for &i in run.iter() {
+                    drop[i] = true;
+                }
+            }
+            run.clear();
+        };
+        for (i, item) in page.items.iter().enumerate() {
+            let xfa::Item::Text(s) = item else {
+                flush(&mut run, &page.items, &mut drop, &mut lines);
+                continue;
+            };
+            let follows = run.last().is_some_and(|&j| match &page.items[j] {
+                xfa::Item::Text(p) => {
+                    let end = p.x + span_width(p);
+                    (p.baseline - s.baseline).abs() < 0.5 && s.x >= p.x && s.x - end < 1.5 * s.face.size
+                }
+                _ => false,
+            });
+            if !follows {
+                flush(&mut run, &page.items, &mut drop, &mut lines);
+            }
+            run.push(i);
+        }
+        flush(&mut run, &page.items, &mut drop, &mut lines);
+        let mut k = 0;
+        page.items.retain(|_| {
+            k += 1;
+            !drop[k - 1]
+        });
+        out.push(lines);
+    }
+    out
+}
+
+fn span_width(s: &xfa::text::Span) -> f64 {
+    pdfcraft_fonts::helvetica_width(&s.text, s.face.size) * s.face.h_scale
+}
+
+fn line_of(spans: &[&xfa::text::Span]) -> UnLine {
+    let mut text = String::new();
+    let mut end: Option<f64> = None;
+    for s in spans {
+        if let Some(e) = end
+            && s.x - e > 0.15 * s.face.size
+            && !text.ends_with(' ')
+            && !s.text.starts_with(' ')
+        {
+            text.push(' ');
+        }
+        text.push_str(&s.text);
+        end = Some(s.x + span_width(s));
+    }
+    let first = spans[0];
+    UnLine {
+        x0: first.x,
+        x1: end.unwrap_or(first.x),
+        baseline: first.baseline,
+        text: text.trim().to_string(),
+        size: first.face.size,
+        color: first.face.color,
+        bold: first.face.bold,
+    }
+}
+
+/// Draws `lines` on `page` (PdfCraft's height `h` turns its y round) in
+/// edits' own type: shaped, right to left where the text is, in IBM Plex
+/// Sans Arabic (bold where the form says so). Each line sits on its
+/// baseline, from its left edge, or ending at its right edge when it reads
+/// right to left.
+pub fn draw_lines(doc: &mut Document, page: ObjRef, h: f64, lines: &[UnLine]) -> Result<(), Error> {
+    use edits_text::{DEFAULT_BOLD, DEFAULT_FONT, Style, layout_with, paint, pdf_text_fonts};
+    let layouts: Vec<edits_text::Layout> = lines
+        .iter()
+        .map(|l| {
+            let style = Style {
+                font: if l.bold { DEFAULT_BOLD } else { DEFAULT_FONT },
+                size: l.size as f32,
+                ..Style::default()
+            };
+            // Start: from the left edge, or to the right edge for right to left.
+            layout_with(&l.text, &style, 0.0)
+        })
+        .collect();
+    let paints: Vec<[String; 1]> =
+        lines.iter().map(|l| [paint([l.color[0] as f32, l.color[1] as f32, l.color[2] as f32])]).collect();
+    let blocks: Vec<edits_text::BlockRef> = lines
+        .iter()
+        .zip(&layouts)
+        .zip(&paints)
+        .map(|((l, lay), p)| {
+            let top = (h - l.baseline) as f32 + lay.first_baseline();
+            (lay, l.x0 as f32, top, (l.x1 - l.x0).max(0.0) as f32, p.as_slice())
+        })
+        .collect();
+    let (ops, fonts) = pdf_text_fonts(&[blocks.as_slice()], "EditsX");
+    let ops = ops.into_iter().next().unwrap_or_default();
+    let mut font_dict = Dict::new();
+    for (res, f) in &fonts {
+        let r = edits_edit::session::font_objects(f, true, &mut |o| {
+            let r = doc.add(to_cos(o));
+            (r.num, r.generation)
+        });
+        font_dict.set(res.as_bytes().to_vec(), Object::Ref(ObjRef::new(r.0, r.1)));
+    }
+    let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), format!("q\n{ops}Q\n").into_bytes())));
+    let page_dict =
+        doc.get(page).as_dict().cloned().ok_or_else(|| Error::Xfa("a laid-out page is not a dictionary".into()))?;
+    // The page's fonts with edits' added, written into the page itself.
+    let mut res =
+        page_dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut page_fonts =
+        res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    for (k, v) in font_dict.iter() {
+        page_fonts.set(k.clone(), v.clone());
+    }
+    res.set(b"Font".to_vec(), Object::Dict(page_fonts));
+    let contents = match page_dict.get(b"Contents") {
+        Some(Object::Array(a)) => {
+            let mut a = a.clone();
+            a.push(Object::Ref(content));
+            a
+        }
+        Some(c @ Object::Ref(_)) => match &*doc.resolve(c) {
+            Object::Array(a) => {
+                let mut a = a.clone();
+                a.push(Object::Ref(content));
+                a
+            }
+            _ => vec![c.clone(), Object::Ref(content)],
+        },
+        _ => vec![Object::Ref(content)],
+    };
+    doc.update_dict(page, |d| {
+        d.set(b"Resources".to_vec(), Object::Dict(res));
+        d.set(b"Contents".to_vec(), Object::Array(contents));
+    })?;
+    Ok(())
+}
+
+/// An object of edits' writer as PdfCraft's.
+fn to_cos(o: edits_edit::pdf::object::Obj) -> Object {
+    use edits_edit::pdf::object::Obj;
+    let dict = |d: edits_edit::pdf::object::Dict| {
+        let mut out = Dict::new();
+        for (k, v) in d.0 {
+            out.set(k, to_cos(v));
+        }
+        out
+    };
+    match o {
+        Obj::Null => Object::Null,
+        Obj::Bool(b) => Object::Bool(b),
+        Obj::Int(i) => Object::Int(i),
+        Obj::Real(r) => Object::Real(r),
+        Obj::Name(n) => Object::Name(n),
+        Obj::Str(s) => Object::String(PdfString::literal(s)),
+        Obj::Array(a) => Object::Array(a.into_iter().map(to_cos).collect()),
+        Obj::Dict(d) => Object::Dict(dict(d)),
+        Obj::Stream(d, data) => Object::Stream(Stream::from_raw(dict(d), data)),
+        Obj::Ref((n, g)) => Object::Ref(ObjRef::new(n, g)),
+    }
 }
 
 /// Forms for tests and `edits-bench xfa-fixtures`.
@@ -189,6 +398,20 @@ mod tests {
         let mut s = Session::open(&path).unwrap();
         assert_eq!(value(&mut s, "name"), FieldValue::Text("Ada Lovelace".into()));
         assert!(matches!(value(&mut s, "agree"), FieldValue::State(Some(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arabic_captions_are_drawn() {
+        let c = converted(&arabic_xdp());
+        let dir = temp_dir("arabic");
+        let path = dir.join("copy.pdf");
+        std::fs::write(&path, &c.bytes).unwrap();
+        let s = Session::open(&path).unwrap();
+        let text: Vec<String> = s.paragraphs(0).unwrap().into_iter().map(|p| p.text).collect();
+        assert!(text.iter().any(|t| t.contains("الاسم الكامل")), "{text:?}");
+        assert!(!text.iter().any(|t| t.contains('?')), "{text:?}");
+        assert!(c.redraw.iter().any(|n| n.ends_with("name")), "{:?}", c.redraw);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
