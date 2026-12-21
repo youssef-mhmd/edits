@@ -159,6 +159,14 @@ struct Inherited {
 }
 
 /// Every field of the document, in the order of the field tree.
+/// Whether the form has XFA (`/AcroForm /XFA`), read from the catalog
+/// alone: the packets are not decoded (M25).
+pub fn has_xfa<S: Source>(f: &PdfFile<S>) -> bool {
+    let Ok(catalog) = f.resolve(f.trailer.get(b"Root").unwrap_or(&Obj::Null)) else { return false };
+    let Some(form) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")) else { return false };
+    f.resolve(form).ok().and_then(|o| o.as_dict().map(|d| d.get(b"XFA").is_some())).unwrap_or(false)
+}
+
 pub fn read_fields<S: Source>(f: &PdfFile<S>) -> Result<Vec<Field>, PdfError> {
     let catalog = f.resolve(f.trailer.get(b"Root").unwrap_or(&Obj::Null))?;
     let Some(form) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")) else { return Ok(Vec::new()) };
@@ -594,6 +602,19 @@ pub(crate) mod tests {
             (12, "<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Length 0 >>\nstream\n\nendstream".into()),
         ];
         crate::fixtures::pdf_of(&objs)
+    }
+
+    #[test]
+    fn xfa_is_seen_without_reading_its_packets() {
+        assert!(!has_xfa(&PdfFile::open(form_pdf()).unwrap()));
+        let objs: Vec<(u32, String)> = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] >>".into()),
+            (4, "<< /Fields [] /XFA 5 0 R >>".into()),
+            (5, "<< /Length 3 >>\nstream\n<a/\nendstream".into()),
+        ];
+        assert!(has_xfa(&PdfFile::open(crate::fixtures::pdf_of(&objs)).unwrap()));
     }
 
     #[test]

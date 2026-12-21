@@ -27,6 +27,7 @@ pub mod pdfa;
 pub mod script;
 pub mod script_worker;
 pub mod sign;
+pub mod xfa;
 pub mod xfdf;
 
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +50,8 @@ pub enum Error {
     Audit(String),
     #[error("{0}")]
     Measure(String),
+    #[error("{0}")]
+    Xfa(String),
     #[error("PdfCraft's reader failed on this file")]
     Panicked,
 }
