@@ -45,6 +45,14 @@ const BODY: Record<string, string> = {
   rect: '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M4.5 5.5H19.5V18.5H4.5Z"/></g>',
   ellipse:
     '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><ellipse cx="12" cy="12" rx="8.5" ry="7"/></g>',
+  measureDistance:
+    '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M4.5 12H19.5"/><path d="M4.5 8V16M19.5 8V16"/><path d="M9.5 10.5V13.5M14.5 10.5V13.5"/></g>',
+  measurePerimeter:
+    '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M4.5 18.5L8.5 6.5L15.5 9.5L19.5 17.5"/><path d="M3 17.5L6 19.5M7 6L10 7M15 8L16 11M18 18.5L21 16.5"/></g>',
+  measureArea:
+    '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M4.5 19.5L6.5 5.5L18.5 7.5L19.5 18.5Z"/><path d="M7 14L12 9M8 18L16 10M12.5 18.5L18.75 12.25"/></g>',
+  measureScale:
+    '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 8.5H20.5V15.5H3.5Z"/><path d="M7 8.5V11.5M10.5 8.5V12.5M14 8.5V11.5M17.5 8.5V12.5"/></g>',
   note: '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M4.5 4.5H19.5V14L14 19.5H4.5Z"/><path d="M14 19.5V14H19.5"/></g>',
   textbox:
     '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 6H20.5V18H3.5Z"/><path d="M6.5 9H12M9.25 9V15"/><path d="M15.5 8.5V15.5" stroke="var(--brand-cursor)"/></g>',

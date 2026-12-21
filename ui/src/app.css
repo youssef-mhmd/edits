@@ -685,6 +685,59 @@ body,
   overflow: visible;
 }
 
+/* Measuring (M23): corners placed, the snap target and the live value. */
+.alayer > .mvertex {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  background: var(--raised);
+  border: 1.5px solid var(--accent);
+}
+
+.alayer > .msnap {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border: 2px solid var(--accent);
+}
+
+.alayer > .msnap.midpoint {
+  border-radius: 50%;
+}
+
+.alayer > .msnap.intersection {
+  border: none;
+  background:
+    linear-gradient(45deg, transparent 43%, var(--accent) 43% 57%, transparent 57%),
+    linear-gradient(-45deg, transparent 43%, var(--accent) 43% 57%, transparent 57%);
+}
+
+.alayer > .msnap.path {
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-width: 1.5px;
+  transform: rotate(45deg);
+}
+
+.alayer > .mlabel {
+  position: absolute;
+  margin: 14px 0 0 14px;
+  padding: 2px 7px;
+  border-radius: var(--r-control);
+  background: var(--raised);
+  border: 1px solid var(--edge);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  direction: ltr;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+}
+
 .page > a.link {
   position: absolute;
   z-index: 2;

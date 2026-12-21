@@ -228,6 +228,8 @@ pub struct View {
     pub label: String,
     /// A picture stamp.
     pub picture: bool,
+    /// A measurement's kind (M23).
+    pub measure: Option<edits_edit::MeasureKind>,
 }
 
 /// A new annotation from the front end, geometry in page fractions.
@@ -360,6 +362,7 @@ fn view(engine: &Engine, doc: DocId, id: AnnotId, a: &Annot) -> Result<View, Str
         font_size: a.font_size,
         label: a.label.clone(),
         picture: a.image.is_some(),
+        measure: a.measure.as_ref().map(|m| m.kind),
     })
 }
 
@@ -594,8 +597,11 @@ pub async fn annot_resize(app: tauri::AppHandle, doc: DocId, id: AnnotId, rect: 
         if to[2] - to[0] < 1.0 || to[3] - to[1] < 1.0 {
             return Err("too small".into());
         }
+        if a.measure.is_some() {
+            return Err("a measurement keeps its size; move it, or draw it again".into());
+        }
         a.resize(to);
-        if matches!(a.kind, Kind::Ink | Kind::Line) {
+        if matches!(a.kind, Kind::Ink | Kind::Line | Kind::PolyLine | Kind::Polygon) {
             // Lines and ink were scaled; their /Rect follows the strokes.
             a.fit_rect();
         }
@@ -624,8 +630,12 @@ pub async fn annot_style(app: tauri::AppHandle, doc: DocId, id: AnnotId, style: 
             if !a.kind.drawable() {
                 return Err("edits cannot redraw this kind of annotation; it can be moved or deleted".into());
             }
-            // From now on edits draws it.
+            // From now on edits draws it; another app's measurement keeps
+            // its value, from its note, as the caption.
             a.own_ap = true;
+            if let Some(m) = a.measure.as_mut().filter(|m| m.label.is_empty()) {
+                m.label = a.contents.split(':').next().unwrap_or_default().trim().to_string();
+            }
         }
         if let Some(c) = style.color {
             a.color = c.map(|v| v.clamp(0.0, 1.0));

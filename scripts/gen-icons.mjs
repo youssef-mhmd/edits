@@ -113,6 +113,12 @@ const DRAW = {
   arrow: L("M5 19L18.5 5.5") + L("M10.5 5H19V13.5"),
   rect: L("M4.5 5.5H19.5V18.5H4.5Z"),
   ellipse: `<ellipse cx="12" cy="12" rx="8.5" ry="7"/>`,
+  // Measuring (M23): a dimension line with end bars; connected lines with
+  // ticks at their corners; a shape with hatching; a ruler for the scale.
+  measureDistance: L("M4.5 12H19.5") + L("M4.5 8V16M19.5 8V16") + L("M9.5 10.5V13.5M14.5 10.5V13.5"),
+  measurePerimeter: L("M4.5 18.5L8.5 6.5L15.5 9.5L19.5 17.5") + L("M3 17.5L6 19.5M7 6L10 7M15 8L16 11M18 18.5L21 16.5"),
+  measureArea: L("M4.5 19.5L6.5 5.5L18.5 7.5L19.5 18.5Z") + L("M7 14L12 9M8 18L16 10M12.5 18.5L18.75 12.25"),
+  measureScale: L("M3.5 8.5H20.5V15.5H3.5Z") + L("M7 8.5V11.5M10.5 8.5V12.5M14 8.5V11.5M17.5 8.5V12.5"),
   note: L("M4.5 4.5H19.5V14L14 19.5H4.5Z") + L("M14 19.5V14H19.5"),
   comment: L(BUBBLE),
   commentAdd: L(BUBBLE) + L("M12 7V13.5M8.75 10.25H15.25"),
@@ -161,7 +167,7 @@ const DRAW = {
 // Every name the interface asks for (the set before this one, 2026-12-14):
 // a drawing must not go missing.
 const NAMES =
-  "save undo redo print settings back forward minus plus fitWidth fitPage panel pages continuous single twoPage rtl rotateLeft rotateRight select snip find pen line arrow rect ellipse note textbox stamp picture tick cross sign flatten ocr itext table open newDoc merge pictures chevron close delete editText link editObject monitor sun moon globe person refresh comment writeDoc exportPdf alignLeft alignCenter alignRight alignJustify listBullet listNumber indentMore indentLess pageBreak pageSetup header footer pageNumber orientation lock seal archive accessibility redact applyRedact clean properties compress exportImage exportText dismiss chevronRight chevronUp arrowUp arrowDown bookmarkAdd bookmark rename target copy highlight commentAdd command keyboard collapse tip help folder language".split(
+  "save undo redo print settings back forward minus plus fitWidth fitPage panel pages continuous single twoPage rtl rotateLeft rotateRight select snip find pen line arrow rect ellipse measureDistance measurePerimeter measureArea measureScale note textbox stamp picture tick cross sign flatten ocr itext table open newDoc merge pictures chevron close delete editText link editObject monitor sun moon globe person refresh comment writeDoc exportPdf alignLeft alignCenter alignRight alignJustify listBullet listNumber indentMore indentLess pageBreak pageSetup header footer pageNumber orientation lock seal archive accessibility redact applyRedact clean properties compress exportImage exportText dismiss chevronRight chevronUp arrowUp arrowDown bookmarkAdd bookmark rename target copy highlight commentAdd command keyboard collapse tip help folder language".split(
     " ",
   );
 

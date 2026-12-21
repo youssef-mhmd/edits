@@ -479,7 +479,10 @@ impl std::fmt::Write for Hex<'_> {
 /// A real number without an exponent, trimmed.
 pub fn real(v: f64) -> String {
     let v = if v.is_finite() { v } else { 0.0 };
-    let s = format!("{v:.4}");
+    // Four decimals, and about six figures below 0.1: a measuring scale's
+    // factor (0.0176389 m per point at 1:50) must not lose its digits.
+    let places = if v != 0.0 && v.abs() < 0.1 { (5 - v.abs().log10().floor() as i32).clamp(4, 12) as usize } else { 4 };
+    let s = format!("{v:.places$}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" || s.is_empty() { "0".into() } else { s.into() }
 }
@@ -516,6 +519,15 @@ mod tests {
         assert!(parse(b"(unterminated", &mut 0).is_err());
         assert!(parse(b"<< /A [1 2", &mut 0).is_err());
         assert!(parse(b"", &mut 0).is_err());
+    }
+
+    #[test]
+    fn small_numbers_keep_their_figures() {
+        assert_eq!(real(0.0176389), "0.0176389");
+        assert_eq!(real(12.345678), "12.3457");
+        assert_eq!(real(0.5), "0.5");
+        assert_eq!(real(-0.00001), "-0.00001");
+        assert_eq!(real(1e-30), "0");
     }
 
     #[test]

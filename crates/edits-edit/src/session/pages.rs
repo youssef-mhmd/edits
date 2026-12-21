@@ -74,6 +74,9 @@ pub struct PageSlot {
     /// `Session::group_lists`). They change no content.
     #[serde(default)]
     pub groups: Option<u32>,
+    /// Measurement viewports added (index into `Session::scale_lists`, M23).
+    #[serde(default)]
+    pub scale: Option<u32>,
 }
 
 impl PageSlot {
@@ -127,6 +130,7 @@ pub(super) fn identity(n: u32) -> Vec<PageSlot> {
             objects: None,
             links: None,
             groups: None,
+            scale: None,
         })
         .collect()
 }
@@ -144,6 +148,7 @@ pub(super) fn is_identity(order: &[PageSlot], n: u32) -> bool {
                 && s.text.is_none()
                 && s.objects.is_none()
                 && s.links.is_none()
+                && s.scale.is_none()
         })
 }
 
@@ -531,6 +536,7 @@ impl Session {
                 objects: None,
                 links: None,
                 groups: None,
+                scale: None,
             })
             .collect();
         order.splice(at..at, slots);
@@ -798,6 +804,7 @@ impl Session {
                             || s.text.is_some()
                             || s.objects.is_some()
                             || s.links.is_some()
+                            || s.scale.is_some()
                             || self.flattened
                             || touched.contains(&s.key);
                         let dict = if write { page_dict(&self.base, r)? } else { raw };
@@ -885,6 +892,9 @@ impl Session {
             kids.push(Obj::Ref(page_ref));
             if !write {
                 continue;
+            }
+            if let Some(k) = s.scale {
+                self.write_scales(k, &mut dict)?;
             }
             if let Some(k) = s.links {
                 let planned = self.plan_links(k, &mut list, &mut out);

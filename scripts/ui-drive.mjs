@@ -117,6 +117,25 @@ for (const s of steps) {
     });
     await new Promise((r) => second.on("exit", r));
   }
+  if (s.move) {
+    const [x, y] = await evaluate(s.move);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  }
+  if (s.tap) {
+    const [x, y] = await evaluate(s.tap);
+    const mods = (s.alt ? 1 : 0) | (s.ctrl ? 2 : 0) | (s.shift ? 8 : 0);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers: mods });
+    for (const type of ["mousePressed", "mouseReleased"])
+      await send("Input.dispatchMouseEvent", {
+        type,
+        x,
+        y,
+        button: "left",
+        buttons: type === "mousePressed" ? 1 : 0,
+        clickCount: 1,
+        modifiers: mods,
+      });
+  }
   if (s.drag || s.dblclick) {
     // Expression giving [x1, y1, x2, y2] (drag) or [x, y] (double-click) in window pixels.
     const pts = await evaluate(s.drag ?? s.dblclick);

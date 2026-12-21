@@ -14,6 +14,9 @@
   import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
   import {
     annotAdd,
+    measureAdd,
+    measureSetScale,
+    type ScaleSpec,
     annotMove,
     annotRemove,
     annotResize,
@@ -141,6 +144,7 @@
   import type { Writer, WriterStatus } from "./writer/writer";
   import WriterBar from "./writer/WriterBar.svelte";
   import { Viewer, type FitMode, type Tool, type ViewMode, type ViewState } from "./viewer";
+  import type { MeasureStatus } from "./measure";
   import { benchNoFile, benchWithFile } from "./bench";
   import Sidebar from "./Sidebar.svelte";
   import type { Compared, CompareProgress, CompareView } from "./compare";
@@ -236,6 +240,12 @@
     ["arrow", "arrow", null],
     ["square", "rect", null],
     ["circle", "ellipse", null],
+  ];
+  /** Measuring tools (M23). */
+  const MEASURE_TOOLS: [Tool, string, Key][] = [
+    ["mdist", "measureDistance", "tool.mdist"],
+    ["mperim", "measurePerimeter", "tool.mperim"],
+    ["marea", "measureArea", "tool.marea"],
   ];
   /** Tools that add page content (not annotations). */
   const ITEM_TOOLS: [Tool, string, Key][] = [
@@ -355,6 +365,16 @@
   let dialogSigned = $state(false);
   // Certificate signing dialog (M18) and its in-progress form when paused to draw a box.
   let certDialog = $state(false);
+  /** What the status bar shows while measuring (M23). */
+  let measureStatus = $state<MeasureStatus | null>(null);
+  /** The scale dialog: its page, whether the page had none, a length drawn for it, the tool to go back to. */
+  let scaleAsk = $state<{
+    page: number;
+    missing: boolean;
+    drawn: { from: number[]; to: number[] } | null;
+    back: Tool;
+    hidden: boolean;
+  } | null>(null);
   let certDraft: CertDraft | null = $state(null);
   let certFields: string[] = $state.raw([]);
   // Document tab: protection being chosen (the document's current one).
@@ -1029,6 +1049,18 @@
     v.onAnnotSelect = (a) => {
       if (id === activeId) selAnnot = a;
     };
+    v.onMeasure = (st) => {
+      if (id === activeId) measureStatus = st;
+    };
+    v.onNoScale = (page) => {
+      if (id === activeId) openScale(page, true);
+    };
+    v.onCalibrated = (page, from, to) => {
+      if (id !== activeId || !scaleAsk) return;
+      const back = scaleAsk.back;
+      scaleAsk = { ...scaleAsk, page, drawn: { from, to }, hidden: false };
+      setTool(back);
+    };
     v.tool = tool;
     v.drawStyle = { width: drawWidth, fill: drawFill ? drawColor : null, color: drawColor };
     v.editor = {
@@ -1043,6 +1075,8 @@
       move: (aid, dx, dy) => runEdit(id, (doc) => annotMove(doc, aid, dx, dy)),
       resize: (aid, rect) => runEdit(id, (doc) => annotResize(doc, aid, rect)),
       place: (tl, page, rect) => void place(id, tl, page, rect),
+      measure: (m) =>
+        runEdit(id, (doc) => measureAdd(doc, { ...m, color: drawColor, author: author || defaultAuthor })),
       fields: () => formFields(info.doc),
       setField: (fid, value) => runEdit(id, (doc) => fieldSet(doc, fid, value)),
     };
@@ -1151,6 +1185,8 @@
     const v = tabs.find((t) => t.id === tabId)?.viewer;
     v?.invalidatePages(c.pages);
     v?.reloadAnnots(c.pages);
+    // Scales may have changed (set, undone): measuring reads the pages again.
+    v?.measure.refresh();
     if (items) v?.items.reload(c.pages);
     if (tabId === activeId && comments !== null) void loadComments();
     if (tabId === activeId && certSigs !== null) void loadCertSigs();
@@ -1477,6 +1513,26 @@
     tool = t;
     if (viewer) viewer.tool = t;
     if (t === "itext" || t === "itable") loadFonts();
+  }
+
+  /** Opens the scale dialog for `page` (M23); `missing` when measuring found no scale there. */
+  function openScale(page = viewer?.currentPage() ?? 0, missing = false) {
+    const back: Tool = tool === "mscale" ? "select" : tool;
+    scaleAsk = { page, missing, drawn: null, back, hidden: false };
+  }
+
+  /** Sets the scale of `pages` as one undo step; the dialog shows an error. */
+  async function applyScale(pages: number[], spec: ScaleSpec) {
+    const tab = active;
+    const v = tab?.viewer;
+    if (!tab || !v || refuseDocx(tab)) return;
+    const id = tab.id;
+    await queued(async () => {
+      await v.textEdits.finish();
+      changed(id, await measureSetScale(v.info.doc, pages, spec));
+    });
+    // Measure on with the tool the reader had.
+    if (scaleAsk && scaleAsk.back !== tool) setTool(scaleAsk.back);
   }
 
   function syncDrawStyle() {
@@ -2690,6 +2746,7 @@
     const screen = (dir: number) => () => scrollBy(dir * v.scroller.clientHeight * 0.9);
     if (!e.altKey && !v.hasSelection && v.items.key(e, v.currentPage())) return () => {};
     if (!e.altKey && !e.ctrlKey && v.boxEdits?.key(e)) return () => {};
+    if (!e.altKey && !e.ctrlKey && v.measure.key(e)) return () => {};
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c" && v.hasSelection)
       return () => void copySelection(v);
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "z") return () => undo();
@@ -2700,6 +2757,11 @@
     if (e.key === "Escape" && v.hasSelection) return () => v.clearSelection();
     if ((e.key === "Delete" || e.key === "Backspace") && v.selectedAnnot) return () => deleteSelected();
     if (e.key === "Escape" && v.selectedAnnot) return () => v.selectAnnot(null);
+    if (e.key === "Escape" && tool === "mscale" && scaleAsk)
+      return () => {
+        setTool(scaleAsk?.back ?? "select");
+        if (scaleAsk) scaleAsk = { ...scaleAsk, hidden: false };
+      };
     if (e.key === "Escape" && tool === "certsign")
       return () => {
         setTool("select");
@@ -3395,6 +3457,26 @@
                 <span class="gname" aria-hidden="true">{t("grp.draw")}</span>
               </div>
               <span class="sep"></span>
+              <div class="grp" role="group" aria-label={t("grp.measure")}>
+                <div class="cmds">
+                  {#each MEASURE_TOOLS as [id, icon, label] (id)}
+                    <button
+                      class="big"
+                      class:active={tool === id}
+                      aria-pressed={tool === id}
+                      title={t(`hint.${id}` as "hint.mdist")}
+                      onclick={() => setTool(id)}
+                    >
+                      <Icon name={icon} /><span class="lbl">{t(label)}</span>
+                    </button>
+                  {/each}
+                  <button class="big" title={t("scale.buttonTitle")} onclick={() => openScale()}>
+                    <Icon name="measureScale" /><span class="lbl">{t("scale.button")}</span>
+                  </button>
+                </div>
+                <span class="gname" aria-hidden="true">{t("grp.measure")}</span>
+              </div>
+              <span class="sep"></span>
               <div class="grp" role="group" aria-label={t("grp.approve")}>
                 <div class="cmds">
                   <span class="menu sign">
@@ -3767,7 +3849,9 @@
               ></span>{/if}
             {#if selAnnot}
               <span class="ctx-kind">
-                {t(`kind.${selAnnot.kind}` as "kind.other")}{#if selAnnot.author}<span
+                {selAnnot.measure
+                  ? t(`measure.${selAnnot.measure}` as "measure.area")
+                  : t(`kind.${selAnnot.kind}` as "kind.other")}{#if selAnnot.author}<span
                     class="ctx-by"
                     dir="auto"
                   >
@@ -3952,6 +4036,29 @@
       {/if}
       {#if signDialog}
         <SignatureDialog ondone={addSignature} onclose={() => (signDialog = false)} />
+      {/if}
+      {#if scaleAsk && !scaleAsk.hidden && viewer}
+        {@const ask = scaleAsk}
+        {@const v = viewer}
+        {#await import("./ScaleDialog.svelte") then m}
+          <m.default
+            page={ask.page}
+            count={v.pageCount}
+            missing={ask.missing}
+            current={measureStatus?.page === ask.page ? measureStatus.ratio : null}
+            drawn={ask.drawn}
+            onapply={applyScale}
+            ondraw={() => {
+              if (!scaleAsk) return;
+              scaleAsk = { ...scaleAsk, hidden: true, drawn: null };
+              setTool("mscale");
+            }}
+            onpoints={() => v.measure.usePoints(ask.page)}
+            onclose={() => {
+              if (scaleAsk && !scaleAsk.hidden) scaleAsk = null;
+            }}
+          />
+        {/await}
       {/if}
       {#if certDialog && certDraft}
         <SignCertDialog
@@ -4427,6 +4534,20 @@
         <span class="ctx-hint st-hint">{t(`hint.${tool}` as "hint.note")}</span>
       {:else if tool === "certsign"}
         <span class="ctx-hint st-hint">{t("csig.drawHint")}</span>
+      {:else if tool === "mscale"}
+        <span class="ctx-hint st-hint">{t("hint.mscale")}</span>
+      {:else if measureStatus && (tool === "mdist" || tool === "mperim" || tool === "marea")}
+        {@const ms = measureStatus}
+        <span class="st-measure" role="status">
+          <button class="st-scale" title={t("scale.buttonTitle")} onclick={() => openScale(ms.page, false)}>
+            <Icon name="measureScale" size={16} />{ms.ratio ?? t("scale.none")}
+          </button>
+          {#if ms.reading}<span class="st-reading">{ms.reading}</span>{/if}
+          <span class="ctx-hint st-hint">
+            {t(`hint.${tool}` as "hint.mdist")}{#if ms.snapping === "loading"}
+              · {t("measure.snapLoading")}{/if}
+          </span>
+        </span>
       {/if}
       {#if active?.ocr}
         {@const run = active.ocr}
@@ -4934,6 +5055,24 @@
   }
   .ctx-kind {
     font-weight: 600;
+  }
+  /* Measuring (M23): the page's scale, the value so far, the tool's hint. */
+  .st-measure {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-inline-start: 8px;
+  }
+  .st-scale {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    direction: ltr;
+  }
+  .st-reading {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    direction: ltr;
   }
   .objbar {
     display: flex;
