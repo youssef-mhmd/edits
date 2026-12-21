@@ -79,8 +79,11 @@ fn endless_script_does_not_block_the_next() {
     assert_eq!(c.effects.errors.len(), 1, "{c:?}");
     assert!(c.effects.errors[0].contains("time"), "{:?}", c.effects.errors);
     assert_eq!(value(&mut s, "after"), "ran", "{c:?}");
-    // The worker is started again for the next commit too.
+    // A script ended for its time does not run again in this document.
+    let again = Instant::now();
     let c = js.commit(&mut s, input, FieldValue::Text("2".into())).unwrap();
     assert!(c.effects.errors.is_empty(), "reported once: {c:?}");
+    assert!(again.elapsed() < Duration::from_millis(300), "{:?}", again.elapsed());
+    assert_eq!(value(&mut s, "after"), "ran");
     println!("slow: {:?}", t.elapsed());
 }

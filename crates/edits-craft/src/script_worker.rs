@@ -118,13 +118,14 @@ pub struct WireOutcome {
     pub doc_errors: Vec<String>,
     /// The engine refused the run or a limit made its changes void.
     pub refused: bool,
-    /// The worker ends after this answer (its script still runs).
+    /// The script was ended (for its time or memory, or with its worker):
+    /// running it again would only do the same.
     pub ended: bool,
 }
 
 impl WireOutcome {
     fn failed(error: &str) -> WireOutcome {
-        WireOutcome { error: Some(error.into()), refused: true, ..Default::default() }
+        WireOutcome { error: Some(error.into()), refused: true, ended: true, ..Default::default() }
     }
 }
 
@@ -239,6 +240,7 @@ fn run_here(session: &mut ScriptSession, j: WireJob) -> (WireOutcome, bool) {
     if stuck {
         out.error = Some("the script ran out of time".into());
         out.refused = true;
+        out.ended = true;
     }
     (out, stuck)
 }
@@ -249,8 +251,7 @@ fn serve() {
     let mut session = ScriptSession::default();
     while let Ok(job) = read_json::<WireJob>(&mut input) {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_here(&mut session, job)));
-        let (mut outcome, stuck) = ran.unwrap_or_else(|_| (WireOutcome::failed("the script engine failed"), true));
-        outcome.ended = stuck;
+        let (outcome, stuck) = ran.unwrap_or_else(|_| (WireOutcome::failed("the script engine failed"), true));
         if send_json(&mut out, &outcome).and_then(|()| out.flush()).is_err() || stuck {
             // A script still running holds the engine: end the process, and
             // with it the script; the app starts a new worker.
@@ -304,6 +305,7 @@ impl Worker {
         loop {
             match self.replies.recv_timeout(POLL) {
                 Ok(Ok(o)) => {
+                    // A worker whose script was ended ends itself after answering.
                     let keep = !o.ended;
                     return (o, keep.then_some(self));
                 }

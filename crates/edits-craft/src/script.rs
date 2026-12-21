@@ -86,6 +86,8 @@ pub struct Scripts {
     order: Vec<Ref>,
     engine: ScriptEngine,
     reported: HashSet<(String, &'static str)>,
+    /// Scripts ended for their time or memory: they are not run again.
+    stopped: HashSet<(String, &'static str)>,
     opened: bool,
 }
 
@@ -146,6 +148,7 @@ impl Scripts {
             order,
             engine: ScriptEngine::default(),
             reported: HashSet::new(),
+            stopped: HashSet::new(),
             opened: false,
         }))
     }
@@ -387,6 +390,9 @@ impl Scripts {
     /// Runs one script in boa. None when it failed (its error reported once)
     /// or was refused; the values it set go into the working copy.
     fn run(&mut self, work: &mut Work, js: &str, ev: Ev, who: &str, what: &'static str) -> Option<WireOutcome> {
+        if self.stopped.contains(&(who.to_string(), what)) {
+            return None;
+        }
         let limit = work.time_left();
         if limit.is_zero() {
             self.report(work, who, what, "the form's scripts ran out of time".into());
@@ -409,6 +415,9 @@ impl Scripts {
             limit_ms: limit.as_millis().max(1) as u64,
         };
         let o = self.engine.run(job);
+        if o.ended {
+            self.stopped.insert((who.to_string(), what));
+        }
         for e in &o.doc_errors {
             self.report(work, "<document>", "document", e.clone());
         }
