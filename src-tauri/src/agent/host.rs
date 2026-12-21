@@ -521,6 +521,12 @@ async fn open_silent(app: &tauri::AppHandle, args: &Value, cwd: Option<&std::pat
         return Err("`silent` opens PDFs only: open a Word document without it".into());
     }
     let password = args["password"].as_str().map(str::to_owned);
+    // A dynamic XFA form (M25) opens as its converted copy.
+    let xfa = crate::xfa::prepare_here(path.clone(), password.clone().unwrap_or_default()).await?;
+    let original = path.clone();
+    if let Some(x) = &xfa {
+        path = std::path::PathBuf::from(&x.copy);
+    }
     let engine = app.state::<crate::AppState>().engine.clone();
     let (p2, pw) = (path.clone(), password.clone());
     let info = tauri::async_runtime::spawn_blocking(move || engine.open(p2, pw))
@@ -535,9 +541,15 @@ async fn open_silent(app: &tauri::AppHandle, args: &Value, cwd: Option<&std::pat
         info.page_count,
         password.as_deref().unwrap_or(""),
     );
+    crate::xfa::opened(info.doc, &path);
     let id = app.state::<AgentState>().add_silent(info.doc, path.display().to_string());
     let mut out = silent_info(id, &path.display().to_string());
     out["pages"] = Value::from(info.page_count);
+    if let Some(x) = xfa {
+        out["converted"] = Value::from(true);
+        out["original"] = Value::from(original.display().to_string());
+        out["xfa_warnings"] = Value::from(x.warnings);
+    }
     if let (Value::Object(o), Value::Object(sizes)) = (&mut out, page_sizes(&info.pages)) {
         o.extend(sizes);
     }
@@ -584,6 +596,7 @@ pub fn close_silent(app: &tauri::AppHandle, doc: edits_core::DocId) {
     use tauri::Manager;
     app.state::<crate::edit::EditState>().closed_silent(doc);
     app.state::<crate::AppState>().engine.close(doc);
+    crate::xfa::closed(doc);
 }
 
 /// Opens the pipe, once. The front end calls it after the first page is

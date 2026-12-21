@@ -31,6 +31,7 @@ mod text;
 mod textedit;
 mod tiles;
 mod writer;
+pub(crate) mod xfa;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -138,6 +139,7 @@ async fn open_doc(
     // Index the text in the background, so search can start at once.
     text::start_index(indexer, info.doc);
     if let Some(p) = opened_path {
+        xfa::opened(info.doc, &p);
         edits.opened(info.doc, p, info.page_count, pw.as_deref().unwrap_or(""));
     }
     Ok(info)
@@ -163,6 +165,7 @@ fn close_doc(
     state.engine.close(doc);
     // After the engine lets go of its view file, so the file can go too.
     docx.closed(doc);
+    xfa::closed(doc);
 }
 
 /// Cancels queued renders for `doc` except those for the listed
@@ -425,12 +428,14 @@ pub fn run() {
             docx::docx_redo,
             docx::docx_save,
             docx::docx_close,
+            xfa::xfa_open,
         ])
         .setup(move |app| {
             *setup_ms_hook.lock().unwrap_or_else(|e| e.into_inner()) = unix_ms();
             if let Ok(dir) = state::data_dir(app.handle()) {
                 edit::set_recovery_dir(dir.join("recovery"));
                 docx::set_view_dir(dir.join("docx-view"));
+                xfa::set_dir(dir.join("xfa"));
             }
             // The window starts dark (tauri.conf.json); paint it light at
             // once if that is the saved theme, so it never flashes dark.
