@@ -14,6 +14,8 @@ pdfcraft-audit = { workspace = true }
 pdfcraft-cos = { workspace = true }
 pdfcraft-export = { workspace = true }
 pdfcraft-measure = { workspace = true }
+pdfcraft-js = { workspace = true }
+pdfcraft-forms = { workspace = true }
 pdfcraft-preflight = { workspace = true }
 pdfcraft-sign = { workspace = true }
 pdfcraft-xfdf = { workspace = true }

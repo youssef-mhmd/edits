@@ -42,7 +42,10 @@ This product includes third-party software:
   export to Word, HTML, RTF and Markdown (pdfcraft-export), comment and
   form data exchange (pdfcraft-xfdf), redaction auditing
   (pdfcraft-audit) and measuring scales, readings and snapping
-  (pdfcraft-measure).
+  (pdfcraft-measure), and form scripts (pdfcraft-js, with Acrobat's
+  form functions from pdfcraft-forms).
   Licences: licenses/pdfcraft-MIT.txt, licenses/pdfcraft-APACHE.txt.
+- boa (https://github.com/boa-dev/boa), a JavaScript engine in Rust,
+  MIT OR Unlicense, runs form scripts through pdfcraft-js.
 - This software is based in part on the work of the Independent JPEG Group
   (through jpeg-encoder, used by WordCraft).
