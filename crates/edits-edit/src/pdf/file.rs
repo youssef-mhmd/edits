@@ -154,12 +154,12 @@ impl<T: Source> Source for Arc<T> {
 
 impl Source for Vec<u8> {
     fn len(&self) -> u64 {
-        self.as_slice().len() as u64
+        Vec::len(self) as u64
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
-        let o = (offset as usize).min(self.as_slice().len());
-        let n = buf.len().min(self.as_slice().len() - o);
+        let o = (offset as usize).min(Vec::len(self));
+        let n = buf.len().min(Vec::len(self) - o);
         buf[..n].copy_from_slice(&self[o..o + n]);
         Ok(n)
     }

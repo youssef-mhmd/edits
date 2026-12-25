@@ -101,7 +101,7 @@ impl TextState {
         let space = if g.len == 1 && g.code == 32 { self.word_spacing } else { 0.0 };
         let tx = (w0 * self.size + self.char_spacing + space) * self.h_scale;
         let unit = self.size * self.h_scale;
-        (unit.abs() > 1e-9).then(|| tx * 1000.0 / unit)
+        (unit.abs() > 1e-9).then_some(tx * 1000.0 / unit)
     }
 }
 
