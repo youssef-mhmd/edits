@@ -57,6 +57,7 @@
 </script>
 
 <Dialog title={t("table.title")} ok={t("table.ok")} onok={done} oncancel={onclose} wide>
+  <p class="note">{t("table.widths")}</p>
   <div
     class="grid"
     dir={rtl ? "rtl" : "ltr"}
@@ -76,7 +77,7 @@
             if (v >= 10 && v <= 1000) widths[c] = v;
           }}
         />
-        pt
+        {t("unit.ptShort")}
       </label>
     {/each}
     {#each cells as row, r (r)}
@@ -119,7 +120,7 @@
     width: 100%;
   }
   textarea {
-    resize: vertical;
+    resize: none;
     min-height: 26px;
     font: inherit;
   }

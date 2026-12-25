@@ -18,7 +18,7 @@ use edits_edit::pdf::{FileSource, PdfFile};
 use serde::{Deserialize, Serialize};
 
 use crate::Res;
-use crate::check::password_for;
+use crate::harness::password_for;
 
 /// Below this share of exact blocks in a folder of documents, the check fails.
 const GOOD: f64 = 0.97;

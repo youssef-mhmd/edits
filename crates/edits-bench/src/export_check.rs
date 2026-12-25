@@ -2,6 +2,14 @@
 //! English Word PDF in `corpus/files/word` against its `.txt` source, verifies
 //! `.docx` opens and lays out in edits' own Word view (M15) with Arabic
 //! paragraphs marked right-to-left (`bidi`), and checks picture extraction.
+//!
+//! Words are counted against the source words PDFium also reads from the
+//! PDF (`pdf/src`, gated at 85%). Word's Devanagari and Bengali PDFs fail
+//! that gate on their own: their /ToUnicode maps give glyphs the wrong
+//! letters, and the subset fonts keep no GSUB to undo it. Such a file is
+//! verdict `MAP` (listed with its evidence, not failed) only when its map
+//! contradicts its embedded fonts' own character maps on 10% or more of the
+//! glyphs both name (`map≠`); its export is still gated.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -17,11 +25,85 @@ use crate::Res;
 /// Minimum share of source words (present in the PDF's own text) found in each exported format.
 const MIN_WORDS: f64 = 0.95;
 
+/// Minimum share of source words PDFium reads from the PDF itself.
+const MIN_PDF_SRC: f64 = 0.85;
+
+/// A file's Unicode map counts as wrong when it contradicts its own font
+/// program on at least this share of the glyphs both name (and on 3 or more).
+const MAP_WRONG: f64 = 0.10;
+
+/// Glyphs used on a file's pages whose text in the file's /ToUnicode map
+/// differs from the font program's own character map read backwards
+/// (`program::recover`). Word writes Devanagari and Bengali maps that give
+/// glyphs the letters of their cluster in the wrong order (the glyph of म
+/// mapped to ि), so no reader gets the source's words from such a file.
+#[derive(Default)]
+struct MapCheck {
+    /// Glyphs both the map and the font program name.
+    compared: usize,
+    /// Of those, the ones where they differ.
+    contradicted: usize,
+    /// One of them: code, the map's text, the font program's.
+    example: Option<(u32, String, String)>,
+}
+
+impl MapCheck {
+    fn wrong(&self) -> bool {
+        self.contradicted >= 3 && self.contradicted as f64 >= MAP_WRONG * self.compared as f64
+    }
+}
+
+fn map_check(path: &Path) -> Res<MapCheck> {
+    use edits_edit::content::{Element, page_content, program};
+    use edits_edit::pdf::{FileSource, PdfFile};
+    use std::collections::HashMap;
+    use unicode_normalization::UnicodeNormalization;
+
+    let f = PdfFile::open(FileSource::open(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+    let pages = f.pages().map_err(|e| format!("{}: {e}", path.display()))?.len() as u32;
+    // Codes used, per font dictionary.
+    let mut used: HashMap<edits_edit::pdf::Ref, (std::sync::Arc<edits_edit::content::Font>, Vec<u32>)> = HashMap::new();
+    for p in 0..pages {
+        let content = page_content(&f, p).map_err(|e| format!("{} page {p}: {e}", path.display()))?;
+        for el in &content.elements {
+            let Element::Text(run) = el else { continue };
+            let Some(r) = run.font.dict else { continue };
+            let e = used.entry(r).or_insert_with(|| (run.font.clone(), Vec::new()));
+            e.1.extend(run.glyphs.iter().map(|g| g.code));
+        }
+    }
+    let mut out = MapCheck::default();
+    let mut fonts: Vec<_> = used.into_iter().collect();
+    fonts.sort_by_key(|(r, _)| *r);
+    for (r, (font, mut codes)) in fonts {
+        if !font.embedded {
+            continue;
+        }
+        let Some(dict) = f.get(r).ok().and_then(|o| o.as_dict().cloned()) else { continue };
+        let Some(rec) = program::recover(&f, &dict, &font) else { continue };
+        codes.sort_unstable();
+        codes.dedup();
+        for code in codes {
+            let (Some(theirs), Some(ours)) = (font.text(code), rec.text.get(&code)) else { continue };
+            let (theirs, ours): (String, String) = (theirs.nfc().collect(), ours.nfc().collect());
+            if theirs.trim().is_empty() || ours.trim().is_empty() {
+                continue;
+            }
+            out.compared += 1;
+            if theirs != ours {
+                out.contradicted += 1;
+                out.example.get_or_insert((code, theirs, ours));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Words of `s` as compared: NFC, no tatweel, no edge punctuation, lowercase, >1 char.
 fn words(s: &str) -> Vec<String> {
     use unicode_normalization::UnicodeNormalization;
     s.nfc()
-        .filter(|c| *c != '\u{0640}')
+        .filter(|c| *c != edits_text::script::TATWEEL)
         .collect::<String>()
         .split_whitespace()
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
@@ -128,9 +210,10 @@ pub fn run(dir: &Path) -> Res<bool> {
     let engine = edits_core::Engine::start()?;
     let mut all_ok = true;
     println!(
-        "{:<32} {:>6} {:>7} {:>7} {:>7} {:>7} {:>7} {:>8} {:>6}",
-        "file", "ms", "pdf/src", "docx", "html", "rtf", "md", "rtl", "m15"
+        "{:<32} {:>6} {:>7} {:>7} {:>7} {:>7} {:>7} {:>8} {:>6} {:>8}  verdict",
+        "file", "ms", "pdf/src", "docx", "html", "rtf", "md", "rtl", "m15", "map≠"
     );
+    let mut unread = Vec::new();
 
     for pdf_path in &files {
         let name = pdf_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -151,6 +234,7 @@ pub fn run(dir: &Path) -> Res<bool> {
         let pdf_have: HashSet<String> = words(&pdf_text).into_iter().collect();
         let want: Vec<String> = src_words.iter().filter(|w| pdf_have.contains(*w)).cloned().collect();
         let pdf_src_share = if src_words.is_empty() { 1.0 } else { want.len() as f64 / src_words.len() as f64 };
+        let map = map_check(pdf_path)?;
 
         let t0 = Instant::now();
         let session = Session::open(pdf_path)?;
@@ -190,19 +274,28 @@ pub fn run(dir: &Path) -> Res<bool> {
         let r_rtf = recall(&want, &rtf_text);
         let r_md = recall(&want, &md_str);
 
-        let pass = m15_ok
+        let export_ok = m15_ok
             && rtl_ok
             && html_dir_ok
-            && pdf_src_share >= 0.85
             && r_docx >= MIN_WORDS
             && r_html >= MIN_WORDS
             && r_rtf >= MIN_WORDS
             && r_md >= MIN_WORDS;
+        // A file PDFium cannot read the source from is not the export's
+        // fault when the file's own map is shown wrong; any other is a failure.
+        let read_ok = pdf_src_share >= MIN_PDF_SRC;
+        let map_wrong = !read_ok && map.wrong();
+        let pass = export_ok && (read_ok || map_wrong);
         all_ok &= pass;
 
         let rtl_label = if is_ar { format!("{rtl_bidi}/{rtl_total}") } else { "-".into() };
+        let verdict = match (pass, map_wrong) {
+            (false, _) => "FAIL",
+            (true, true) => "MAP",
+            (true, false) => "ok",
+        };
         println!(
-            "{name:<32} {:>6.0} {:>6.1}% {:>6.1}% {:>6.1}% {:>6.1}% {:>6.1}% {:>8} {:>6}",
+            "{name:<32} {:>6.0} {:>6.1}% {:>6.1}% {:>6.1}% {:>6.1}% {:>6.1}% {:>8} {:>6} {:>8}  {verdict}",
             ms,
             pdf_src_share * 100.0,
             r_docx * 100.0,
@@ -210,9 +303,20 @@ pub fn run(dir: &Path) -> Res<bool> {
             r_rtf * 100.0,
             r_md * 100.0,
             rtl_label,
-            if m15_ok { "ok" } else { "FAIL" }
+            if m15_ok { "ok" } else { "FAIL" },
+            format!("{}/{}", map.contradicted, map.compared),
         );
+        if map_wrong {
+            unread.push((name.clone(), pdf_src_share, map));
+        }
         if !pass {
+            if !read_ok && !map_wrong {
+                println!(
+                    "  PDFium reads {:.1}% of the source's words (gate {:.0}%) and the file's map agrees with its fonts",
+                    pdf_src_share * 100.0,
+                    MIN_PDF_SRC * 100.0
+                );
+            }
             let show_missing = |label: &str, got: &str| {
                 let have: HashSet<String> = words(got).into_iter().collect();
                 let miss: Vec<&String> = want.iter().filter(|w| !have.contains(*w)).take(8).collect();
@@ -238,6 +342,26 @@ pub fn run(dir: &Path) -> Res<bool> {
             if !html_dir_ok {
                 println!("  html missing dir=\"rtl\"");
             }
+        }
+    }
+
+    if !unread.is_empty() {
+        println!(
+            "MAP: not gated on reading the source. The file's /ToUnicode map contradicts its own font \
+             program, so no reader gets the source's words from it (PDFium reads the share in pdf/src); \
+             the export is still gated on keeping {:.0}% of the words the file does give:",
+            MIN_WORDS * 100.0
+        );
+        for (name, share, map) in &unread {
+            let eg = map.example.as_ref().map_or(String::new(), |(code, theirs, ours)| {
+                format!("; e.g. code {code}: map {theirs:?}, font {ours:?}")
+            });
+            println!(
+                "  {name}: map differs from the font on {} of {} glyphs{eg}; PDFium reads {:.1}% of the source",
+                map.contradicted,
+                map.compared,
+                share * 100.0
+            );
         }
     }
 

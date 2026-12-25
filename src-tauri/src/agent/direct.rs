@@ -23,7 +23,6 @@ const MAX_TEXT_BYTES: usize = 80_000;
 
 pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx) -> Result<Content, String> {
     use tauri::Manager;
-    let _ = ctx;
     match tool.name {
         "fonts" => {
             let list = crate::items::font_families().await;
@@ -37,8 +36,11 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
         }
         _ => {}
     }
+    if let Some(r) = super::files::run_no_tab(tool.name, &args, &ctx).await {
+        return r.map(Content::Json);
+    }
     let tab = args["tab"].as_u64().ok_or("missing argument `tab`")? as u32;
-    let doc = app.state::<super::host::AgentState>().doc_of(tab)?;
+    let (doc, tab_path) = app.state::<super::host::AgentState>().doc_and_path(tab)?;
     // Never a page with a paragraph's hole in it.
     let _reading = crate::textedit::begin_reading(app, doc).await?;
     let engine = app.state::<crate::AppState>().engine.clone();
@@ -46,6 +48,9 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
     let info = blocking(move || e2.info(doc).map_err(|e| e.to_string())).await?;
     let sizes = info.pages.clone();
     let n = info.page_count;
+    if let Some(r) = super::files::run_with_tab(app, tool.name, doc, &tab_path, n, &args, &ctx).await {
+        return r.map(Content::Json);
+    }
     let page = |key: &str| -> Result<u32, String> {
         match args[key].as_u64() {
             Some(p) if p >= 1 && p <= n as u64 => Ok(p as u32 - 1),
@@ -158,90 +163,10 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
         }
         "pdfa_check" => {
             let level = args["level"].as_str().map(String::from);
-            let report = crate::pdfa::pdfa_check(a, doc, level).await?;
-            let issues: Vec<Value> = report
-                .issues
-                .into_iter()
-                .map(|i| {
-                    let mut o = serde_json::Map::new();
-                    o.insert("clause".into(), Value::from(i.clause));
-                    o.insert("message".into(), Value::from(i.message));
-                    if let Some(p) = i.page {
-                        o.insert("page".into(), Value::from(p + 1));
-                    }
-                    if let Some(obj) = i.object {
-                        o.insert("object".into(), Value::from(obj));
-                    }
-                    o.insert("fixable".into(), Value::from(i.fixable));
-                    Value::Object(o)
-                })
-                .collect();
-            json!({
-                "level": report.level,
-                "passed": report.passed,
-                "issue_count": issues.len(),
-                "declared": json_of(&report.declared)?,
-                "issues": issues,
-            })
+            pdfa_answer(crate::pdfa::pdfa_check(a, doc, level).await?)?
         }
         "accessibility_check" => {
-            let report = crate::a11y::a11y_check(a.clone(), doc).await?;
-            let categories: Vec<Value> = report
-                .categories
-                .into_iter()
-                .map(|c| {
-                    let rules: Vec<Value> = c
-                        .rules
-                        .into_iter()
-                        .map(|r| {
-                            let findings: Vec<Value> = r
-                                .findings
-                                .into_iter()
-                                .map(|f| {
-                                    let mut o = serde_json::Map::new();
-                                    o.insert("message".into(), Value::from(f.message));
-                                    if let Some(p) = f.page {
-                                        o.insert("page".into(), Value::from(p + 1));
-                                    }
-                                    if let Some(obj) = f.object {
-                                        o.insert("object".into(), Value::from(obj));
-                                    }
-                                    Value::Object(o)
-                                })
-                                .collect();
-                            let mut ro = serde_json::Map::new();
-                            ro.insert("id".into(), Value::from(r.id));
-                            ro.insert("name".into(), Value::from(r.name));
-                            ro.insert("status".into(), Value::from(r.status));
-                            if let Some(fix) = r.fix {
-                                ro.insert("fix".into(), Value::from(fix));
-                            }
-                            if !findings.is_empty() {
-                                ro.insert("findings".into(), Value::Array(findings));
-                            }
-                            Value::Object(ro)
-                        })
-                        .collect();
-                    json!({
-                        "id": c.id,
-                        "label": c.label,
-                        "passed": c.passed,
-                        "failed": c.failed,
-                        "manual": c.manual,
-                        "skipped": c.skipped,
-                        "rules": rules,
-                    })
-                })
-                .collect();
-            let mut res = json!({
-                "passed": report.passed,
-                "failed": report.failed,
-                "manual": report.manual,
-                "skipped": report.skipped,
-                "language": report.language,
-                "display_doc_title": report.display_doc_title,
-                "categories": categories,
-            });
+            let mut res = a11y_answer(crate::a11y::a11y_check(a.clone(), doc).await?);
             if args["html"].as_bool() == Some(true) {
                 res["html"] = Value::from(crate::a11y::report_html(a, doc).await?);
             }
@@ -267,17 +192,87 @@ pub async fn run(app: &tauri::AppHandle, tool: &Tool, args: Value, ctx: CallCtx)
     Ok(Content::Json(out))
 }
 
-/// Text as agents' `find` compares it: lower case, runs of space made one
-/// (`agentfind.ts` `normText` does the same, with NFC too).
-fn norm_text(s: &str) -> String {
-    s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+/// `pdfa_check`'s answer: what agents need of each issue (the wording's
+/// pattern and holes are the reader's, for translation), pages from 1, and
+/// `declared` whole (`pdfa: null` says nothing is declared).
+fn pdfa_answer(report: edits_craft::pdfa::PdfaReport) -> Result<Value, String> {
+    let issues: Vec<Value> = report
+        .issues
+        .into_iter()
+        .map(|i| {
+            let mut o = json!({"clause": i.clause, "message": i.message, "fixable": i.fixable});
+            if let Some(p) = i.page {
+                o["page"] = Value::from(p + 1);
+            }
+            if let Some(obj) = i.object {
+                o["object"] = Value::from(obj);
+            }
+            o
+        })
+        .collect();
+    Ok(json!({
+        "level": report.level,
+        "passed": report.passed,
+        "issue_count": issues.len(),
+        "declared": json_of(&report.declared)?,
+        "issues": issues,
+    }))
+}
+
+/// `accessibility_check`'s answer: each rule's id, name, status, fix and
+/// findings (pages from 1), leaving out what is empty and the reader's own
+/// texts; `language` and `display_doc_title` always come.
+fn a11y_answer(report: edits_craft::a11y::A11yReport) -> Value {
+    let finding = |f: edits_craft::a11y::A11yFinding| {
+        let mut o = json!({"message": f.message});
+        if let Some(p) = f.page {
+            o["page"] = Value::from(p + 1);
+        }
+        if let Some(obj) = f.object {
+            o["object"] = Value::from(obj);
+        }
+        o
+    };
+    let rule = |r: edits_craft::a11y::A11yRule| {
+        let mut o = json!({"id": r.id, "name": r.name, "status": r.status});
+        if let Some(fix) = r.fix {
+            o["fix"] = Value::from(fix);
+        }
+        if !r.findings.is_empty() {
+            o["findings"] = r.findings.into_iter().map(finding).collect();
+        }
+        o
+    };
+    let categories: Vec<Value> = report
+        .categories
+        .into_iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "label": c.label,
+                "passed": c.passed,
+                "failed": c.failed,
+                "manual": c.manual,
+                "skipped": c.skipped,
+                "rules": c.rules.into_iter().map(rule).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "passed": report.passed,
+        "failed": report.failed,
+        "manual": report.manual,
+        "skipped": report.skipped,
+        "language": report.language,
+        "display_doc_title": report.display_doc_title,
+        "categories": categories,
+    })
 }
 
 /// Keeps the entries of `list` whose `text` has `find` in it (M14).
 fn keep_with_text(list: &mut Value, find: &str) {
-    let want = norm_text(find);
     if let Value::Array(l) = list {
-        l.retain(|e| e["text"].as_str().is_some_and(|t| norm_text(t).contains(&want)));
+        l.retain(|e| e["text"].as_str().is_some_and(|t| super::find::matches_text(t, find)));
     }
 }
 
@@ -631,6 +626,15 @@ fn picture(engine: &edits_core::Engine, doc: edits_core::DocId, page: u32, w: u3
 /// Turns a view from the commands (page fractions, pages from 0) into what
 /// agents get: points, pages from 1. An object with a `page` uses that
 /// page's size for everything inside it; `page` is the default.
+///
+/// It goes by key, so only views whose keys mean geometry come here: the
+/// outline, links, annotations, fields, paragraphs, objects, items,
+/// signatures and redaction findings. Numbers are scaled only in shapes
+/// geometry has (`rect`, `line`, `box`, `rects`, `boxes`: four numbers or
+/// lists of them; `ink`: points; `indent`: a number; `y`: a number beside
+/// its own `page`); a scalar, string or null under those keys stays as it is.
+/// Views with pages and no geometry (PDF/A, accessibility) are built
+/// with pages from 1 instead (`pdfa_answer`, `a11y_answer`).
 pub fn to_points(v: &mut Value, sizes: &[PageSize], page: Option<usize>) {
     match v {
         Value::Object(o) => {
@@ -981,5 +985,93 @@ mod tests {
     fn empty_text_gives_no_lines() {
         assert!(lines("", &[], LETTER).is_empty());
         assert!(range_boxes(&[], "", 0, 3, LETTER).is_empty());
+    }
+
+    #[test]
+    fn pdfa_check_preserves_null_declared_and_one_based_pages() {
+        use edits_craft::pdfa::{PdfaDeclared, PdfaIssue, PdfaReport};
+        let issue = |page, object: Option<&str>, fixable| PdfaIssue {
+            clause: "6.2.2",
+            message: "m".into(),
+            pattern: "x",
+            value: Some("v".into()),
+            values: vec![("{k}", "v".into())],
+            page,
+            object: object.map(String::from),
+            fixable,
+        };
+        let report = PdfaReport {
+            level: "PDF/A-2b",
+            passed: false,
+            declared: PdfaDeclared::default(),
+            issues: vec![issue(Some(0), None, false), issue(None, Some("4 0 R"), true)],
+        };
+        let v = pdfa_answer(report).unwrap();
+        assert_eq!(v["declared"]["pdfa"], Value::Null);
+        assert!(v["declared"].as_object().unwrap().contains_key("pdfa"));
+        assert_eq!(v["issue_count"], 2);
+        let i0 = v["issues"][0].as_object().unwrap();
+        assert_eq!((i0["page"].clone(), i0["fixable"].clone()), (json!(1), json!(false)));
+        assert!(["object", "pattern", "value", "values"].iter().all(|k| !i0.contains_key(*k)));
+        let i1 = v["issues"][1].as_object().unwrap();
+        assert_eq!(i1["object"], "4 0 R");
+        assert!(!i1.contains_key("page"));
+    }
+
+    #[test]
+    fn a11y_check_omits_ui_fields_and_nulls() {
+        use edits_craft::a11y::{A11yCategory, A11yFinding, A11yReport, A11yRule};
+        let rule = |status, fix, findings| A11yRule {
+            id: "r",
+            category: "document",
+            name: "n",
+            description: "d",
+            explanation: "e",
+            status,
+            fix,
+            findings,
+        };
+        let found = A11yFinding { page: Some(0), object: None, message: "m".into(), pattern: "p", values: vec![] };
+        let report = A11yReport {
+            passed: 1,
+            failed: 1,
+            manual: 0,
+            skipped: 0,
+            language: None,
+            display_doc_title: false,
+            categories: vec![A11yCategory {
+                id: "document",
+                label: "Document",
+                failed: 1,
+                manual: 0,
+                passed: 1,
+                skipped: 0,
+                rules: vec![rule("passed", None, vec![]), rule("failed", Some("title"), vec![found])],
+            }],
+        };
+        let v = a11y_answer(report);
+        assert_eq!(v["language"], Value::Null);
+        assert!(v.as_object().unwrap().contains_key("language"));
+        assert_eq!(v["display_doc_title"], false);
+        let passed = v["categories"][0]["rules"][0].as_object().unwrap();
+        assert!(["fix", "findings", "category", "description", "explanation"].iter().all(|k| !passed.contains_key(*k)));
+        let f = v["categories"][0]["rules"][1]["findings"][0].as_object().unwrap();
+        assert_eq!((f["page"].clone(), f["message"].clone()), (json!(1), json!("m")));
+        assert!(["object", "pattern", "values"].iter().all(|k| !f.contains_key(*k)));
+    }
+
+    #[test]
+    fn to_points_does_not_corrupt_non_geometry_keys() {
+        let mut v = json!({"line": 42, "box": "MediaBox", "rect": null, "y": 100.0, "indent": {"a": 1}});
+        let before = v.clone();
+        to_points(&mut v, &[LETTER], Some(0));
+        assert_eq!(v["line"], before["line"]);
+        assert_eq!(v["box"], before["box"]);
+        assert_eq!(v["rect"], Value::Null);
+        assert_eq!(v["y"], 100.0, "`y` is scaled only beside its own `page`");
+        assert_eq!(v["indent"], before["indent"]);
+        let mut p = json!({"page": 0, "rect": [0.5, 0.5, 1.0, 1.0]});
+        to_points(&mut p, &[LETTER], None);
+        assert_eq!(p, json!({"page": 1, "rect": [306.0, 396.0, 612.0, 792.0]}));
     }
 }

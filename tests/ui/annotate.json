@@ -2,7 +2,7 @@
   {
     "eval": "window.__pt = async (page, i, side) => { const v = __viewer; const t = await v.loadText(page); const b = t.boxes; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); const w = box.pw / v.dpr, h = box.ph / v.dpr; const x = side === 'l' ? b[4*i] + 0.001 : b[4*i+2] - 0.001; const y = (b[4*i+1] + b[4*i+3]) / 2; return [r.left + box.x + x * w - v.scroller.scrollLeft, r.top + box.y + y * h - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button, .ctxbar button')].find(b => b.getAttribute('aria-label') === label); window.__yellow = () => { const c = document.querySelector('.page canvas.tile'); return !!c; }",
     "wait": 300,
-    "log": "[__btn('Highlight').disabled, __btn('Undo').disabled]"
+    "log": "[__btn('Highlight').disabled, __btn('Highlight').getAttribute('aria-pressed'), __btn('Undo').disabled]"
   },
   {
     "dblclick": "__pt(0, 7, 'r')",
@@ -62,5 +62,34 @@
     "eval": "[...document.querySelectorAll('.overlay button')].find(b => b.textContent.trim() === 'Cancel').click()",
     "wait": 300,
     "log": "[!!document.querySelector('#unsaved-title'), document.querySelectorAll('.tab').length]"
+  },
+  {
+    "eval": "window.__hl = () => (__viewer.annots.get(0)?.filter?.(a => a.kind === 'highlight').length ?? -1); __viewer.clearSelection(); window.__n0 = __hl(); __btn('Highlight').click()",
+    "wait": 300,
+    "log": "[__viewer.tool, __btn('Highlight').getAttribute('aria-pressed'), document.querySelector('.st-hint')?.textContent]",
+    "expect": ["highlight", "true", "Highlight: select text to mark it. Esc stops."],
+    "shot": "annotate-5-sticky-on"
+  },
+  {
+    "drag": "__pt(0, 0, 'l').then(a => __pt(0, 4, 'r').then(b => [...a, ...b]))",
+    "wait": 1200,
+    "log": "[__hl() - __n0, __viewer.hasSelection, __viewer.tool]",
+    "expect": [1, false, "highlight"],
+    "shot": "annotate-6-sticky-drag"
+  },
+  {
+    "dblclick": "__pt(0, 7, 'r')",
+    "wait": 1200,
+    "log": "[__hl() - __n0, __viewer.hasSelection, __viewer.tool]",
+    "expect": [2, false, "highlight"]
+  },
+  {
+    "key": "Escape",
+    "code": "Escape",
+    "vk": 27,
+    "wait": 300,
+    "log": "[__viewer.tool, __btn('Highlight').getAttribute('aria-pressed'), !!document.querySelector('.st-hint')]",
+    "expect": ["select", "false", false],
+    "shot": "annotate-7-sticky-off"
   }
 ]

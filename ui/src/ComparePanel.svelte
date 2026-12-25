@@ -17,7 +17,7 @@
     onclose: () => void;
   }
 
-  let { result, side, other, current, onpick, onswap, onclose }: Props = $props();
+  let { result, side, other, current, onpick, onswap }: Props = $props();
 
   const KIND = { inserted: "cmp.inserted", deleted: "cmp.deleted", replaced: "cmp.replaced" } as const;
   const DOT = { inserted: "ins", deleted: "del", replaced: "rep" } as const;
@@ -55,7 +55,6 @@
     </button>
     <span class="grow"></span>
     <button onclick={onswap} title={t("cmp.swapTitle", { name: other })}>{t("cmp.swap")}</button>
-    <button onclick={onclose} title={t("cmp.closeTitle")}>{t("cmp.close")}</button>
   </div>
   <p class="sum" dir="auto">
     {t(side === "new" ? "cmp.againstOlder" : "cmp.againstNewer", { name: other })}
@@ -101,7 +100,7 @@
   .bar {
     display: flex;
     gap: 2px;
-    padding: 4px 8px;
+    padding: 4px 6px;
     border-bottom: 1px solid var(--border);
   }
   .bar button {
@@ -156,7 +155,7 @@
     display: grid;
     gap: 2px;
     width: 100%;
-    padding: 8px;
+    padding: 8px 12px;
     background: none;
     border: 0;
     color: var(--text);

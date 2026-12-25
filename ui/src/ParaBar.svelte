@@ -1,14 +1,16 @@
 <script lang="ts">
   // The look of the text chosen in the paragraph open in "Edit text": font,
-  // size, bold, italic, colour, superscript and subscript (of the text typed
+  // size, bold, italic, underline, colour, superscript and subscript (of the text typed
   // at the caret when nothing is chosen), and the paragraph's alignment.
   // Each control shows the look all the chosen text shares, and nothing
   // pressed (or an empty field) when it differs. Changes show in the editor
   // at once and are saved with its text when it closes (one undo step).
   // Focus in these controls keeps the paragraph open; buttons never take it.
   import type { ParagraphView, ParaStylePatch } from "./api";
+  import ColorPick from "./ColorPick.svelte";
+  import Icon from "./Icon.svelte";
   import type { SelectionLook, TextEdits } from "./textedit";
-  import { t } from "./i18n.svelte";
+  import { t, type Key } from "./i18n.svelte";
 
   interface Props {
     para: ParagraphView;
@@ -42,13 +44,18 @@
   const has = (f: string) => !look.mixed.includes(f);
   const bold = $derived(has("bold") && look.bold === true);
   const italic = $derived(has("italic") && look.italic === true);
+  const underline = $derived(has("underline") && look.underline === true);
   const rise = $derived(has("rise") ? (look.rise ?? 0) : 0);
   const family = $derived(has("family") ? (look.family ?? "") : "");
   const size = $derived(
     has("size") && look.size !== undefined ? String(Math.round(look.size * 10) / 10) : "",
   );
-  const css = (c: number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(" ")})`;
-  const same = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]) < 0.01);
+  const ALIGNS: [ParagraphView["align"], string, Key][] = [
+    ["left", "alignLeft", "item.alignLeft"],
+    ["center", "alignCenter", "item.alignCenter"],
+    ["right", "alignRight", "item.alignRight"],
+    ["justify", "alignJustify", "etext.justify"],
+  ];
   // The selection's family is offered even when it is not in the list.
   const families = $derived(
     family === "" || fonts.some(([f]) => f === family) ? fonts : [[family, false], ...fonts],
@@ -63,99 +70,124 @@
   aria-label={t("etext.bar")}
   onfocusout={(e) => edits.barBlur(e.relatedTarget)}
 >
-  <select
-    class="font"
-    value={family}
-    title={t("item.font")}
-    aria-label={t("item.font")}
-    onchange={(e) => set({ family: e.currentTarget.value })}
-  >
-    {#each families as [name] (name)}
-      <option value={name}>{name}</option>
-    {/each}
-  </select>
-  <input
-    class="size"
-    type="number"
-    min="4"
-    max="400"
-    step="0.5"
-    value={size}
-    title={t("item.size")}
-    aria-label={t("item.size")}
-    onchange={(e) => {
-      const v = Number(e.currentTarget.value);
-      if (v >= 4 && v <= 400) set({ size: v });
-    }}
-  />
-  <button
-    class:active={bold}
-    aria-pressed={bold}
-    title={t("item.bold")}
-    onmousedown={keep}
-    onclick={() => set({ bold: !bold })}
-  >
-    <b>B</b>
-  </button>
-  <button
-    class:active={italic}
-    aria-pressed={italic}
-    title={t("item.italic")}
-    onmousedown={keep}
-    onclick={() => set({ italic: !italic })}
-  >
-    <i>I</i>
-  </button>
-  <button
-    class:active={rise > 0}
-    aria-pressed={rise > 0}
-    title={t("para.super")}
-    onmousedown={keep}
-    onclick={() => set({ script: rise > 0 ? "none" : "super" })}
-  >
-    {SUPER}
-  </button>
-  <button
-    class:active={rise < 0}
-    aria-pressed={rise < 0}
-    title={t("para.sub")}
-    onmousedown={keep}
-    onclick={() => set({ script: rise < 0 ? "none" : "sub" })}
-  >
-    {SUB}
-  </button>
-  <span class="swatches" role="group" aria-label={t("item.textColor")}>
-    {#each COLORS as c (c.join())}
+  <div class="grp" role="group" aria-label={t("grp.text")}>
+    <div class="cmds">
+      <select
+        class="font"
+        value={family}
+        title={t("item.font")}
+        aria-label={t("item.font")}
+        onchange={(e) => set({ family: e.currentTarget.value })}
+      >
+        {#each families as [name] (name)}
+          <option value={name}>{name}</option>
+        {/each}
+      </select>
+      <input
+        class="size"
+        type="number"
+        min="4"
+        max="400"
+        step="0.5"
+        value={size}
+        title={t("item.size")}
+        aria-label={t("item.size")}
+        onchange={(e) => {
+          const v = Number(e.currentTarget.value);
+          if (v >= 4 && v <= 400) set({ size: v });
+        }}
+      />
       <button
-        class="swatch"
-        class:active={has("color") && !!look.color && same(look.color, c)}
-        style:background={css(c)}
-        title={t("item.textColor")}
-        aria-label={css(c)}
+        class="mark"
+        class:active={bold}
+        aria-pressed={bold}
+        title={t("item.bold")}
         onmousedown={keep}
-        onclick={() => set({ color: c })}
-      ></button>
-    {/each}
-  </span>
-  <select
-    value={para.align}
-    title={t("item.align")}
-    aria-label={t("item.align")}
-    onchange={(e) => set({ align: e.currentTarget.value as ParagraphView["align"] })}
-  >
-    <option value="left">{t("item.alignLeft")}</option>
-    <option value="center">{t("item.alignCenter")}</option>
-    <option value="right">{t("item.alignRight")}</option>
-    <option value="justify">{t("etext.justify")}</option>
-  </select>
+        onclick={() => set({ bold: !bold })}
+      >
+        <b>B</b>
+      </button>
+      <button
+        class="mark"
+        class:active={italic}
+        aria-pressed={italic}
+        title={t("item.italic")}
+        onmousedown={keep}
+        onclick={() => set({ italic: !italic })}
+      >
+        <i>I</i>
+      </button>
+      <button
+        class="mark"
+        class:active={underline}
+        aria-pressed={underline}
+        title={t("para.underline")}
+        aria-label={t("para.underline")}
+        onmousedown={keep}
+        onclick={() => set({ underline: !underline })}
+      >
+        <u>U</u>
+      </button>
+      <button
+        class="mark"
+        class:active={rise > 0}
+        aria-pressed={rise > 0}
+        title={t("para.super")}
+        onmousedown={keep}
+        onclick={() => set({ script: rise > 0 ? "none" : "super" })}
+      >
+        {SUPER}
+      </button>
+      <button
+        class="mark"
+        class:active={rise < 0}
+        aria-pressed={rise < 0}
+        title={t("para.sub")}
+        onmousedown={keep}
+        onclick={() => set({ script: rise < 0 ? "none" : "sub" })}
+      >
+        {SUB}
+      </button>
+      <ColorPick
+        kind="text"
+        colors={COLORS}
+        value={look.color ?? null}
+        known={has("color")}
+        label={t("item.textColor")}
+        {keep}
+        onpick={(c) => c && set({ color: c })}
+      />
+    </div>
+    <span class="gname" aria-hidden="true">{t("grp.text")}</span>
+  </div>
+  <span class="sep"></span>
+  <div class="grp" role="group" aria-label={t("grp.para")}>
+    <div class="cmds">
+      {#each ALIGNS as [al, icon, key] (al)}
+        <button
+          class="mark"
+          class:active={para.align === al}
+          aria-pressed={para.align === al}
+          title={t(key)}
+          aria-label={t(key)}
+          onmousedown={keep}
+          onclick={() => set({ align: al })}
+        >
+          <Icon name={icon} size={18} />
+        </button>
+      {/each}
+    </div>
+    <span class="gname" aria-hidden="true">{t("grp.para")}</span>
+  </div>
 </span>
 
 <style>
+  /* Named groups and flat buttons as on the ribbon (app.css). */
   .parabar {
     display: flex;
     align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
+    gap: 2px;
+    flex-wrap: nowrap;
   }
   .font {
     max-width: 170px;
@@ -163,57 +195,14 @@
   .size {
     width: 4.5em;
   }
-  .swatches {
-    display: flex;
-    gap: 2px;
-  }
-  .swatch {
-    width: 18px;
-    height: 18px;
-    min-width: 18px;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 50%;
-    cursor: pointer;
-    transition: transform var(--dur-fast) var(--ease);
-  }
-  .swatch:hover {
-    transform: scale(1.15);
-  }
-  .swatch.active {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  button:not(.swatch) {
-    min-width: 32px;
-    min-height: 32px;
-    padding: 2px 8px;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text);
-    font: inherit;
-    transition: background-color var(--dur-fast) var(--ease);
-  }
-  button:not(.swatch):hover {
-    background: var(--control-hover);
-  }
-  button.active {
-    background: var(--selected) !important;
-    color: var(--accent);
-  }
   select,
   input {
     height: 30px;
     padding: 0 8px;
-    border: 1px solid var(--border);
-    border-radius: var(--r-control);
-    background: var(--ribbon);
-    color: var(--text);
-    font: inherit;
   }
-  select:hover,
-  input:hover {
-    border-color: var(--accent);
+  .mark {
+    min-width: 32px;
+    justify-content: center;
+    font-size: 15px;
   }
 </style>

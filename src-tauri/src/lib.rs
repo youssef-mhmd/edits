@@ -8,9 +8,11 @@ mod a11y;
 pub mod agent;
 mod bench;
 mod compare;
+mod docs;
 mod document;
 mod docx;
 mod edit;
+mod error;
 mod exchange;
 mod export;
 mod forms;
@@ -22,6 +24,7 @@ mod objedit;
 mod ocr;
 mod pages;
 mod pdfa;
+mod print;
 mod scripts;
 #[cfg(windows)]
 mod shm;
@@ -72,7 +75,7 @@ type InitialOpen = Arc<Mutex<Option<std::sync::mpsc::Receiver<Result<DocInfo, En
 pub struct AppState {
     pub engine: Arc<Engine>,
     pub args: Args,
-    initial: InitialOpen,
+    pub(crate) initial: InitialOpen,
     /// Unix ms when `run` started and when Tauri finished setup (bench timing).
     main_unix_ms: f64,
     setup_unix_ms: Arc<Mutex<f64>>,
@@ -112,60 +115,16 @@ fn startup(state: tauri::State<'_, AppState>) -> Startup {
 /// Opens `path`, or with no path returns the file given on the command line.
 #[tauri::command]
 async fn open_doc(
-    state: tauri::State<'_, AppState>,
-    edits: tauri::State<'_, edit::EditState>,
+    app: tauri::AppHandle,
     path: Option<String>,
     password: Option<String>,
-) -> Result<DocInfo, EngineError> {
-    let engine = state.engine.clone();
-    let indexer = state.engine.clone();
-    let initial = state.initial.clone();
-    let initial_path = state.args.file.clone();
-    let opened_path = path.clone().map(PathBuf::from).or_else(|| initial_path.clone());
-    let pw = password.clone();
-    let info = tauri::async_runtime::spawn_blocking(move || match path {
-        Some(p) => engine.open(p, password),
-        // A password for the launch file: open it again with the password.
-        None if password.is_some() => {
-            engine.open(initial_path.ok_or(EngineError::Open("no file given".into()))?, password)
-        }
-        None => {
-            let rx = initial.lock().unwrap_or_else(|e| e.into_inner()).take();
-            rx.ok_or(EngineError::Open("no file given".into()))?.recv().map_err(|_| EngineError::Stopped)?
-        }
-    })
-    .await
-    .map_err(|_| EngineError::Stopped)??;
-    // Index the text in the background, so search can start at once.
-    text::start_index(indexer, info.doc);
-    if let Some(p) = opened_path {
-        xfa::opened(info.doc, &p);
-        edits.opened(info.doc, p, info.page_count, pw.as_deref().unwrap_or(""));
-    }
-    Ok(info)
+) -> Result<DocInfo, error::CmdError> {
+    Ok(docs::open(&app, path.map(PathBuf::from), password, docs::Mode::Tab).await?)
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)] // one state per kind of per-document work
-fn close_doc(
-    state: tauri::State<'_, AppState>,
-    edits: tauri::State<'_, edit::EditState>,
-    live: tauri::State<'_, textedit::LiveAffine>,
-    ocr: tauri::State<'_, ocr::OcrState>,
-    docx: tauri::State<'_, docx::DocxState>,
-    measures: tauri::State<'_, measure::MeasureState>,
-    scripts: tauri::State<'_, scripts::ScriptState>,
-    doc: DocId,
-) {
-    ocr.cancel(doc);
-    measures.closed(doc);
-    scripts.closed(doc);
-    edits.closed(doc);
-    live.forget(doc);
-    state.engine.close(doc);
-    // After the engine lets go of its view file, so the file can go too.
-    docx.closed(doc);
-    xfa::closed(doc);
+fn close_doc(app: tauri::AppHandle, doc: DocId) {
+    docs::close(&app, doc);
 }
 
 /// Cancels queued renders for `doc` except those for the listed
@@ -257,7 +216,9 @@ pub fn run() {
             }
         }));
     }
-    builder
+    // Every per-document store, registered so a close reaches each one.
+    docs::Stores::default()
+        .manage(builder)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -265,17 +226,8 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("tile", move |_ctx, request, responder| {
             tiles::handle(&tile_engine, request, responder);
         })
-        .manage(Arc::new(text::Searches::default()))
-        .manage(edit::EditState::default())
-        .manage(measure::MeasureState::default())
-        .manage(scripts::ScriptState::default())
-        .manage(textedit::LiveAffine::default())
         .manage(textedit::Readers::default())
-        .manage(ocr::OcrState::default())
-        .manage(export::ExportState::default())
-        .manage(compare::CompareState::default())
         .manage(writer::WriterState::default())
-        .manage(docx::DocxState::default())
         .manage(agent::host::AgentState::default())
         .manage(AppState { engine, args, initial, main_unix_ms, setup_unix_ms: setup_ms.clone() })
         .invoke_handler(tauri::generate_handler![
@@ -415,6 +367,8 @@ pub fn run() {
             agent::host::agent_wait,
             agent::host::agent_begin,
             agent::host::agent_tabs,
+            agent::find::agent_pick_text,
+            agent::host::agent_page_sizes,
             agent::host::agent_file_exists,
             agent::direct::agent_find,
             docx::docx_open,
@@ -429,6 +383,9 @@ pub fn run() {
             docx::docx_save,
             docx::docx_close,
             xfa::xfa_open,
+            print::print_layout,
+            print::print_close,
+            print::print_save,
         ])
         .setup(move |app| {
             *setup_ms_hook.lock().unwrap_or_else(|e| e.into_inner()) = unix_ms();
@@ -436,6 +393,7 @@ pub fn run() {
                 edit::set_recovery_dir(dir.join("recovery"));
                 docx::set_view_dir(dir.join("docx-view"));
                 xfa::set_dir(dir.join("xfa"));
+                print::set_dir(dir.join("print"));
             }
             // The window starts dark (tauri.conf.json); paint it light at
             // once if that is the saved theme, so it never flashes dark.

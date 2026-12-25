@@ -422,13 +422,19 @@ impl AgentState {
     }
 
     pub fn doc_of(&self, tab: u32) -> Result<edits_core::DocId, String> {
+        self.doc_and_path(tab).map(|(d, _)| d)
+    }
+
+    /// A tab's or silent document's engine document and the path it was
+    /// opened from (a converted XFA form's original, not its copy).
+    pub fn doc_and_path(&self, tab: u32) -> Result<(edits_core::DocId, String), String> {
         if let Some(s) = self.silent.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|s| s.0 == tab) {
-            return Ok(s.1);
+            return Ok((s.1, s.2.clone()));
         }
         let tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
         match tabs.iter().find(|t| t.tab == tab) {
             None => Err(format!("no tab {tab}")),
-            Some(TabRef { doc: Some(d), .. }) => Ok(*d),
+            Some(TabRef { doc: Some(d), path, .. }) => Ok((*d, path.clone())),
             Some(_) => Err(format!("tab {tab} is not a PDF")),
         }
     }
@@ -527,21 +533,10 @@ async fn open_silent(app: &tauri::AppHandle, args: &Value, cwd: Option<&std::pat
     if let Some(x) = &xfa {
         path = std::path::PathBuf::from(&x.copy);
     }
-    let engine = app.state::<crate::AppState>().engine.clone();
-    let (p2, pw) = (path.clone(), password.clone());
-    let info = tauri::async_runtime::spawn_blocking(move || engine.open(p2, pw))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
     // A session too, so comments, fields and paragraphs can be read. It
     // never touches the reader's recovery file for the same path.
-    app.state::<crate::edit::EditState>().opened_silent(
-        info.doc,
-        path.clone(),
-        info.page_count,
-        password.as_deref().unwrap_or(""),
-    );
-    crate::xfa::opened(info.doc, &path);
+    let info =
+        crate::docs::open(app, Some(path), password, crate::docs::Mode::Silent).await.map_err(|e| e.to_string())?;
     // Named by the file the agent opened, not by a converted copy.
     let id = app.state::<AgentState>().add_silent(info.doc, original.display().to_string());
     let mut out = silent_info(id, &original.display().to_string());
@@ -557,9 +552,10 @@ async fn open_silent(app: &tauri::AppHandle, args: &Value, cwd: Option<&std::pat
     Ok(Content::Json(out))
 }
 
-/// Page sizes in points for `open` (M14), as `agentgeom.ts` `pageSizes`
-/// gives them: the first page's, whether they vary, and when they do, each
-/// run of pages of one size ("1-3").
+/// Page sizes in points for `open` and `new_document` (M14), for tabs
+/// (through `agent_page_sizes`) and silent documents alike: the first
+/// page's, whether they vary, and when they do, each run of pages of one
+/// size ("1-3").
 pub fn page_sizes(pages: &[edits_core::PageSize]) -> Value {
     let r2 = |v: f32| (v as f64 * 100.0).round() / 100.0;
     let mut runs: Vec<(usize, usize, f64, f64)> = Vec::new();
@@ -586,18 +582,27 @@ pub fn page_sizes(pages: &[edits_core::PageSize]) -> Value {
     v
 }
 
+/// [`page_sizes`] of an open document, for the front end's `open`.
+#[tauri::command]
+pub async fn agent_page_sizes(app: tauri::AppHandle, doc: edits_core::DocId) -> Result<Value, String> {
+    use tauri::Manager;
+    let engine = app.state::<crate::AppState>().engine.clone();
+    let info = tauri::async_runtime::spawn_blocking(move || engine.info(doc))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(page_sizes(&info.pages))
+}
+
 /// How `list_tabs` and `open` describe a silent document.
 fn silent_info(id: u32, path: &str) -> Value {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
     serde_json::json!({"tab": id, "path": path, "name": name, "silent": true, "dirty": false, "active": false})
 }
 
-/// Closes a silent document's engine document and session.
+/// Closes a silent document as a tab is closed.
 pub fn close_silent(app: &tauri::AppHandle, doc: edits_core::DocId) {
-    use tauri::Manager;
-    app.state::<crate::edit::EditState>().closed_silent(doc);
-    app.state::<crate::AppState>().engine.close(doc);
-    crate::xfa::closed(doc);
+    crate::docs::close(app, doc);
 }
 
 /// Opens the pipe, once. The front end calls it after the first page is
@@ -1024,6 +1029,8 @@ mod tests {
                 {"pages": "4", "width": 612.0, "height": 792.0}]})
         );
         assert_eq!(page_sizes(&[]), json!({"page_size": null, "sizes_vary": false}));
+        let a4 = PageSize { w: 595.2756, h: 841.8898 };
+        assert_eq!(page_sizes(&[a4]), json!({"page_size": {"width": 595.28, "height": 841.89}, "sizes_vary": false}));
     }
 
     #[test]

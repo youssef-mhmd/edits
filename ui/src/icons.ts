@@ -63,7 +63,7 @@ const BODY: Record<string, string> = {
   tick: '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M4.5 12.5L9.5 17.5L19.5 7"/></g>',
   cross:
     '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M6 6L18 18M18 6L6 18"/></g>',
-  sign: '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 16C6 10 8 7.5 9 9.5S8 16.5 10.5 15.5 13 11.5 14 12.5 15 15.5 17.5 14.5L20.5 13"/><path d="M3.5 20.5H20.5" stroke="var(--brand-cursor)"/></g>',
+  sign: '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 16C6 10 8 7.5 9 9.5S8 16.5 10.5 15.5 13 11.5 14 12.5 15 15.5 17.5 14.5L20.5 13"/><path d="M3.5 20.5H20.5"/></g>',
   flatten:
     '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M12 4L20.5 8.5L12 13L3.5 8.5Z"/><path d="M3.5 12.5L12 17L20.5 12.5"/></g>',
   ocr: '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 8V3.5H8M16 3.5H20.5V8M20.5 16V20.5H16M8 20.5H3.5V16"/><path d="M8 9H16M8 12H16M8 15H13"/></g>',
@@ -188,6 +188,15 @@ const BODY: Record<string, string> = {
     '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 5H9.5L11.5 7H20.5V19H3.5Z"/></g>',
   language:
     '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 5.5H11.5M7.5 3.5V5.5M10 5.5C9 9 6.5 12 3.5 13.5M5.5 8.5C6.5 10.5 8.5 12.5 11 13.5"/><path d="M12.5 20.5L16.5 10.5L20.5 20.5M14 17H19"/></g>',
+  saveAs:
+    '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M10.5 19.5H4.5V4.5H15L18.5 8V10.5"/><path d="M8 4.5V9H14V4.5"/><path d="M13 20.5L13.5 17.5L18.5 12.5L21 15L16 20Z"/></g>',
+  bringFront:
+    '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 9.5V20.5H14.5V14.5M3.5 9.5H9.5"/><path d="M9.5 3.5H20.5V14.5H9.5Z" fill="currentColor" stroke="none"/></g>',
+  sendBack:
+    '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M9.5 3.5H20.5V14.5H14.5V9.5H9.5Z" fill="currentColor" stroke="none"/><path d="M3.5 9.5H14.5V20.5H3.5Z"/></g>',
+  more: '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"/></g>',
+  marker:
+    '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M14 3L20 9L11 18H5V12Z"/><path d="M9.5 7.5L15.5 13.5"/></g>',
 };
 
 /** Names of every icon. */

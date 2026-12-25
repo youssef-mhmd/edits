@@ -560,10 +560,12 @@ fn edits_show_through_the_overlay_and_survive_saving() {
     // Page is 300 x 200 pt; render it at 600 x 400 px.
     let spec = RenderSpec { doc, page: 0, page_w: 600, page_h: 400, x: 0, y: 0, w: 600, h: 400, rotation: 0 };
     // A band across the top half (fractions, top-left origin).
-    let corners = engine.to_user_space(doc, 0, vec![[0.1, 0.1], [0.9, 0.1], [0.1, 0.4], [0.9, 0.4]]).unwrap();
+    let map = engine.page_map(doc, 0).unwrap();
+    let corners: Vec<[f32; 2]> =
+        [[0.1, 0.1], [0.9, 0.1], [0.1, 0.4], [0.9, 0.4]].into_iter().map(|p| map.to_user(p)).collect();
     assert!((corners[0][0] - 30.0).abs() < 0.5 && (corners[0][1] - 180.0).abs() < 0.5, "{corners:?}");
-    let back = engine.to_fractions(doc, 0, vec![corners[0]]).unwrap();
-    assert!((back[0][0] - 0.1).abs() < 1e-3 && (back[0][1] - 0.1).abs() < 1e-3);
+    let back = map.to_frac(corners[0]);
+    assert!((back[0] - 0.1).abs() < 1e-3 && (back[1] - 0.1).abs() < 1e-3);
     let quad: [f32; 8] = corners.concat().try_into().unwrap();
     let mut a = Annot::new(0, Kind::Highlight);
     a.quads = vec![quad];
@@ -719,4 +721,53 @@ fn a_damaged_snippet_is_an_error() {
         .render(RenderSpec { doc, page: 0, page_w: 400, page_h: 400, x: 0, y: 0, w: 400, h: 400, rotation: 0 }, 0)
         .unwrap();
     assert_eq!(px(&t, 10, 10), [0, 0, 0, 255]);
+}
+
+#[test]
+fn page_map_cached_and_invalidated_on_show() {
+    use edits_edit::Session;
+    let engine = Engine::start().unwrap();
+    let path = make_pdf("pagemap-cache.pdf", &[(300, 200)]);
+    let doc = engine.open(&path, None).unwrap().doc;
+    let m1 = engine.page_map(doc, 0).unwrap();
+    let m2 = engine.page_map(doc, 0).unwrap();
+    assert_eq!(m1, m2);
+    assert_eq!(m1.quarter_turns(), 0);
+
+    // Rotate page 0 by 90 degrees CW and reload via set_overlay_pages.
+    let mut s = Session::open(&path).unwrap();
+    s.rotate_pages(&[0], 1).unwrap();
+    let info = engine.set_overlay_pages(doc, s.tail()).unwrap();
+    assert_eq!(info.page_count, 1);
+    let m3 = engine.page_map(doc, 0).unwrap();
+    assert_eq!(m3.quarter_turns(), 1);
+    assert_ne!(m1, m3);
+
+    // Undo restores the unrotated page and drops tail (restoring worker source).
+    s.undo().unwrap();
+    engine.set_overlay_pages(doc, s.tail()).unwrap();
+    assert_eq!(engine.page_map(doc, 0).unwrap().quarter_turns(), 0);
+    engine.close(doc);
+    assert!(engine.page_map(doc, 0).is_err());
+}
+
+#[test]
+fn show_clears_text_atomically() {
+    use edits_edit::{OcrLayer, OcrWord, Session};
+    let engine = Engine::start().unwrap();
+    let path = make_pdf("show-text.pdf", &[(300, 200)]);
+    let doc = engine.open(&path, None).unwrap().doc;
+    // Populate cached text (blank page -> empty).
+    assert!(engine.page_text(doc, 0, 0).unwrap().text.trim().is_empty());
+
+    let mut s = Session::open(&path).unwrap();
+    let layer = OcrLayer {
+        words: vec![OcrWord {
+            quad: [[20.0, 100.0], [100.0, 100.0], [100.0, 120.0], [20.0, 120.0]],
+            shown: "hello".into(),
+        }],
+    };
+    s.set_page_text(1, vec![(0, layer)]).unwrap();
+    engine.set_overlay_text(doc, s.tail(), vec![0]).unwrap();
+    assert!(engine.page_text(doc, 0, 0).unwrap().text.contains("hello"));
 }

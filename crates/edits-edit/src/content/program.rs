@@ -366,6 +366,96 @@ pub fn ink<S: Source>(f: &PdfFile<S>, dict: &crate::pdf::Dict, font: &Font, code
     out
 }
 
+/// Records a glyph's outline as text, in thousandths of the em rounded, so
+/// the same glyph in two programs (a subset and the font it came from) gives
+/// the same text.
+struct Trace {
+    k: f32,
+    out: String,
+}
+
+impl Trace {
+    fn pts(&mut self, op: char, p: &[f32]) {
+        self.out.push(op);
+        for v in p {
+            self.out += &format!(" {}", (v * self.k).round() as i32);
+        }
+        self.out.push(';');
+    }
+}
+
+impl OutlineBuilder for Trace {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.pts('M', &[x, y]);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.pts('L', &[x, y]);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.pts('Q', &[x1, y1, x, y]);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.pts('C', &[x1, y1, x2, y2, x, y]);
+    }
+    fn close(&mut self) {
+        self.out.push('Z');
+    }
+}
+
+fn trace(face: &Face, g: GlyphId) -> String {
+    let mut t = Trace { k: 1000.0 / face.units_per_em().max(1) as f32, out: String::new() };
+    face.outline_glyph(g, &mut t);
+    t.out
+}
+
+/// The outline of the glyph each of `codes` draws in a font's embedded
+/// TrueType or OpenType program, as text (thousandths of the em): equal
+/// texts are the same shape. Codes whose glyph is not found are left out;
+/// a glyph with no ink gives an empty text. For checks that compare what a
+/// file draws with what shaping gives (`edits-bench scripts-check`).
+pub fn outlines<S: Source>(
+    f: &PdfFile<S>,
+    dict: &crate::pdf::Dict,
+    font: &Font,
+    codes: &[u32],
+) -> HashMap<u32, String> {
+    let mut out = HashMap::new();
+    let desc = if font.kind == FontKind::Type0 {
+        match dict.get(b"DescendantFonts").and_then(|o| f.resolve(o).ok()) {
+            Some(Obj::Array(a)) => dict_of(f, a.first()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let owner = desc.as_ref().unwrap_or(dict);
+    let Some(fd) = dict_of(f, owner.get(b"FontDescriptor")) else { return out };
+    let Some(data) =
+        ["FontFile2", "FontFile3"].iter().find_map(|k| fd.get(k.as_bytes()).and_then(|o| stream_data(f, o)))
+    else {
+        return out;
+    };
+    let Ok(face) = Face::parse(&data, 0) else { return out };
+    let gid = cid_to_gid(f, owner);
+    for &code in codes {
+        let g = match font.kind {
+            FontKind::Type0 => gid(font.cid_of(code)).map(GlyphId),
+            _ => simple_gid(&face, font, code),
+        };
+        if let Some(g) = g {
+            out.insert(code, trace(&face, g));
+        }
+    }
+    out
+}
+
+/// The outlines of glyphs `gids` of a font file (`index` in a collection),
+/// as [`outlines`] gives them; None when the file is not a font.
+pub fn face_outlines(data: &[u8], index: u32, gids: &[u16]) -> Option<Vec<String>> {
+    let face = Face::parse(data, index).ok()?;
+    Some(gids.iter().map(|&g| trace(&face, GlyphId(g))).collect())
+}
+
 /// Most glyphs a font is searched for (against hostile files).
 const MAX_GLYPHS: u16 = 20_000;
 
@@ -424,7 +514,7 @@ pub fn recover<S: Source>(f: &PdfFile<S>, dict: &crate::pdf::Dict, font: &Font) 
                 }
             });
         }
-        text.extend(best.into_iter().map(|(g, c)| (g, super::layout::letters(&c.to_string()))));
+        text.extend(best.into_iter().map(|(g, c)| (g, edits_text::script::fold_presentation(&c.to_string()))));
     }
     let mut parts: Vec<(Vec<u16>, u16)> = Vec::new();
     if let Some(gsub) = face.tables().gsub {

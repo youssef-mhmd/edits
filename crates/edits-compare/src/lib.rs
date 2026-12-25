@@ -7,12 +7,10 @@
 //! Myers over the words, grouped into inserted, deleted and replaced changes.
 
 use edits_core::PageText;
+use edits_text::script::TATWEEL;
 pub use pdfcraft_compare::Kind;
 use pdfcraft_compare::Side;
 use pdfcraft_compare::Word;
-
-/// Tatweel only stretches a letter: it never makes another word.
-const TATWEEL: char = '\u{0640}';
 
 /// One page to compare: its text (boxes in page fractions from the
 /// top-left) and its size in points.

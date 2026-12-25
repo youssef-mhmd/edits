@@ -10,12 +10,12 @@
 //! also how PDFium lists them.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::links::{Target, read_target, set_target, title, title_of};
 use super::pages::{Out, PageSlot};
+use super::versioned::{Effect, SlotKind};
 use super::{Command, EditError, Session};
 use crate::pdf::{Dict, Obj, Ref};
 
@@ -139,8 +139,8 @@ impl Session {
     /// The bookmarks as the session has them: its own tree after a change,
     /// else the file's, read (pages as keys).
     fn bookmark_tree(&self) -> Vec<Bookmark> {
-        if let Some(at) = self.outline_at {
-            return self.outlines.get(at).map(|t| t.as_ref().clone()).unwrap_or_default();
+        if let Some(tree) = self.outline.current() {
+            return tree.as_ref().clone();
         }
         self.read_outline()
     }
@@ -205,27 +205,18 @@ impl Session {
     }
 
     /// Changes the bookmarks (one undo step).
-    pub fn edit_bookmarks(&mut self, op: BookmarkOp) -> Result<(), EditError> {
+    pub fn edit_bookmarks(&mut self, op: BookmarkOp) -> Result<Effect, EditError> {
         let mut tree = self.bookmark_tree();
         let order = self.order().to_vec();
         apply(&mut tree, op, &|i| order.get(i as usize).map(|s: &PageSlot| s.key))?;
-        let from = self.outline_at;
-        self.outlines.push(Arc::new(tree));
-        self.outline_at = Some(self.outlines.len() - 1);
-        self.push(Command::Outline { from, to: self.outline_at });
-        if let Err(e) = self.rebuild() {
-            self.undo.pop();
-            self.outline_at = from;
-            self.outlines.pop();
-            return Err(e.into());
-        }
-        Ok(())
+        let (from, to) = self.outline.push(tree);
+        self.commit(Command::Version { kind: SlotKind::Outline, from, to })
     }
 
     /// Writes the session's bookmarks, when it has its own, as a fresh
     /// outline; returns its root object for the catalog.
     pub(super) fn write_outline(&self, page_refs: &HashMap<u32, Ref>, out: &mut Out) -> Option<Ref> {
-        let tree = self.outlines.get(self.outline_at?)?;
+        let tree = self.outline.current()?;
         let root = out.reserve();
         let page_ref = |k: u32| page_refs.get(&k).copied();
         let mut budget = MAX_ITEMS;
@@ -346,7 +337,7 @@ mod tests {
         for _ in 0..4 {
             s.undo().unwrap();
         }
-        assert!(s.outline_at.is_none());
+        assert!(s.outline.at.is_none());
         assert_eq!(titles(&s.bookmark_tree()), titles(&tree));
 
         // Before saving, undo brings back the original.

@@ -31,8 +31,6 @@
   let language = $state(options.language ?? "auto");
   // svelte-ignore state_referenced_locally
   let skip = $state(skipText);
-  let busy = $state(false);
-  let error = $state("");
 
   const pages = $derived.by(() => {
     if (which === "all") return [...Array(count).keys()];
@@ -43,26 +41,13 @@
     return Array.from({ length: b - a + 1 }, (_, k) => a - 1 + k);
   });
 
-  async function go() {
-    busy = true;
-    error = "";
-    try {
-      await onstart(pages, { diacritics, digits, language }, skip);
-      onclose();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
-  }
+  const go = () => onstart(pages, { diacritics, digits, language }, skip);
 </script>
 
 <Dialog
   title={t("ocr.title")}
   ok={t("ocr.ok")}
   canOk={pages.length > 0 && (language === "arabic" || english)}
-  {busy}
-  {error}
   onok={go}
   oncancel={onclose}
 >

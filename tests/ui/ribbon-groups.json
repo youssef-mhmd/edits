@@ -4,10 +4,10 @@
     "shot": "ribbon-groups-en",
     "log": "Object.fromEntries(['home','comment','insert','document','view'].map(id => { const p = document.querySelector(`.panel[data-tab=${id}]`); return [id, [p.querySelectorAll(':scope > .grp').length, [...p.querySelectorAll('.grp')].every(g => g.querySelector(':scope > .gname')?.textContent.trim()), [...p.querySelectorAll('button')].filter(b => !b.title.startsWith('Recognise text')).length]]; }))",
     "expect": {
-      "home": [4, true, 19],
-      "comment": [4, true, 13],
+      "home": [4, true, 22],
+      "comment": [6, true, 28],
       "insert": [3, true, 8],
-      "document": [4, true, 8],
+      "document": [5, true, 15],
       "view": [4, true, 9]
     }
   },
@@ -16,27 +16,75 @@
     "expect": []
   },
   {
-    "log": "[getComputedStyle(document.querySelector('.panel[data-tab=home] .gname')).display, document.querySelector('.ctxbar').className.match(/fit\\w+/g)]",
-    "expect": ["block", ["fit1"]]
+    "eval": "window.__fit = (tab) => { const b = document.querySelector('.ctxbar'), p = b.querySelector(`.panel[data-tab=${tab}]`), g = [...p.querySelectorAll(':scope > .grp')], o = [...b.children].filter(e => e !== p && !e.classList.contains('panel') && e.offsetParent !== null).pop(); return { names: getComputedStyle(p.querySelector('.gname')).display, fitn: b.classList.contains('fitn'), groups: g.length, folded: g.filter(x => x.classList.contains('fold')).length, oneRow: p.offsetHeight <= 70 && (!o || o.offsetTop < p.offsetTop + p.offsetHeight - 1) }; }",
+    "log": "__fit('home')",
+    "expect": {
+      "names": "block",
+      "fitn": false,
+      "groups": 4,
+      "folded": 0,
+      "oneRow": true
+    }
   },
   {
     "eval": "document.querySelector('.ctxbar').style.maxWidth = '800px'",
     "wait": 400,
     "shot": "ribbon-groups-800",
-    "log": "[getComputedStyle(document.querySelector('.panel[data-tab=home] .gname')).display, document.querySelector('.ctxbar').className.match(/fit\\w+/g)]",
-    "expect": ["block", ["fit1", "fit2"]]
+    "log": "(f => [f.names, f.fitn, f.folded > 0 && f.folded < f.groups, f.oneRow])(__fit('home'))",
+    "expect": ["block", false, true, true]
   },
   {
     "eval": "document.querySelector('.ctxbar').style.maxWidth = '300px'",
     "wait": 400,
-    "log": "[getComputedStyle(document.querySelector('.panel[data-tab=home] .gname')).display, document.querySelector('.ctxbar').className.match(/fit\\w+/g)]",
-    "expect": ["none", ["fit1", "fit2", "fitn"]]
+    "log": "(f => [f.names, f.fitn, f.folded === f.groups])(__fit('home'))",
+    "expect": ["none", true, true]
   },
   {
     "eval": "document.querySelector('.ctxbar').style.maxWidth = ''",
     "wait": 400,
-    "log": "[getComputedStyle(document.querySelector('.panel[data-tab=home] .gname')).display, document.querySelector('.ctxbar').className.match(/fit\\w+/g)]",
-    "expect": ["block", ["fit1"]]
+    "log": "__fit('home')",
+    "expect": {
+      "names": "block",
+      "fitn": false,
+      "groups": 4,
+      "folded": 0,
+      "oneRow": true
+    }
+  },
+  {
+    "eval": "document.querySelector('.rtab[data-tab=comment]').click()",
+    "wait": 400,
+    "log": "__fit('comment')",
+    "expect": {
+      "names": "block",
+      "fitn": false,
+      "groups": 6,
+      "folded": 0,
+      "oneRow": true
+    }
+  },
+  {
+    "eval": "document.querySelector('.panel[data-tab=comment] button[aria-label=Pen], .panel[data-tab=comment] button[title^=Pen]').click()",
+    "wait": 500,
+    "shot": "ribbon-groups-pen",
+    "log": "(f => [__viewer.tool, !!document.querySelector('.ctxbar .topts'), f.groups, f.folded <= 2, f.fitn, f.names, f.oneRow])(__fit('comment'))",
+    "expect": ["ink", true, 6, true, false, "block", true]
+  },
+  {
+    "eval": "(() => { document.querySelector('.rtab[data-tab=home]').click(); [...document.querySelectorAll('.ctxbar button')].find(b => b.getAttribute('aria-label') === 'Select text and annotations' || b.textContent.trim() === 'Select text and annotations').click(); })()",
+    "wait": 400,
+    "log": "[__viewer.tool, !!document.querySelector('.ctxbar .topts'), __fit('home')]",
+    "expect": [
+      "select",
+      false,
+      {
+        "names": "block",
+        "fitn": false,
+        "groups": 4,
+        "folded": 0,
+        "oneRow": true
+      }
+    ]
   },
   {
     "key": "F1",
@@ -45,7 +93,7 @@
     "ctrl": true,
     "wait": 400,
     "log": "[document.documentElement.classList.contains('ribbon-single'), getComputedStyle(document.querySelector('.panel[data-tab=home] .gname')).display, document.querySelector('.ribbon').offsetHeight]",
-    "expect": [true, "none", 76]
+    "expect": [true, "none", 74]
   },
   {
     "key": "F1",
@@ -63,7 +111,7 @@
     "ctrl": true,
     "wait": 400,
     "log": "document.querySelectorAll('.palette [role=option]').length - (document.querySelector('.panel button[title^=\"Recognise text\"]') ? 1 : 0)",
-    "expect": 57
+    "expect": 75
   },
   {
     "key": "Escape",
@@ -85,7 +133,7 @@
     "wait": 200
   },
   {
-    "eval": "[...document.querySelectorAll('.dialog button')].find(b => b.classList.contains('primary')).click()",
+    "eval": "document.querySelector('.dialog .actions button').click()",
     "wait": 400,
     "shot": "ribbon-groups-ar",
     "log": "[document.documentElement.dir, [...document.querySelectorAll('.panel[data-tab] .gname')].filter(n => [...n.closest('.panel').querySelectorAll('button')].some(b => [b.textContent.trim(), b.getAttribute('aria-label')].includes(n.textContent.trim()))).map(n => n.textContent), [...document.querySelectorAll('.panel[data-tab=home] .grp')].every(g => { const a = g.querySelector('.cmds').getBoundingClientRect(), b = g.querySelector('.gname').getBoundingClientRect(); return Math.abs((a.left + a.right) / 2 - (b.left + b.right) / 2) <= 2; })]",
@@ -94,7 +142,7 @@
   {
     "eval": "(() => { const b = document.querySelector('.ctxbar'); b.querySelectorAll(':scope > .panel').forEach(p => p.hidden = true); const p = document.createElement('div'); p.className = 'panel'; p.id = 'probe'; p.style.cssText = 'display:flex;flex-wrap:wrap;gap:2px'; for (let i = 0; i < 10; i++) { const x = document.createElement('input'); x.style.cssText = 'height:30px;width:60px;box-sizing:border-box;margin:0'; p.append(x); } b.prepend(p); b.style.maxWidth = '400px'; })()",
     "wait": 400,
-    "log": "[document.getElementById('probe').offsetHeight, (document.querySelector('.ctxbar').className.match(/fit\\w+/g) ?? []).includes('fit1')]",
+    "log": "[document.getElementById('probe').offsetHeight, document.querySelector('.ctxbar').classList.contains('fitn')]",
     "expect": [62, true]
   },
   {

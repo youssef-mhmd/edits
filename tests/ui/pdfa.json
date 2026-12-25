@@ -34,14 +34,14 @@
     "wait": 200
   },
   {
-    "eval": "[...document.querySelectorAll('.dialog button')].find((b) => b.classList.contains('primary')).click()",
+    "eval": "document.querySelector('.dialog .actions button').click()",
     "wait": 400,
     "log": "[document.documentElement.dir === 'rtl', /[\\u0600-\\u06FF]/.test(document.querySelector('.pdfa-panel .issue .msg')?.textContent ?? '')]",
     "expect": [true, true],
     "shot": "pdfa-2-ar"
   },
   {
-    "eval": "document.querySelector('.pdfa-panel .bar button:last-of-type').click()",
+    "eval": "document.querySelector('.sidebar .pclose').click()",
     "wait": 300,
     "log": "!!document.querySelector('.pdfa-panel')",
     "expect": false

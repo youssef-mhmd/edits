@@ -9,33 +9,20 @@ use edits_craft::audit::audit_session;
 use edits_edit::{Annot, Kind, Session};
 
 use crate::Res;
-use crate::check::{password_for, pdf_files, run_child};
+use crate::harness::{self, Verdict, corpus_files, password_for};
 
 pub fn run(dir: &Path) -> Res<bool> {
-    let files = pdf_files(dir)?;
-    if files.is_empty() {
-        return Err(format!("no PDF files under {}", dir.display()).into());
-    }
+    let files = corpus_files(dir)?;
 
     let gate_ok = check_redaction_gates(dir)?;
 
-    let (mut bad, mut refused, mut passed, mut flagged) = (0, 0, 0, 0);
-    for f in &files {
-        let (verdict, detail) = run_child(&["audit-file", f.to_str().unwrap_or_default()]);
-        match verdict.as_str() {
-            "REFUSED" => refused += 1,
-            "OK" => {
-                if detail.contains("passed=true") {
-                    passed += 1;
-                } else {
-                    flagged += 1;
-                }
-            }
-            _ => bad += 1,
-        }
-        let name = f.strip_prefix(dir).unwrap_or(f).display();
-        println!("{verdict:<8} {name}  {detail}");
-    }
+    let (mut refused, mut passed, mut flagged) = (0, 0, 0);
+    let bad = harness::each_isolated("audit", dir, &files, |verdict, r| match verdict {
+        Verdict::Refused => refused += 1,
+        Verdict::Ok if r.get("passed") == Some("true") => passed += 1,
+        Verdict::Ok => flagged += 1,
+        _ => {}
+    });
     println!(
         "\n{} files: {} clean, {} flagged, {} refused cleanly, {} crashed/hung; redaction gates: {}",
         files.len(),

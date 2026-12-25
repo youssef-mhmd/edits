@@ -10,13 +10,13 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use edits_core::snippet::{affine_from, crop_fit};
+use edits_core::snippet::crop_fit;
 use edits_core::{DocId, Engine, PageSize};
 use edits_edit::Session;
 use edits_edit::session::Paragraph;
 
 use crate::Res;
-use crate::check::{password_for, pdf_files};
+use crate::harness::{password_for, pdf_files};
 use crate::stats::summarize;
 
 /// Device pixels per point (150% zoom on a 133% screen).
@@ -127,7 +127,7 @@ fn type_block(
 ) -> Result<Option<Typed>, String> {
     let t = Instant::now();
     let block = match s.open_live(page, id) {
-        Ok(b) => b,
+        Ok((b, _)) => b,
         Err(e) => {
             println!("note  {label}: refused ({e})");
             return Ok(None);
@@ -135,8 +135,7 @@ fn type_block(
     };
     let open_us = t.elapsed().as_micros() as u64;
     let mut typing = || -> Result<Vec<Key>, String> {
-        let fr = engine.to_fractions(doc, page, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]).map_err(|e| e.to_string())?;
-        let aff = affine_from(fr[0], fr[1], fr[2]);
+        let aff = engine.page_map(doc, page).map_err(|e| e.to_string())?;
         let (pw, ph) = ((size.w * SCALE).round().max(1.0) as u32, (size.h * SCALE).round().max(1.0) as u32);
         let mut text = block.text.clone();
         let mut at = typing_point(&text);
@@ -170,9 +169,9 @@ fn type_block(
     let typed = typing();
     let closed = s.cancel_live().map_err(|e| e.to_string());
     match (typed, closed) {
-        (Ok(keys), Ok(())) => Ok(Some(Typed { open_us, keys })),
+        (Ok(keys), Ok(_)) => Ok(Some(Typed { open_us, keys })),
         (Ok(_), Err(c)) => Err(format!("cancel_live: {c}")),
-        (Err(e), Ok(())) => Err(e),
+        (Err(e), Ok(_)) => Err(e),
         (Err(e), Err(c)) => Err(format!("{e} (and cancel_live: {c})")),
     }
 }
@@ -247,7 +246,7 @@ fn ms(keys: &[Key], f: impl Fn(&Key) -> u64) -> Vec<f64> {
 
 pub fn text_type(dirs: &[PathBuf]) -> Res<bool> {
     let dirs: Vec<PathBuf> = if dirs.is_empty() {
-        DEFAULT_DIRS.iter().map(|d| Path::new(crate::DEFAULT_CORPUS).join(d)).collect()
+        DEFAULT_DIRS.iter().map(|d| Path::new(crate::harness::CORPUS).join(d)).collect()
     } else {
         dirs.to_vec()
     };
@@ -258,7 +257,7 @@ pub fn text_type(dirs: &[PathBuf]) -> Res<bool> {
     for dir in &dirs {
         for path in pdf_files(dir)? {
             let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
-            if name.starts_with("fuzzed") {
+            if crate::harness::is_fuzzed(&path) {
                 continue;
             }
             let t = Instant::now();

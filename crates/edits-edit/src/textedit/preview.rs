@@ -17,6 +17,12 @@ use crate::pdf::{Dict, Obj, PdfError, PdfFile, Ref, Source};
 use super::spans::LookPaint;
 use super::write::{num, paint_of, pdf_name};
 
+#[cfg(test)]
+thread_local! {
+    /// How many `SnippetBase`s this thread has built (for tests).
+    pub(crate) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What every snippet of a block shares: the copied objects written out,
 /// the resources with their values, and the page's boxes.
 pub(crate) struct SnippetBase {
@@ -94,6 +100,8 @@ impl SnippetBase {
         keys: &[Vec<u8>],
         paints: &[Paint],
     ) -> Result<SnippetBase, PdfError> {
+        #[cfg(test)]
+        BUILT.with(|b| b.set(b.get() + 1));
         let pages = f.pages()?;
         let r = *pages.get(page as usize).ok_or_else(|| PdfError::Damaged(format!("no page {page}")))?;
         let d = crate::session::page_dict(f, r)?;

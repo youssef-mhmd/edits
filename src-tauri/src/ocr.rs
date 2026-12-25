@@ -85,10 +85,11 @@ struct Inner {
 }
 
 /// The OCR thread's work and the models it shares with region reads.
-#[derive(Default)]
+/// Clones share it.
+#[derive(Clone, Default)]
 pub struct OcrState {
-    inner: Mutex<Inner>,
-    wake: Condvar,
+    inner: Arc<Mutex<Inner>>,
+    wake: Arc<Condvar>,
     models: Arc<Mutex<Option<edits_ocr::Engine>>>,
 }
 
@@ -115,6 +116,35 @@ impl OcrState {
     pub fn cancel(&self, doc: DocId) {
         // A page being read when this happens is dropped: its run is gone.
         self.lock().jobs.retain(|j| j.doc != doc);
+    }
+}
+
+#[cfg(test)]
+impl OcrState {
+    /// A run for `doc` with nothing left to read.
+    pub fn track(&self, doc: DocId) {
+        let options = OcrOptions { diacritics: true, digits: Default::default(), language: Default::default() };
+        self.lock().jobs.push(Job {
+            doc,
+            run: 0,
+            todo: VecDeque::new(),
+            total: 0,
+            done: 0,
+            skipped: 0,
+            options,
+            skip_text: false,
+            keys: Vec::new(),
+        });
+    }
+
+    pub fn has_jobs(&self, doc: DocId) -> bool {
+        self.lock().jobs.iter().any(|j| j.doc == doc)
+    }
+}
+
+impl crate::docs::PerDoc for OcrState {
+    fn closed(&self, doc: DocId) {
+        self.cancel(doc);
     }
 }
 
@@ -170,13 +200,11 @@ fn read_page(
         return Ok(Some(edits_edit::OcrLayer::default()));
     }
     let (tw, th) = (gray.width as f32, gray.height as f32);
-    let points: Vec<[f32; 2]> = words.iter().flat_map(|(q, _)| q.iter().map(|c| [c[0] / tw, c[1] / th])).collect();
-    let user = engine.to_user_space(doc, page, points).map_err(|e| e.to_string())?;
+    let map = engine.page_map(doc, page).map_err(|e| e.to_string())?;
     Ok(Some(edits_edit::OcrLayer {
         words: words
             .into_iter()
-            .zip(user.as_chunks::<4>().0)
-            .map(|((_, shown), q)| edits_edit::OcrWord { quad: *q, shown })
+            .map(|(q, shown)| edits_edit::OcrWord { quad: q.map(|c| map.to_user([c[0] / tw, c[1] / th])), shown })
             .collect(),
     }))
 }
@@ -266,7 +294,7 @@ fn run_thread(app: tauri::AppHandle) {
                 match crate::edit::commit_ocr(&app, doc, &keys, run, layers) {
                     Ok(s) => status = Some(s),
                     Err(e) => {
-                        error.get_or_insert(e);
+                        error.get_or_insert(e.to_string());
                         pages.clear();
                         ocr.cancel(doc);
                     }

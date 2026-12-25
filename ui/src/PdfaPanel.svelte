@@ -14,7 +14,7 @@
     onclose: () => void;
   }
 
-  let { level, report, checking, oncheck, ongoto, onclose }: Props = $props();
+  let { level, report, checking, oncheck, ongoto }: Props = $props();
 </script>
 
 <div class="pdfa-panel">
@@ -39,9 +39,6 @@
       <Icon name="refresh" size={14} />
     </button>
     <span class="grow"></span>
-    <button type="button" onclick={onclose} title={t("pdfa.closeTitle")}>
-      {t("pdfa.close")}
-    </button>
   </div>
 
   {#if checking && !report}
@@ -121,7 +118,9 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 4px 8px;
+    /* The select has its own edge, so it sits on the 12 px inset itself. */
+    padding-block: 4px;
+    padding-inline: 12px 6px;
     border-bottom: 1px solid var(--border);
   }
   .bar select {

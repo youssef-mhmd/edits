@@ -4,11 +4,10 @@
 //! the written file.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{EditError, Session};
+use super::{EditError, Rewrite, Rewritten, Session};
 use crate::pdf::copy::Security;
 use crate::pdf::crypt::{Permissions, permissions_of, protect};
 use crate::pdf::object::Obj;
@@ -53,6 +52,28 @@ fn random(b: &mut [u8]) {
     }
 }
 
+/// Builds the copy [`Security`] and reopen password for `p`.
+pub(super) fn build_security(p: &Protection) -> Result<(Security, String), EditError> {
+    match p {
+        Protection::Remove => Ok((Security::Remove, String::new())),
+        Protection::Set { user, owner, permissions } => {
+            let owner = if owner.is_empty() { user } else { owner };
+            if owner.is_empty() {
+                return Err(EditError::Pages("a password is needed".into()));
+            }
+            let (dict, crypt) = protect(user, owner, *permissions, &mut random).map_err(|_| {
+                EditError::Pages(
+                    "this password cannot be used: it mixes right-to-left and left-to-right letters, or has characters passwords may not have".into(),
+                )
+            })?;
+            let mut id = vec![0u8; 16];
+            random(&mut id);
+            // Reopened with the owner password: it opens every file.
+            Ok((Security::New { dict, crypt, id }, owner.clone()))
+        }
+    }
+}
+
 impl Session {
     pub fn security(&self) -> SecurityInfo {
         let enc = self.base.trailer.get(b"Encrypt").and_then(|e| self.base.resolve(e).ok());
@@ -89,32 +110,10 @@ impl Session {
     /// protected as `p` says, and starts again from that file. Returns the
     /// bytes written.
     pub fn save_protected(&mut self, target: &Path, p: &Protection) -> Result<u64, EditError> {
-        let (security, password) = match p {
-            Protection::Remove => (Security::Remove, String::new()),
-            Protection::Set { user, owner, permissions } => {
-                let owner = if owner.is_empty() { user } else { owner };
-                if owner.is_empty() {
-                    return Err(EditError::Pages("a password is needed".into()));
-                }
-                let (dict, crypt) = protect(user, owner, *permissions, &mut random).map_err(|_| {
-                    EditError::Pages(
-                        "this password cannot be used: it mixes right-to-left and left-to-right letters, or has characters passwords may not have".into(),
-                    )
-                })?;
-                let mut id = vec![0u8; 16];
-                random(&mut id);
-                // Reopened with the owner password: it opens every file.
-                (Security::New { dict, crypt, id }, owner.clone())
-            }
-        };
-        // A block open for typing is never written with its hole.
-        self.drop_live();
-        self.rebuild()?;
-        let tail = self.tail.clone().unwrap_or_else(|| Arc::new(Vec::new()));
-        let len = self.write_whole_as(tail, target, &security)?;
-        *self = Session::open_with_password(target, &password)?;
-        self.layout_changed = true;
-        Ok(len)
+        match self.rewrite_to(target, Rewrite::Protect(p))? {
+            Rewritten::Protected(len) => Ok(len),
+            _ => unreachable!(),
+        }
     }
 
     /// The password the session opens its file with.

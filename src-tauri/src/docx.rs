@@ -67,8 +67,8 @@ struct Entry {
     n: u64,
 }
 
-#[derive(Default)]
-pub struct DocxState(Mutex<HashMap<DocId, Arc<Mutex<Entry>>>>);
+#[derive(Clone, Default)]
+pub struct DocxState(Arc<Mutex<HashMap<DocId, Arc<Mutex<Entry>>>>>);
 
 impl DocxState {
     pub fn is_docx(&self, doc: DocId) -> bool {
@@ -84,6 +84,13 @@ impl DocxState {
             .ok_or_else(|| format!("no Word document with id {doc}"))
     }
 
+    /// The view PDF the tab shows now (printing lays it out).
+    pub fn view_of(&self, doc: DocId) -> Option<PathBuf> {
+        let e = self.get(doc).ok()?;
+        let e = e.lock().unwrap_or_else(|e| e.into_inner());
+        Some(e.view.clone())
+    }
+
     /// Drops a tab's document and its view file.
     pub fn closed(&self, doc: DocId) {
         let e = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&doc);
@@ -91,6 +98,22 @@ impl DocxState {
             let e = e.lock().unwrap_or_else(|e| e.into_inner());
             clean_views(&view_dir(), &e.path, None);
         }
+    }
+}
+
+#[cfg(test)]
+impl DocxState {
+    /// An open Word tab for `doc`, saving to `path`.
+    pub fn track(&self, doc: DocId, path: &Path) {
+        let e = Entry { doc: DocxDoc::from_text(""), path: path.to_path_buf(), view: path.to_path_buf(), n: 0 };
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(doc, Arc::new(Mutex::new(e)));
+    }
+}
+
+impl crate::docs::PerDoc for DocxState {
+    /// After the engine let go of the view file.
+    fn closed(&self, doc: DocId) {
+        DocxState::closed(self, doc);
     }
 }
 
@@ -233,8 +256,13 @@ pub async fn docx_open(app: tauri::AppHandle, path: String, password: Option<Str
 }
 
 #[tauri::command]
-pub async fn docx_paragraphs(app: tauri::AppHandle, doc: DocId) -> Result<Vec<DocxPara>, String> {
-    Ok(with_docx(app, doc, |d| Ok((d.paragraphs(), false))).await?.0)
+pub async fn docx_paragraphs(app: tauri::AppHandle, doc: DocId, find: Option<String>) -> Result<Vec<DocxPara>, String> {
+    let mut list = with_docx(app, doc, |d| Ok((d.paragraphs(), false))).await?.0;
+    // Agents' `find` (M14), compared as every `find` is.
+    if let Some(f) = find.filter(|f| !crate::agent::find::norm_text(f).is_empty()) {
+        list.retain(|p| crate::agent::find::matches_text(&p.text, &f));
+    }
+    Ok(list)
 }
 
 #[tauri::command]
@@ -316,12 +344,7 @@ pub async fn docx_redo(app: tauri::AppHandle, doc: DocId) -> Result<DocxAnswer<b
 /// Writes `bytes` to `target` through a file beside it and a rename, so a
 /// failed write never leaves a half file where the document was.
 fn write_through_temp(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = edits_edit::temp_path_for(target);
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
+    edits_edit::write_atomic(target, bytes).map_err(|e| e.to_string())
 }
 
 /// Saves a Word tab: as .docx to its own file (`path` none) or another one,

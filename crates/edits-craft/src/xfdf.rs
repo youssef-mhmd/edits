@@ -31,6 +31,9 @@ pub struct ImportReport {
     pub rejected: Vec<String>,
     /// 0-based page indexes touched by the import.
     pub pages: Vec<u32>,
+    /// Full session mutation effect (includes closed live-hole redraws).
+    #[serde(skip)]
+    pub effect: edits_edit::Effect,
 }
 
 fn file_name(session: &Session) -> String {
@@ -282,6 +285,7 @@ pub fn import_session(session: &mut Session, bytes: &[u8]) -> Result<ImportRepor
     }
 
     let existing_fields = session.fields().unwrap_or_default();
+    let mut effect = edits_edit::Effect::none();
     session.begin_group();
     let apply_res = (|| -> Result<(), Error> {
         for (page, annot) in imported_annots {
@@ -292,12 +296,14 @@ pub fn import_session(session: &mut Session, bytes: &[u8]) -> Result<ImportRepor
             };
             match existing {
                 Some(id) => {
-                    let pages = session.change(id, annot)?;
-                    touched_pages.extend(pages);
+                    let eff = session.change(id, annot)?;
+                    touched_pages.extend(eff.pages.iter().copied());
+                    effect.merge(eff);
                 }
                 None => {
-                    session.add(annot)?;
+                    let (_, eff) = session.add(annot)?;
                     touched_pages.insert(page);
+                    effect.merge(eff);
                 }
             }
             applied_comments += 1;
@@ -316,8 +322,9 @@ pub fn import_session(session: &mut Session, bytes: &[u8]) -> Result<ImportRepor
                 FieldKind::Other | FieldKind::Button => continue,
             };
             match session.set_field(fv.id, val) {
-                Ok(pages) => {
-                    touched_pages.extend(pages);
+                Ok(eff) => {
+                    touched_pages.extend(eff.pages.iter().copied());
+                    effect.merge(eff);
                     applied_fields += 1;
                 }
                 Err(_) => {
@@ -331,7 +338,8 @@ pub fn import_session(session: &mut Session, bytes: &[u8]) -> Result<ImportRepor
     })();
 
     let ended = session.end_group(apply_res.is_ok())?;
-    touched_pages.extend(ended);
+    touched_pages.extend(ended.pages.iter().copied());
+    effect.merge(ended);
     apply_res?;
 
     Ok(ImportReport {
@@ -339,6 +347,7 @@ pub fn import_session(session: &mut Session, bytes: &[u8]) -> Result<ImportRepor
         fields: applied_fields,
         rejected,
         pages: touched_pages.into_iter().collect(),
+        effect,
     })
 }
 

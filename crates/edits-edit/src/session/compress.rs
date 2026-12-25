@@ -13,15 +13,13 @@
 //! colour-keyed and pictures with filters edits does not read stay as they are.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::redact::jpeg_samples_with;
 use super::{EditError, Session};
-use crate::pdf::copy::{Options, Security};
 use crate::pdf::file::{decode, decode_strict};
-use crate::pdf::{Dict, Obj, Ref};
+use crate::pdf::{Dict, Obj};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -198,7 +196,12 @@ fn picture(d: &Dict, raw: &[u8], resolve: &dyn Fn(&Obj) -> Option<Obj>, (side, q
 }
 
 /// Compresses object `o` as `level` says (see the module notes).
-fn compress_obj(level: CompressLevel, o: &mut Obj, resolve: &dyn Fn(&Obj) -> Option<Obj>, rep: &mut Compressed) {
+pub(super) fn compress_obj(
+    level: CompressLevel,
+    o: &mut Obj,
+    resolve: &dyn Fn(&Obj) -> Option<Obj>,
+    rep: &mut Compressed,
+) {
     let Obj::Stream(d, raw) = &*o else { return };
     if d.name(b"Subtype") == Some(b"Image") {
         if let Some(p) = level.pictures().and_then(|l| picture(d, raw, resolve, l)) {
@@ -236,61 +239,24 @@ fn compress_obj(level: CompressLevel, o: &mut Obj, resolve: &dyn Fn(&Obj) -> Opt
     }
 }
 
-impl Session {
-    /// True for PDF/A-1 files (no object streams allowed).
-    fn pdfa1(&self) -> bool {
-        let f = &self.base;
-        let cat = f.resolve(f.trailer.get(b"Root").unwrap_or(&Obj::Null)).ok();
-        let Some(m) = cat.as_ref().and_then(|c| c.as_dict()?.get(b"Metadata").cloned()) else { return false };
-        let Ok(Obj::Stream(d, raw)) = f.resolve(&m) else { return false };
-        let Ok(x) = decode(&d, &raw) else { return false };
-        let x = String::from_utf8_lossy(&x);
-        x.contains("pdfaid:part>1<") || x.contains("pdfaid:part=\"1\"")
-    }
+/// True for PDF/A-1 files (no object streams allowed).
+pub(super) fn is_pdfa1<S: crate::pdf::Source>(f: &crate::pdf::PdfFile<S>) -> bool {
+    let cat = f.resolve(f.trailer.get(b"Root").unwrap_or(&Obj::Null)).ok();
+    let Some(m) = cat.as_ref().and_then(|c| c.as_dict()?.get(b"Metadata").cloned()) else { return false };
+    let Ok(Obj::Stream(d, raw)) = f.resolve(&m) else { return false };
+    let Ok(x) = decode(&d, &raw) else { return false };
+    let x = String::from_utf8_lossy(&x);
+    x.contains("pdfaid:part>1<") || x.contains("pdfaid:part=\"1\"")
+}
 
+impl Session {
     /// Saves the document to `target` written anew and made smaller as
     /// `level` says; the session starts again from the saved file.
     pub fn save_compressed(&mut self, target: &Path, level: CompressLevel) -> Result<Compressed, EditError> {
-        // A block open for typing is never written with its hole.
-        self.drop_live();
-        self.rebuild()?;
-        let before = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-        let changed = self.status().dirty || self.pages_changed();
-        if changed {
-            self.save(target)?;
+        match self.rewrite_to(target, super::Rewrite::Compress(level))? {
+            super::Rewritten::Compressed(rep) => Ok(rep),
+            _ => unreachable!(),
         }
-        let mut rep = Compressed { before, ..Default::default() };
-        let pack = !self.pdfa1();
-        let mut filter =
-            |_: Ref, o: &mut Obj, resolve: &dyn Fn(&Obj) -> Option<Obj>| compress_obj(level, o, resolve, &mut rep);
-        let mut opts = Options { security: &Security::Keep, filter: Some(&mut filter), info: true, pack };
-        // Written beside the target first: a file that would not get smaller
-        // is kept as it was.
-        let mut tmp = target.as_os_str().to_owned();
-        tmp.push(".edits-compress");
-        let tmp = std::path::PathBuf::from(tmp);
-        let after = self.write_whole_with(Arc::new(Vec::new()), &tmp, &mut opts);
-        let after = match after {
-            Ok(n) => n,
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(e);
-            }
-        };
-        if after >= before && !changed {
-            let _ = std::fs::remove_file(&tmp);
-            if target != self.path {
-                std::fs::copy(&self.path, target)?;
-            }
-            rep = Compressed { before, after: before, ..Default::default() };
-        } else {
-            std::fs::rename(&tmp, target)?;
-            rep.after = after;
-        }
-        let password = self.password.clone();
-        *self = Session::open_with_password(target, &password)?;
-        self.layout_changed = true;
-        Ok(rep)
     }
 }
 

@@ -58,7 +58,15 @@ function paint(body: string): string {
 /** The CSS cursor for a tool ("" for the default arrow and text cursors). */
 export function toolCursor(tool: Tool): string {
   if (tool === "select") return "";
-  if (tool === "etext") return "text";
+  // Editing text, or marking it up as it is selected.
+  if (
+    tool === "etext" ||
+    tool === "highlight" ||
+    tool === "underline" ||
+    tool === "strikeout" ||
+    tool === "squiggly"
+  )
+    return "text";
   // Editing objects and links: the arrow; frames and handles show what moves.
   if (tool === "eobj" || tool === "elink") return "default";
   let css = built.get(tool);

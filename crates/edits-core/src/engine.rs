@@ -247,12 +247,22 @@ struct State {
     running: HashMap<Ticket, Running>,
     pool: Pool,
     last_generation: u64,
+    /// Per-document generation bumped on open, show, and close to guard `page_maps`.
+    doc_gen: HashMap<DocId, u64>,
+    /// Cached affine geometry maps per `(doc, page)`.
+    page_maps: HashMap<(DocId, u32), crate::geom::PageMap>,
 }
 
 impl State {
     fn next_generation(&mut self) -> u64 {
         self.last_generation += 1;
         self.last_generation
+    }
+
+    fn invalidate_page_maps(&mut self, doc: DocId) {
+        let g = self.doc_gen.entry(doc).or_default();
+        *g = g.wrapping_add(1);
+        self.page_maps.retain(|(d, _), _| *d != doc);
     }
 }
 
@@ -608,6 +618,8 @@ impl Engine {
             let mut st = self.shared.lock();
             st.sources.remove(&doc);
             st.heavy.retain(|(d, _)| *d != doc);
+            st.doc_gen.remove(&doc);
+            st.page_maps.retain(|(d, _), _| *d != doc);
         }
         self.cancel_where(|s| s.doc == doc);
         self.submit(CONTROL_PRIORITY, |_| Job::Close { doc });
@@ -717,14 +729,86 @@ impl Engine {
         rx.recv().map_err(|_| EngineError::Stopped)?
     }
 
-    /// Page fractions (top-left origin, /Rotate applied) to PDF user space.
-    pub fn to_user_space(&self, doc: DocId, page: u32, points: Vec<[f32; 2]>) -> Result<Vec<[f32; 2]>, EngineError> {
-        self.call(doc, CONTROL_PRIORITY - 1, move |od| crate::annots::to_user_space(od.page(page)?, &points))
+    /// Cached affine geometry map between PDF user space and shown page
+    /// fractions for `(doc, page)`. Hits in-memory cache after the first
+    /// lookup per document/overlay version.
+    pub fn page_map(&self, doc: DocId, page: u32) -> Result<crate::geom::PageMap, EngineError> {
+        let doc_gen = {
+            let st = self.shared.lock();
+            if let Some(&map) = st.page_maps.get(&(doc, page)) {
+                return Ok(map);
+            }
+            st.doc_gen.get(&doc).copied()
+        };
+        let map = self.call(doc, CONTROL_PRIORITY - 1, move |od| {
+            crate::geom::PageMap::from_page(od.page(page)?)
+                .ok_or_else(|| EngineError::Render("the page has no usable size".into()))
+        })?;
+        if let Some(expected) = doc_gen {
+            let mut st = self.shared.lock();
+            if st.doc_gen.get(&doc).copied() == Some(expected) {
+                st.page_maps.insert((doc, page), map);
+            }
+        }
+        Ok(map)
     }
 
-    /// PDF user space to page fractions.
-    pub fn to_fractions(&self, doc: DocId, page: u32, points: Vec<[f32; 2]>) -> Result<Vec<[f32; 2]>, EngineError> {
-        self.call(doc, CONTROL_PRIORITY - 1, move |od| crate::annots::to_fractions(od.page(page)?, &points))
+    /// Shows the document with updated path, overlay, password, and/or text
+    /// invalidation in one atomic render-thread job.
+    pub fn show(&self, doc: DocId, show: Show) -> Result<Option<DocInfo>, EngineError> {
+        let shared = self.shared.clone();
+        {
+            let mut st = self.shared.lock();
+            if matches!(show.tail, Some(Some(_))) {
+                // Off the workers before the change shows.
+                st.sources.remove(&doc);
+            }
+            st.invalidate_page_maps(doc);
+        }
+        let start = Instant::now();
+        self.call(doc, CONTROL_PRIORITY, move |od| {
+            if let Some(p) = show.path {
+                od.path = p;
+            }
+            if let Some(t) = show.tail {
+                od.tail = t;
+            }
+            if let Some(p) = show.password {
+                od.password = p;
+            }
+            od.reload()?;
+            match show.text {
+                TextIndex::Keep => {}
+                TextIndex::ClearAll => {
+                    od.texts.clear();
+                    od.texts.resize(od.page_count as usize, None);
+                }
+                TextIndex::ClearPages(pages) => {
+                    for p in pages {
+                        if let Some(t) = od.texts.get_mut(p as usize) {
+                            *t = None;
+                        }
+                    }
+                }
+            }
+            {
+                let mut st = shared.lock();
+                st.invalidate_page_maps(doc);
+                if od.tail.is_none() {
+                    let generation = st.next_generation();
+                    st.sources.insert(
+                        doc,
+                        DocSource { path: od.path.clone(), password: od.password.clone(), stamp: od.stamp, generation },
+                    );
+                }
+            }
+            if show.info {
+                let (page_count, pages, broken_pages) = page_sizes(od);
+                Ok(Some(DocInfo { doc, page_count, pages, broken_pages, open_us: start.elapsed().as_micros() as u64 }))
+            } else {
+                Ok(None)
+            }
+        })
     }
 
     /// Shows the document with `tail`, an incremental update built by
@@ -732,7 +816,8 @@ impl Engine {
     /// document has an update, its pages render on the render thread only;
     /// workers read the file without it.
     pub fn set_overlay(&self, doc: DocId, tail: Option<std::sync::Arc<Vec<u8>>>) -> Result<(), EngineError> {
-        self.reopen(doc, None, Some(tail), None)
+        self.show(doc, Show { tail: Some(tail), ..Default::default() })?;
+        Ok(())
     }
 
     /// Like [`Engine::set_overlay`], for an update that gives `pages` new
@@ -743,32 +828,16 @@ impl Engine {
         tail: Option<std::sync::Arc<Vec<u8>>>,
         pages: Vec<u32>,
     ) -> Result<(), EngineError> {
-        self.reopen(doc, None, Some(tail), None)?;
-        self.call(doc, CONTROL_PRIORITY, move |od| {
-            for p in pages {
-                if let Some(t) = od.texts.get_mut(p as usize) {
-                    *t = None;
-                }
-            }
-            Ok(())
-        })
+        self.show(doc, Show { tail: Some(tail), text: TextIndex::ClearPages(pages), ..Default::default() })?;
+        Ok(())
     }
 
     /// Like [`Engine::set_overlay`], for an update that adds, removes,
     /// reorders or reshapes pages: the text index is dropped and the new
     /// page list is returned.
     pub fn set_overlay_pages(&self, doc: DocId, tail: Option<std::sync::Arc<Vec<u8>>>) -> Result<DocInfo, EngineError> {
-        if tail.is_some() {
-            self.shared.lock().sources.remove(&doc);
-        }
-        let start = Instant::now();
-        self.call(doc, CONTROL_PRIORITY, move |od| {
-            od.tail = tail;
-            od.texts.clear();
-            od.reload()?;
-            let (page_count, pages, broken_pages) = page_sizes(od);
-            Ok(DocInfo { doc, page_count, pages, broken_pages, open_us: start.elapsed().as_micros() as u64 })
-        })
+        self.show(doc, Show { tail: Some(tail), text: TextIndex::ClearAll, info: true, ..Default::default() })?
+            .ok_or_else(|| EngineError::Render("missing DocInfo after page reload".into()))
     }
 
     /// The document's pages as they are now.
@@ -782,7 +851,8 @@ impl Engine {
     /// Opens the document's file again after it was replaced by a save, or
     /// with `path`, the file it was saved as. Any update shown is dropped.
     pub fn reload(&self, doc: DocId, path: Option<PathBuf>) -> Result<(), EngineError> {
-        self.reopen(doc, path, Some(None), None)
+        self.show(doc, Show { path, tail: Some(None), ..Default::default() })?;
+        Ok(())
     }
 
     /// `reload`, for a file written anew (protected, redacted, cleaned,
@@ -794,47 +864,11 @@ impl Engine {
         path: Option<PathBuf>,
         password: Option<String>,
     ) -> Result<(), EngineError> {
-        self.reopen(doc, path, Some(None), Some(password))?;
-        self.call(doc, CONTROL_PRIORITY, |od| {
-            od.texts.iter_mut().for_each(|t| *t = None);
-            Ok(())
-        })
-    }
-
-    fn reopen(
-        &self,
-        doc: DocId,
-        path: Option<PathBuf>,
-        tail: Option<Option<std::sync::Arc<Vec<u8>>>>,
-        password: Option<Option<String>>,
-    ) -> Result<(), EngineError> {
-        let shared = self.shared.clone();
-        if matches!(tail, Some(Some(_))) {
-            // Off the workers before the change shows.
-            self.shared.lock().sources.remove(&doc);
-        }
-        self.call(doc, CONTROL_PRIORITY, move |od| {
-            if let Some(p) = path {
-                od.path = p;
-            }
-            if let Some(t) = tail {
-                od.tail = t;
-            }
-            if let Some(p) = password {
-                od.password = p;
-            }
-            od.reload()?;
-            if od.tail.is_some() {
-                return Ok(());
-            }
-            let mut st = shared.lock();
-            let generation = st.next_generation();
-            st.sources.insert(
-                doc,
-                DocSource { path: od.path.clone(), password: od.password.clone(), stamp: od.stamp, generation },
-            );
-            Ok(())
-        })
+        self.show(
+            doc,
+            Show { path, tail: Some(None), password: Some(password), text: TextIndex::ClearAll, info: false },
+        )?;
+        Ok(())
     }
 
     /// Writes the whole document, as PDFium holds it (unsaved annotations
@@ -1081,9 +1115,37 @@ impl RenderThread {
             stamp: od.stamp,
             generation: 0,
         };
-        self.shared.lock().sources.insert(id, source);
+        let mut st = self.shared.lock();
+        st.sources.insert(id, source);
+        st.doc_gen.insert(id, 1);
         Ok(DocInfo { doc: id, page_count, pages, broken_pages, open_us: start.elapsed().as_micros() as u64 })
     }
+}
+
+/// Which cached page-text entries [`Engine::show`] invalidates in the same
+/// render-thread job.
+#[derive(Debug, Clone, Default)]
+pub enum TextIndex {
+    #[default]
+    Keep,
+    ClearPages(Vec<u32>),
+    ClearAll,
+}
+
+/// What [`Engine::show`] changes on an open document in a single render-thread
+/// job.
+#[derive(Debug, Clone, Default)]
+pub struct Show {
+    /// Replace the file path on disk (e.g. Save As or Word view reload).
+    pub path: Option<PathBuf>,
+    /// Replace the incremental update overlay (`Some(None)` drops the overlay).
+    pub tail: Option<Option<Arc<Vec<u8>>>>,
+    /// Replace the open password (`Some(None)` clears it).
+    pub password: Option<Option<String>>,
+    /// Which cached page-text entries to drop atomically with the reload.
+    pub text: TextIndex,
+    /// Also read and return updated [`DocInfo`] (page count and sizes).
+    pub info: bool,
 }
 
 /// Page count and sizes. Read one page at a time: a single broken page must

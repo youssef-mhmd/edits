@@ -25,8 +25,6 @@
   let mode = $state<"every" | "ranges" | "bookmarks">("every");
   let every = $state(1);
   let ranges = $state("");
-  let busy = $state(false);
-  let error = $state("");
 
   const span = (a: number, b: number) => (a === b ? `${a + 1}` : `${a + 1}-${b + 1}`);
   const pagesFrom = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, k) => a + k);
@@ -77,18 +75,10 @@
     });
   });
 
+  /** Writes the parts; stays open when the folder picker was cancelled. */
   async function go() {
-    if (!parts) return;
-    busy = true;
-    error = "";
-    try {
-      const written = await onsplit(parts);
-      if (written) onclose();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
+    if (!parts) return false;
+    return (await onsplit(parts)) !== null;
   }
 </script>
 
@@ -96,8 +86,6 @@
   title={t("split.title")}
   ok={t("split.ok")}
   canOk={!!parts && parts.length > 0}
-  {busy}
-  {error}
   onok={go}
   oncancel={onclose}
 >

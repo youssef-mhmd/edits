@@ -20,8 +20,6 @@
   const doc = untrack(() => viewer.info.doc);
   type Choice = "comments-xfdf" | "forms-xfdf" | "forms-fdf" | "forms-xml" | "forms-csv" | "forms-txt";
   let choice: Choice = $state("comments-xfdf");
-  let busy = $state(false);
-  let error = $state("");
 
   function meta(c: Choice): { ext: string; name: string; format: DataFormat; commentsOnly: boolean } {
     switch (c) {
@@ -40,38 +38,24 @@
     }
   }
 
+  /** Asks where and writes; stays open when the picker was cancelled. */
   async function run() {
     const m = meta(choice);
     const target = await pickSavePath({
       defaultPath: `${dir}${stem}.${m.ext}`,
       filters: [{ name: m.name, extensions: [m.ext] }],
     });
-    if (!target) return;
-    busy = true;
-    error = "";
-    try {
-      const path = normalize(target);
-      const saved = m.commentsOnly
-        ? await commentsExport(doc, path)
-        : await formDataExport(doc, path, m.format, false);
-      const name = saved.slice(Math.max(saved.lastIndexOf("\\"), saved.lastIndexOf("/")) + 1);
-      ondone(t("xdata.exported", { name }), saved);
-      onclose();
-    } catch (e) {
-      error = String(e);
-      busy = false;
-    }
+    if (!target) return false;
+    const path = normalize(target);
+    const saved = m.commentsOnly
+      ? await commentsExport(doc, path)
+      : await formDataExport(doc, path, m.format, false);
+    const name = saved.slice(Math.max(saved.lastIndexOf("\\"), saved.lastIndexOf("/")) + 1);
+    ondone(t("xdata.exported", { name }), saved);
   }
 </script>
 
-<Dialog
-  title={t("xdata.exportTitle")}
-  ok={t("export.ok")}
-  {busy}
-  {error}
-  onok={() => void run()}
-  oncancel={onclose}
->
+<Dialog title={t("xdata.exportTitle")} ok={t("export.ok")} onok={run} oncancel={onclose}>
   <fieldset>
     <legend>{t("xdata.commentsGroup")}</legend>
     <label><input type="radio" bind:group={choice} value="comments-xfdf" />{t("xdata.commentsXfdf")}</label>

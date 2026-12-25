@@ -17,7 +17,7 @@ use edits_core::{DocId, Engine};
 use edits_edit::{Clean, CompressLevel, HiddenData, Session};
 
 use crate::Res;
-use crate::check::{password_for, pdf_files};
+use crate::harness::{password_for, pdf_files};
 
 /// Pages compared per file.
 const PAGES: u32 = 5;
@@ -119,7 +119,7 @@ pub fn compress(dir: &Path) -> Res<bool> {
                 (Some(a), Some(b)) => difference(a, b),
                 _ => 0.0,
             };
-            if diff > LOOK_MAX && !name.contains("fuzz") {
+            if diff > LOOK_MAX && !crate::harness::is_fuzzed(&path) {
                 return Err(format!("the first page looks different (mean difference {diff:.1})"));
             }
             Ok((r.before, r.after, r.pictures, diff))

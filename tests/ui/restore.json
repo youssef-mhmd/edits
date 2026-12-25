@@ -1,9 +1,29 @@
 [
-  { "wait": 1200, "log": "[!!document.querySelector('#restore-title'), document.querySelector('#restore-title')?.textContent]", "shot": "restore-1-offer" },
+  {
+    "eval": "window.__pt = async (page, i, side) => { const v = __viewer; const t = await v.loadText(page); const b = t.boxes; const box = v.boxes.get(page); const r = v.scroller.getBoundingClientRect(); const w = box.pw / v.dpr, h = box.ph / v.dpr; const x = side === 'l' ? b[4*i] + 0.001 : b[4*i+2] - 0.001; const y = (b[4*i+1] + b[4*i+3]) / 2; return [r.left + box.x + x * w - v.scroller.scrollLeft, r.top + box.y + y * h - v.scroller.scrollTop]; }; window.__btn = (label) => [...document.querySelectorAll('header button, .ctxbar button')].find(b => b.getAttribute('aria-label') === label)",
+    "wait": 300,
+    "log": "!!document.querySelector('#restore-title')",
+    "expect": false
+  },
+  { "dblclick": "__pt(0, 7, 'r')", "wait": 400, "log": "__viewer.hasSelection", "expect": true },
+  {
+    "eval": "__btn('Highlight').click()",
+    "wait": 800,
+    "log": "[(__viewer.pageAnnots(0) ?? []).map(a => a.kind), !!document.querySelector('.tab .dirty')]",
+    "expect": [["highlight"], true]
+  },
+  {
+    "relaunch": true,
+    "wait": 1200,
+    "log": "[!!document.querySelector('#restore-title'), document.querySelector('#restore-title')?.textContent, (__viewer.pageAnnots(0) ?? []).length]",
+    "expect": [true, "Restore unsaved changes to arabic-mixed.pdf?", 0],
+    "shot": "restore-1-offer"
+  },
   {
     "eval": "[...document.querySelectorAll('.overlay button')].find(b => b.textContent.trim() === 'Restore').click()",
     "wait": 1200,
-    "log": "[(__viewer.pageAnnots(0) ?? []).map(a => a.kind), !!document.querySelector('.tab .dirty')]",
+    "log": "[(__viewer.pageAnnots(0) ?? []).map(a => a.kind), !!document.querySelector('.tab .dirty'), !!document.querySelector('#restore-title')]",
+    "expect": [["highlight"], true, false],
     "shot": "restore-2-restored"
   }
 ]

@@ -5,7 +5,8 @@ use edits_core::DocId;
 use edits_edit::forms::{Field, FieldValue};
 use serde::Serialize;
 
-use crate::edit::{Changed, changed, with_session};
+use crate::edit::{Changed, mutate, with_session};
+use crate::error::CmdError;
 
 /// A widget of a field: its page and box (left, top, right, bottom in page
 /// fractions), and for check boxes and radio buttons its "on" state.
@@ -31,18 +32,15 @@ pub struct FieldOut {
 
 /// The document's form fields, in tab order (page by page, as the file lists them).
 #[tauri::command]
-pub async fn form_fields(app: tauri::AppHandle, doc: DocId) -> Result<Vec<FieldOut>, String> {
+pub async fn form_fields(app: tauri::AppHandle, doc: DocId) -> Result<Vec<FieldOut>, CmdError> {
     let a = app.clone();
     with_session(app, doc, move |engine, s| {
         let mut out = Vec::new();
         let mut from_scripts = crate::scripts::shown_texts(&a, doc, s);
-        for f in s.fields().map_err(|e| e.to_string())? {
+        for f in s.fields()? {
             let mut boxes = Vec::new();
             for w in &f.views {
-                let r = w.rect;
-                let p =
-                    engine.to_fractions(doc, w.page, vec![[r[0], r[1]], [r[2], r[3]]]).map_err(|e| e.to_string())?;
-                let rect = [p[0][0].min(p[1][0]), p[0][1].min(p[1][1]), p[0][0].max(p[1][0]), p[0][1].max(p[1][1])];
+                let rect = engine.page_map(doc, w.page)?.rect_to_frac(w.rect);
                 boxes.push(WidgetOut { page: w.page, rect, on: w.on.clone() });
             }
             let shown = f.shown.or_else(|| from_scripts.remove(&f.id));
@@ -66,10 +64,6 @@ pub async fn field_set(
     doc: DocId,
     id: (u32, u16),
     value: FieldValue,
-) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        let pages = s.set_field(id, value).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, pages, None)
-    })
-    .await
+) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.set_field(id, value)?)).await
 }

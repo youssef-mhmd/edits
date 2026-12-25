@@ -844,6 +844,11 @@ export class Writer {
     this.view.focus();
   }
 
+  /** The preview's zoom as shown, in percent of actual size (fitted or not). */
+  zoomPercent(): number {
+    return Math.round((this.cssScale() / CSS_PX) * 100);
+  }
+
   /** Sets the preview's zoom (1 is actual size); 0 fits the pane's width. */
   setPreviewZoom(z: number) {
     this.previewZoom = z > 0 ? Math.min(4, Math.max(0.25, z)) : 0;

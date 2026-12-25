@@ -13,29 +13,16 @@ use edits_craft::cos::{Document, ObjRef, Object};
 use edits_edit::{Annot, Kind, Session};
 
 use crate::Res;
-use crate::check::{password_for, pdf_files, run_child};
+use crate::harness::{self, Verdict, corpus_files, one_line, password_for};
 
 pub fn run(dir: &Path) -> Res<bool> {
-    let files = pdf_files(dir)?;
-    if files.is_empty() {
-        return Err(format!("no PDF files under {}", dir.display()).into());
-    }
-    let (mut bad, mut refused, mut differ) = (0, 0, 0);
-    for f in &files {
-        let (verdict, detail) = run_child(&["craft-file", f.to_str().unwrap_or_default()]);
-        let verdict = match verdict.as_str() {
-            "OK" if detail.starts_with("WRONG") => "WRONG",
-            v => v,
-        };
-        match verdict {
-            "REFUSED" => refused += 1,
-            "OK" if detail.contains("differ") => differ += 1,
-            "OK" => {}
-            _ => bad += 1,
-        }
-        let name = f.strip_prefix(dir).unwrap_or(f).display();
-        println!("{verdict:<8} {name}  {detail}");
-    }
+    let files = corpus_files(dir)?;
+    let (mut refused, mut differ) = (0, 0);
+    let bad = harness::each_isolated("craft", dir, &files, |verdict, r| match verdict {
+        Verdict::Refused => refused += 1,
+        Verdict::Ok if r.raw().contains("differ") => differ += 1,
+        _ => {}
+    });
     println!(
         "\n{} files: {} refused cleanly, {} read with a page count other than edits' reader, {} crashed, hung or read the update wrong",
         files.len(),
@@ -53,10 +40,6 @@ fn annots(doc: &Document, page: ObjRef) -> usize {
         Some(Object::Ref(r)) => doc.get(*r).as_array().map_or(0, Vec::len),
         _ => 0,
     }
-}
-
-fn one_line(s: impl ToString) -> String {
-    s.to_string().replace(['\n', '\r'], " ")
 }
 
 /// Child process: one line, `OK ...`, `REFUSED ...` or `WRONG ...`.

@@ -16,7 +16,7 @@
     PdfaLevel,
     PdfaReport,
   } from "./api";
-  import { lang, t } from "./i18n.svelte";
+  import { lang, t, type Key } from "./i18n.svelte";
   import type { Viewer } from "./viewer";
 
   interface Props {
@@ -103,6 +103,15 @@
     ...(audit ? [["audit", "find", t("audit.panel")]] : []),
     ...(compare ? [["changes", "twoPage", t("cmp.panel")]] : []),
   ] as [SidePanel, string, string][]);
+  const openName = $derived(tabList.find(([id]) => id === panel)?.[2] ?? "");
+  /** A check panel's close: its handler and the button's title. */
+  const closer = $derived.by((): [() => void, string] | null => {
+    if (panel === "pdfa" && pdfa) return [onpdfaclose, t("pdfa.closeTitle")];
+    if (panel === "a11y" && a11y) return [ona11yclose, t("a11y.closeTitle")];
+    if (panel === "audit" && audit) return [onauditclose, t("audit.closeTitle")];
+    if (panel === "changes" && compare) return [compare.onclose, t("cmp.closeTitle")];
+    return null;
+  });
 
   const css = (c: number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(" ")})`;
   /** "D:20261127101500Z" as a short local date. */
@@ -229,6 +238,13 @@
   // Editing: the chosen bookmark (by path, "0.2.1") and the one being renamed.
   let chosen: string | null = $state(null);
   let renaming: string | null = $state(null);
+  // The bookmark bar's less used commands, behind "⋯".
+  let bmMore = $state(false);
+  const moreCmds: [string, Key, () => void][] = [
+    ["target", "bm.here", () => retarget()],
+    ["indentMore", "bm.in", () => move("in")],
+    ["indentLess", "bm.out", () => move("out")],
+  ];
   const pathOf = (id: string) => id.split(".").map(Number);
   const idOf = (p: number[]) => p.join(".");
 
@@ -371,7 +387,7 @@
   </ul>
 {/snippet}
 
-<aside class="sidebar" aria-label={t("side.label")}>
+<aside class="sidebar" class:wide={closer !== null} aria-label={t("side.label")}>
   <div class="tabs" role="tablist">
     {#each tabList as [id, icon, name] (id)}
       <button
@@ -382,9 +398,17 @@
         onclick={() => showPanel(id)}
       >
         <Icon name={icon} size={16} />
-        {#if panel === id}<span>{name}</span>{/if}
       </button>
     {/each}
+  </div>
+  <div class="phead">
+    <h2 dir="auto">{openName}</h2>
+    {#if closer}
+      {@const [close, closeTitle] = closer}
+      <button type="button" class="pclose" onclick={close} title={closeTitle} aria-label={closeTitle}>
+        <Icon name="close" size={14} />
+      </button>
+    {/if}
   </div>
 
   {#if panel === "pages"}
@@ -521,9 +545,6 @@
         >
           <Icon name="rename" size={16} />
         </button>
-        <button disabled={!chosen} onclick={retarget} title={t("bm.here")} aria-label={t("bm.here")}>
-          <Icon name="target" size={16} />
-        </button>
         <button disabled={!chosen} onclick={() => move("up")} title={t("bm.up")} aria-label={t("bm.up")}>
           <Icon name="arrowUp" size={16} />
         </button>
@@ -535,15 +556,50 @@
         >
           <Icon name="arrowDown" size={16} />
         </button>
-        <button disabled={!chosen} onclick={() => move("in")} title={t("bm.in")} aria-label={t("bm.in")}>
-          <Icon name="indentMore" size={16} />
-        </button>
-        <button disabled={!chosen} onclick={() => move("out")} title={t("bm.out")} aria-label={t("bm.out")}>
-          <Icon name="indentLess" size={16} />
-        </button>
         <button disabled={!chosen} onclick={remove} title={t("bm.delete")} aria-label={t("bm.delete")}>
           <Icon name="delete" size={16} />
         </button>
+        <span class="bmgrow"></span>
+        <span
+          class="bmmore"
+          onfocusout={(e) => {
+            if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) bmMore = false;
+          }}
+          onkeydown={(e) => {
+            if (e.key === "Escape" && bmMore) {
+              e.stopPropagation();
+              bmMore = false;
+            }
+          }}
+          role="presentation"
+        >
+          <button
+            disabled={!chosen}
+            onclick={() => (bmMore = !bmMore)}
+            title={t("bm.more")}
+            aria-label={t("bm.more")}
+            aria-haspopup="menu"
+            aria-expanded={bmMore && !!chosen}
+          >
+            <Icon name="more" size={16} />
+          </button>
+          <!-- Kept in the page while closed, so tests can press its commands. -->
+          <div class="bmmenu" role="menu" hidden={!bmMore || !chosen}>
+            {#each moreCmds as [ic, key, run] (key)}
+              <button
+                role="menuitem"
+                disabled={!chosen}
+                aria-label={t(key)}
+                onclick={() => {
+                  bmMore = false;
+                  run();
+                }}
+              >
+                <Icon name={ic} size={16} /><span>{t(key)}</span>
+              </button>
+            {/each}
+          </div>
+        </span>
       </div>
     {/if}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -573,43 +629,75 @@
     border-inline-end: 1px solid var(--edge);
     min-height: 0;
   }
-  /* A segmented control: three equal parts in one rounded track. */
+  /* Check panels list findings with long wording. */
+  .sidebar.wide {
+    width: 300px;
+    min-width: 300px;
+  }
+  /* Icons in one rounded track; the open panel's name is the heading below. */
   .tabs {
     display: flex;
     gap: 2px;
-    margin: 8px;
+    margin: 12px 12px 0;
     padding: 3px;
     border-radius: var(--r-panel);
     background: var(--hover);
   }
-  /* Icons; the open panel's tab also shows its name and takes the room. */
   .tabs button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
-    flex: 0 0 28px;
+    flex: 1 1 0;
     min-width: 0;
-    padding: 4px;
+    height: 28px;
+    padding: 0;
     border: 0;
     border-radius: var(--r-control);
     background: transparent;
     color: var(--muted);
-    font: inherit;
-    font-size: 12px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .tabs button:hover {
     color: var(--text);
   }
   .tabs button[aria-selected="true"] {
-    flex: 1 1 auto;
     background: var(--raised);
-    color: var(--text);
-    font-weight: 700;
+    color: var(--accent-text);
     box-shadow: 0 0 0 1px var(--edge);
+  }
+  .phead {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 40px;
+    padding: 4px 8px 4px 12px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .phead h2 {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pclose {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-control);
+    background: none;
+    color: var(--text-2);
+  }
+  .pclose:hover {
+    background: var(--hover);
+    color: var(--text);
   }
   .thumbs,
   .comments,
@@ -667,10 +755,11 @@
     outline-color: var(--accent);
   }
   .bmbar {
+    position: relative;
     display: flex;
-    flex-wrap: wrap;
+    align-items: center;
     gap: 2px;
-    padding: 4px 8px;
+    padding: 4px 6px;
     border-bottom: 1px solid var(--border);
   }
   .bmbar button {
@@ -678,9 +767,9 @@
     align-items: center;
     justify-content: center;
     gap: 4px;
-    min-width: 28px;
+    min-width: 26px;
     height: 26px;
-    padding: 0 6px;
+    padding: 0 4px;
     border: 1px solid transparent;
     border-radius: var(--r-control);
     background: none;
@@ -693,8 +782,38 @@
     background: var(--hover);
   }
   .bmbar button:disabled {
-    color: var(--muted);
+    opacity: 0.5;
     cursor: default;
+  }
+  .bmgrow {
+    flex: 1;
+  }
+  /* The menu hangs from the bar's start, so it never leaves the window. */
+  .bmmenu {
+    position: absolute;
+    top: calc(100% - 2px);
+    inset-inline-start: 6px;
+    z-index: 5;
+    display: grid;
+    width: max-content;
+    min-width: 200px;
+    max-width: 320px;
+    padding: 4px;
+    background: var(--raised);
+    border: 1px solid var(--edge);
+    border-radius: var(--r-panel);
+    box-shadow: 0 8px 24px var(--popup-shadow);
+  }
+  .bmmenu[hidden] {
+    display: none;
+  }
+  .bmbar .bmmenu button {
+    justify-content: flex-start;
+    gap: 8px;
+    height: 32px;
+    padding: 0 8px;
+    font-size: 13px;
+    white-space: nowrap;
   }
   .title.chosen {
     outline: 1.5px solid var(--accent);
@@ -769,7 +888,7 @@
     display: grid;
     gap: 2px;
     width: 100%;
-    padding: 8px 8px;
+    padding: 8px 12px;
     background: none;
     border: 0;
     color: var(--text);
@@ -803,6 +922,13 @@
   .c-meta {
     color: var(--muted);
     font-size: 12px;
+  }
+  /* Text and details line up under the kind, past the colour dot; text in
+     another direction keeps the list's edge (match-parent). */
+  .c-text,
+  .c-meta {
+    padding-inline-start: 18px;
+    text-align: match-parent;
   }
   .c-text {
     overflow-wrap: anywhere;

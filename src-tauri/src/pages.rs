@@ -12,19 +12,12 @@ use edits_core::DocId;
 use edits_edit::Session;
 use serde::Deserialize;
 
-use crate::edit::{Changed, changed, with_session};
-
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
+use crate::edit::{Changed, mutate, mutate_with_engine, with_session};
+use crate::error::CmdError;
 
 #[tauri::command]
-pub async fn pages_move(app: tauri::AppHandle, doc: DocId, pages: Vec<u32>, before: u32) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.move_pages(&pages, before).map_err(err)?;
-        changed(engine, doc, s, Vec::new(), None)
-    })
-    .await
+pub async fn pages_move(app: tauri::AppHandle, doc: DocId, pages: Vec<u32>, before: u32) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.move_pages(&pages, before)?)).await
 }
 
 #[tauri::command]
@@ -33,30 +26,18 @@ pub async fn pages_rotate(
     doc: DocId,
     pages: Vec<u32>,
     quarters: i32,
-) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.rotate_pages(&pages, quarters).map_err(err)?;
-        changed(engine, doc, s, Vec::new(), None)
-    })
-    .await
+) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.rotate_pages(&pages, quarters)?)).await
 }
 
 #[tauri::command]
-pub async fn pages_delete(app: tauri::AppHandle, doc: DocId, pages: Vec<u32>) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.delete_pages(&pages).map_err(err)?;
-        changed(engine, doc, s, Vec::new(), None)
-    })
-    .await
+pub async fn pages_delete(app: tauri::AppHandle, doc: DocId, pages: Vec<u32>) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.delete_pages(&pages)?)).await
 }
 
 #[tauri::command]
-pub async fn pages_duplicate(app: tauri::AppHandle, doc: DocId, pages: Vec<u32>) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.duplicate_pages(&pages).map_err(err)?;
-        changed(engine, doc, s, Vec::new(), None)
-    })
-    .await
+pub async fn pages_duplicate(app: tauri::AppHandle, doc: DocId, pages: Vec<u32>) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.duplicate_pages(&pages)?)).await
 }
 
 /// Inserts `count` empty pages of `w` x `h` points before index `at`.
@@ -68,12 +49,8 @@ pub async fn pages_insert_blank(
     w: f32,
     h: f32,
     count: u32,
-) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.insert_blank(at, w, h, count).map_err(err)?;
-        changed(engine, doc, s, Vec::new(), None)
-    })
-    .await
+) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.insert_blank(at, w, h, count)?)).await
 }
 
 /// Inserts a page for each picture file, before index `at`.
@@ -83,15 +60,14 @@ pub async fn pages_insert_images(
     doc: DocId,
     at: u32,
     paths: Vec<String>,
-) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
+) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| {
         let mut images = Vec::new();
         for p in &paths {
             let bytes = std::fs::read(p).map_err(|e| format!("cannot read {p}: {e}"))?;
             images.push(edits_edit::image::PdfImage::from_bytes(&bytes).map_err(|e| format!("{p}: {e}"))?);
         }
-        s.insert_images(at, images).map_err(err)?;
-        changed(engine, doc, s, Vec::new(), None)
+        Ok(s.insert_images(at, images)?)
     })
     .await
 }
@@ -104,10 +80,10 @@ pub async fn pages_insert_pdf(
     at: u32,
     path: String,
     pages: Option<Vec<u32>>,
-) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.insert_pdf(at, Path::new(&path), pages).map_err(|e| describe(&path, e))?;
-        changed(engine, doc, s, Vec::new(), None)
+) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| {
+        let (_, eff) = s.insert_pdf(at, Path::new(&path), pages).map_err(|e| describe(&path, e))?;
+        Ok(eff)
     })
     .await
 }
@@ -134,8 +110,8 @@ pub struct Crop {
 }
 
 #[tauri::command]
-pub async fn pages_crop(app: tauri::AppHandle, doc: DocId, crops: Vec<Crop>) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
+pub async fn pages_crop(app: tauri::AppHandle, doc: DocId, crops: Vec<Crop>) -> Result<Changed, CmdError> {
+    mutate_with_engine(app, doc, move |engine, s| {
         let mut boxes = Vec::new();
         for c in crops {
             let b = match c.margins {
@@ -144,14 +120,13 @@ pub async fn pages_crop(app: tauri::AppHandle, doc: DocId, crops: Vec<Crop>) -> 
                     if l + r > 0.95 || t + b > 0.95 || [l, t, r, b].iter().any(|v| *v < 0.0) {
                         return Err("the margins leave nothing of the page".into());
                     }
-                    let u = engine.to_user_space(doc, c.page, vec![[l, t], [1.0 - r, 1.0 - b]]).map_err(err)?;
-                    Some([u[0][0], u[0][1], u[1][0], u[1][1]])
+                    let rect = engine.page_map(doc, c.page)?.rect_to_user([l, t, 1.0 - r, 1.0 - b]);
+                    Some(rect)
                 }
             };
             boxes.push((c.page, b));
         }
-        s.crop_pages(&boxes).map_err(err)?;
-        changed(engine, doc, s, Vec::new(), None)
+        Ok((s.crop_pages(&boxes)?, None))
     })
     .await
 }
@@ -163,27 +138,24 @@ pub async fn pages_decorate(
     doc: DocId,
     pages: Vec<u32>,
     decor: edits_edit::Decor,
-) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.decorate_pages(&pages, decor).map_err(err)?;
-        changed(engine, doc, s, Vec::new(), None)
-    })
-    .await
+) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.decorate_pages(&pages, decor)?)).await
 }
 
 /// Takes away what `pages_decorate` added to `pages` since the last save.
 #[tauri::command]
-pub async fn pages_undecorate(app: tauri::AppHandle, doc: DocId, pages: Vec<u32>) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.undecorate_pages(&pages).map_err(err)?;
-        changed(engine, doc, s, Vec::new(), None)
-    })
-    .await
+pub async fn pages_undecorate(app: tauri::AppHandle, doc: DocId, pages: Vec<u32>) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.undecorate_pages(&pages)?)).await
 }
 
 /// Writes `pages` (in that order) as a new PDF at `path`.
 #[tauri::command]
-pub async fn pages_export(app: tauri::AppHandle, doc: DocId, pages: Vec<u32>, path: String) -> Result<String, String> {
+pub async fn pages_export(
+    app: tauri::AppHandle,
+    doc: DocId,
+    pages: Vec<u32>,
+    path: String,
+) -> Result<String, CmdError> {
     with_session(app, doc, move |_, s| {
         s.export(&pages, Path::new(&path)).map_err(|e| export_error(&path, e))?;
         Ok(path)
@@ -201,7 +173,7 @@ fn export_error(path: &str, e: edits_edit::EditError) -> String {
 }
 
 /// One part of a split: its pages and the name of its file.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Part {
     pub pages: Vec<u32>,
     pub name: String,
@@ -214,7 +186,7 @@ pub async fn pages_split(
     doc: DocId,
     parts: Vec<Part>,
     folder: String,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, CmdError> {
     with_session(app, doc, move |_, s| {
         let mut out = Vec::new();
         for p in parts {
@@ -247,28 +219,27 @@ fn free_name(folder: &Path, name: &str) -> PathBuf {
 
 /// Combines whole files, in order, into a new PDF at `target`.
 #[tauri::command]
-pub async fn merge_files(paths: Vec<String>, target: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+pub async fn merge_files(paths: Vec<String>, target: String) -> Result<String, CmdError> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, CmdError> {
         let (first, rest) = paths.split_first().ok_or("no files chosen")?;
         let mut s = Session::open(Path::new(first)).map_err(|e| describe(first, e.into()))?;
         for p in rest {
-            let at = s.page_count().map_err(err)?;
+            let at = s.page_count()?;
             s.insert_pdf(at, Path::new(p), None).map_err(|e| describe(p, e))?;
         }
-        let n = s.page_count().map_err(err)?;
+        let n = s.page_count()?;
         s.export(&(0..n).collect::<Vec<_>>(), Path::new(&target)).map_err(|e| export_error(&target, e))?;
         Ok(target)
     })
-    .await
-    .map_err(err)?
+    .await?
 }
 
 /// Writes a new PDF at `target` with one page per picture, in order.
 /// `size`: page width and height in points (turned to suit each picture),
 /// or null for pages the shape of each picture.
 #[tauri::command]
-pub async fn images_to_pdf(paths: Vec<String>, target: String, size: Option<[f32; 2]>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+pub async fn images_to_pdf(paths: Vec<String>, target: String, size: Option<[f32; 2]>) -> Result<String, CmdError> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, CmdError> {
         let mut images = Vec::new();
         for p in &paths {
             let bytes = std::fs::read(p).map_err(|e| format!("cannot read {p}: {e}"))?;
@@ -278,8 +249,7 @@ pub async fn images_to_pdf(paths: Vec<String>, target: String, size: Option<[f32
             .map_err(|e| export_error(&target, e))?;
         Ok(target)
     })
-    .await
-    .map_err(err)?
+    .await?
 }
 
 #[cfg(test)]

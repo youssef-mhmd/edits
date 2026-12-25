@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 edits-core = { workspace = true }
+edits-text = { workspace = true }
 pdfcraft-compare = { workspace = true }
 
 [lints]

@@ -15,13 +15,12 @@
 //! - comments: annotations other than links, form fields and printer marks.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::versioned::{Effect, SlotKind};
 use super::{Command, EditError, Session, deflate};
 use crate::model::is_structural;
-use crate::pdf::copy::{Options, Security};
 use crate::pdf::object::encode_text;
 use crate::pdf::{Dict, Obj, Ref};
 
@@ -130,7 +129,7 @@ fn count(rep: &mut Cleaned, g: Goes) {
 }
 
 /// Cleans object `o` as `c` says (see the module notes).
-fn clean_obj(c: &Clean, o: &mut Obj, resolve: &dyn Fn(&Obj) -> Option<Obj>, rep: &mut Cleaned) {
+pub(super) fn clean_obj(c: &Clean, o: &mut Obj, resolve: &dyn Fn(&Obj) -> Option<Obj>, rep: &mut Cleaned) {
     if let Obj::Dict(d) | Obj::Stream(d, _) = &*o
         && let Some(g) = goes(c, d)
     {
@@ -351,7 +350,7 @@ impl Session {
     pub fn properties(&self) -> DocProperties {
         let info = self.info_dict();
         let text = |k: &[u8]| self.info_text(&info, k);
-        let props = match self.props_at.and_then(|k| self.props.get(k)) {
+        let props = match self.props.current() {
             Some(p) => p.as_ref().clone(),
             None => Properties {
                 title: text(b"Title"),
@@ -373,7 +372,7 @@ impl Session {
     }
 
     /// Changes the document's properties (one undo step).
-    pub fn set_properties(&mut self, p: Properties) -> Result<(), EditError> {
+    pub fn set_properties(&mut self, p: Properties) -> Result<Effect, EditError> {
         let p = Properties {
             title: p.title.trim().to_string(),
             author: p.author.trim().to_string(),
@@ -381,20 +380,16 @@ impl Session {
             keywords: p.keywords.trim().to_string(),
         };
         if p == self.properties().props {
-            return Ok(());
+            return Ok(Effect::none());
         }
-        let from = self.props_at;
-        self.props.push(Arc::new(p));
-        self.props_at = Some(self.props.len() - 1);
-        self.push(Command::Props { from, to: self.props_at });
-        self.rebuild()?;
-        Ok(())
+        let (from, to) = self.props.push(p);
+        self.commit(Command::Version { kind: SlotKind::Props, from, to })
     }
 
     /// The information dictionary and XMP metadata for changed properties,
     /// added to `objects`. Returns the trailer's /Info when the file had none.
     pub(super) fn info_objects(&self, objects: &mut Vec<(Ref, Obj)>) -> Option<Ref> {
-        let p = self.props_at.and_then(|k| self.props.get(k))?;
+        let p = self.props.current()?;
         let mut info = self.info_dict();
         for (key, v) in
             [(&b"Title"[..], &p.title), (b"Author", &p.author), (b"Subject", &p.subject), (b"Keywords", &p.keywords)]
@@ -487,25 +482,20 @@ impl Session {
     /// Saves the document to `target` written anew without what `c` names;
     /// the session starts again from the saved file.
     pub fn save_cleaned(&mut self, target: &Path, c: &Clean) -> Result<Cleaned, EditError> {
-        // A block open for typing is never written with its hole.
-        self.drop_live();
-        self.rebuild()?;
-        if self.status().dirty || self.pages_changed() {
-            self.save(target)?;
+        match self.rewrite_to(target, super::Rewrite::Clean(c))? {
+            super::Rewritten::Cleaned(rep) => Ok(rep),
+            _ => unreachable!(),
         }
-        let mut rep = Cleaned::default();
-        let mut filter =
-            |_: Ref, o: &mut Obj, resolve: &dyn Fn(&Obj) -> Option<Obj>| clean_obj(c, o, resolve, &mut rep);
-        let mut opts = Options { security: &Security::Keep, filter: Some(&mut filter), info: !c.metadata, pack: false };
-        self.write_whole_with(Arc::new(Vec::new()), target, &mut opts)?;
-        if c.metadata && !self.info_dict().0.is_empty() {
-            rep.metadata += 1;
-        }
-        let password = self.password.clone();
-        *self = Session::open_with_password(target, &password)?;
-        self.layout_changed = true;
-        Ok(rep)
     }
+}
+
+/// True when `f` has a non-empty `/Info` dictionary in its trailer.
+pub(super) fn has_info<S: crate::pdf::Source>(f: &crate::pdf::PdfFile<S>) -> bool {
+    f.trailer
+        .get(b"Info")
+        .and_then(|o| f.resolve(o).ok())
+        .and_then(|o| o.as_dict().map(|d| !d.0.is_empty()))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

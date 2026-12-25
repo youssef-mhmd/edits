@@ -4,6 +4,7 @@
 import { loadState, saveState, type OcrOptions, type SearchOptions } from "./api";
 import type { LangSetting } from "./i18n.svelte";
 import type { Theme } from "./look";
+import type { PrintPrefs } from "./print";
 import type { ViewState } from "./viewer";
 
 export interface RecentEntry extends Partial<ViewState> {
@@ -22,6 +23,8 @@ export interface Settings {
   language: LangSetting;
   checkUpdates: boolean;
   printDpi: number;
+  /** The Print dialog's paper, sizing, comments and binding (M26). */
+  print?: PrintPrefs;
   /** Name written on annotations; empty uses the Windows user name. */
   author: string;
   /** Markup colour, red, green, blue from 0 to 1. */

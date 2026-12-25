@@ -12,8 +12,16 @@ import {
   type DocxAnswer,
   type DocxPara,
 } from "./api";
-import { normText, pickByText } from "./agentfind";
-import { AgentError, tabOf, type AgentHost, type AgentTab, type Args, type Handler } from "./agent-util";
+import {
+  AgentError,
+  errorText,
+  pickByText,
+  tabOf,
+  type AgentHost,
+  type AgentTab,
+  type Args,
+  type Handler,
+} from "./agent-util";
 
 /** What PDF editing tools answer on a Word tab. */
 export const docxRefusal = (tab: number) =>
@@ -22,7 +30,7 @@ export const docxRefusal = (tab: number) =>
 /** The Word tab `args.tab` names, and its document's engine id. */
 function docxOf(h: AgentHost, a: Args): { tab: AgentTab; doc: number } {
   const tab = tabOf(h, a);
-  if (!tab.docx || !tab.viewer) throw new AgentError(`tab ${tab.id} is not a Word document`);
+  if (tab.kind !== "docx" || !tab.viewer) throw new AgentError(`tab ${tab.id} is not a Word document`);
   return { tab, doc: tab.viewer.info.doc };
 }
 
@@ -57,7 +65,7 @@ export function docxTools(h: AgentHost): Record<string, Handler> {
     const find = str(a, "find", false);
     if (find === undefined) throw new AgentError("give `id` or `find`");
     try {
-      return pickByText(
+      return await pickByText(
         list,
         (p) => p.text,
         (p) => p.id,
@@ -66,17 +74,14 @@ export function docxTools(h: AgentHost): Record<string, Handler> {
         a.occurrence as number | undefined,
       );
     } catch (e) {
-      throw new AgentError((e as Error).message);
+      throw new AgentError(errorText(e));
     }
   }
 
   return {
     docx_paragraphs: async (a) => {
       const { doc } = docxOf(h, a);
-      const list = await docxParagraphs(doc);
-      const find = str(a, "find", false);
-      const want = find === undefined ? "" : normText(find);
-      return want ? list.filter((p) => normText(p.text).includes(want)) : list;
+      return docxParagraphs(doc, str(a, "find", false));
     },
     docx_set: async (a) => {
       const { tab, doc } = docxOf(h, a);

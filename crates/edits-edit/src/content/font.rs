@@ -310,7 +310,8 @@ impl Font {
             let mut marks = Vec::new();
             let mut blanks = Vec::new();
             for (&c, t) in &font.to_unicode {
-                if !t.is_empty() && t.chars().all(super::layout::is_mark) {
+                if !t.is_empty() && t.chars().all(|c| edits_text::script::is_mark(c, edits_text::script::MarkSet::All))
+                {
                     marks.push(c);
                 } else if !t.is_empty() && t.trim().is_empty() {
                     blanks.push(c);

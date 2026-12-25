@@ -4,6 +4,7 @@
   // palette always offers what the ribbon offers, and choosing one presses
   // that very button (after showing its ribbon tab).
   import { onMount, tick } from "svelte";
+  import { registerModal } from "./modals";
   import Icon from "./Icon.svelte";
   import { t } from "./i18n.svelte";
 
@@ -25,7 +26,18 @@
     icon: string;
     svg: string;
     hint: string;
+    /** The keys that run it, read from the end of its tooltip ("Save (Ctrl S)"). */
+    keys: string[];
     run: () => void;
+  }
+
+  const KEYS = /\s*\(((?:Ctrl|Shift|Alt)[ +][^()]+|F\d{1,2}|Esc|Del|Delete|Tab)\)\s*$/;
+
+  /** A tooltip without its keys, and the keys as caps ("Ctrl Shift +" gives three). */
+  function splitKeys(title: string): [string, string[]] {
+    const m = KEYS.exec(title);
+    if (!m) return [title, []];
+    return [title.slice(0, m.index), m[1].split(/ |\+(?=.)/).filter(Boolean)];
   }
 
   let query = $state("");
@@ -34,9 +46,15 @@
   let list: HTMLUListElement | undefined = $state();
   let cmds: Cmd[] = $state([]);
 
-  /** A button's name: its own text, else its label or tooltip. */
+  /** A button's name: its own text (samples hidden from readers left out), else its label or tooltip. */
   function nameOf(b: HTMLElement): string {
-    const own = (b.textContent ?? "").replace(/\s+/g, " ").trim();
+    let text = b.textContent ?? "";
+    if (b.querySelector("[aria-hidden=true]:not(.icon)")) {
+      const c = b.cloneNode(true) as HTMLElement;
+      for (const n of c.querySelectorAll("[aria-hidden=true]")) n.remove();
+      text = c.textContent ?? "";
+    }
+    const own = text.replace(/\s+/g, " ").trim();
     return own || b.getAttribute("aria-label") || b.getAttribute("title") || "";
   }
 
@@ -58,14 +76,16 @@
       // A command shown twice (ribbon and title bar) is offered once.
       if (seen.has(label)) return;
       seen.add(label);
+      const [hint, keys] = splitKeys(b.getAttribute("title") ?? "");
       out.push({
         id: `b${out.length}`,
         label,
         group,
-        icon: "",
-        svg: iconOf(b),
-        hint:
-          b.getAttribute("title") && b.getAttribute("title") !== label ? (b.getAttribute("title") ?? "") : "",
+        // A button may name its icon (a colour button's sample is no icon).
+        icon: b.dataset.icon ?? "",
+        svg: b.dataset.icon ? "" : iconOf(b),
+        hint: hint && hint !== label ? hint : "",
+        keys,
         run: () =>
           void (async () => {
             if (before) await before();
@@ -85,6 +105,12 @@
         if (b.classList.contains("swatch")) continue;
         add(b, tabName(tab), show);
       }
+    }
+    // Organising pages: the page grid's own ribbon, while it is shown.
+    const org = document.querySelector<HTMLElement>(".oribbon .panel");
+    if (org?.offsetParent) {
+      const name = document.querySelector(".rtab.contextual")?.textContent?.trim() ?? "";
+      for (const b of org.querySelectorAll<HTMLButtonElement>("button")) add(b, name);
     }
     for (const b of document.querySelectorAll<HTMLButtonElement>(
       "header button[title], header button[aria-label]",
@@ -147,8 +173,9 @@
   }
 
   onMount(() => {
-    cmds = [...collect(), ...extras.map((x) => ({ ...x, svg: "", hint: "" }))];
+    cmds = [...collect(), ...extras.map((x) => ({ ...x, svg: "", hint: "", keys: [] }))];
     input?.focus();
+    return registerModal("palette");
   });
 </script>
 
@@ -192,6 +219,11 @@
             {/if}
           </span>
           <span class="name" dir="auto">{c.label}</span>
+          {#if c.keys.length}
+            <span class="keys" dir="ltr">
+              {#each c.keys as k, n (n)}<kbd>{k}</kbd>{/each}
+            </span>
+          {/if}
           <span class="group" dir="auto">{c.group}</span>
         </li>
       {/each}
@@ -218,7 +250,7 @@
     width: min(560px, calc(100vw - 32px));
     max-height: min(480px, calc(100vh - 120px));
     transform: translateX(-50%);
-    background: var(--bar);
+    background: var(--raised);
     color: var(--text);
     border: 1px solid var(--edge);
     border-radius: var(--r-panel);
@@ -261,7 +293,7 @@
   }
   ul {
     margin: 0;
-    padding: 4px;
+    padding: 4px 4px 8px;
     list-style: none;
     overflow-y: auto;
   }
@@ -294,9 +326,24 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .keys {
+    display: flex;
+    gap: 4px;
+    flex: none;
+  }
+  .keys kbd {
+    min-width: 20px;
+    padding: 1px 4px;
+    color: var(--text-2);
+    background: var(--kbd);
+    text-align: center;
+  }
   .group {
+    flex: none;
+    min-width: 72px;
     color: var(--muted);
     font-size: 12px;
+    text-align: end;
   }
   .none {
     margin: 0;

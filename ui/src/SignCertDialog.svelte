@@ -25,8 +25,8 @@
     pictures: string[];
     /** Pause the dialog so the user can drag a box on a page. */
     ondraw: (draft: CertDraft) => void;
-    /** Sign and save; resolves with an error message, or null. */
-    onapply: (req: SignCertRequest) => Promise<string | null>;
+    /** Sign and save; rejects with what went wrong. */
+    onapply: (req: SignCertRequest) => Promise<void>;
     onclose: () => void;
   }
 
@@ -47,8 +47,6 @@
   // svelte-ignore state_referenced_locally
   let location = $state(draft.location);
   let showPw = $state(false);
-  let busy = $state(false);
-  let error = $state("");
 
   const boxReady = $derived(draft.page !== null && draft.rect !== null);
   const canOk = $derived(
@@ -78,9 +76,7 @@
     if (typeof picked === "string") certPath = picked;
   }
 
-  async function ok() {
-    busy = true;
-    error = "";
+  function ok() {
     const req: SignCertRequest = {
       cert_path: certPath.trim(),
       password,
@@ -91,22 +87,11 @@
       location: location.trim() || null,
       graphic_data: mode !== "invisible" ? picture : null,
     };
-    const e = await onapply(req);
-    busy = false;
-    if (e) error = e;
-    else onclose();
+    return onapply(req);
   }
 </script>
 
-<Dialog
-  title={t("csig.title")}
-  ok={t("csig.ok")}
-  {canOk}
-  {busy}
-  {error}
-  onok={() => void ok()}
-  oncancel={onclose}
->
+<Dialog title={t("csig.title")} ok={t("csig.ok")} {canOk} onok={ok} oncancel={onclose}>
   <div class="row">
     <label for="sig-cert-path">{t("csig.certFile")}</label>
     <div class="file-pick">

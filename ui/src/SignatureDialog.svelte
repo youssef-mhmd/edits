@@ -234,12 +234,30 @@
 </Dialog>
 
 <style>
+  /* A segmented control, as in Settings. */
   .tabs {
     display: flex;
     gap: 4px;
+    padding: 3px;
+    border-radius: var(--r-panel);
+    background: var(--hover);
   }
-  .tabs button.on {
-    background: var(--selected);
+  :global(.dlg) .tabs button {
+    flex: 1;
+    min-height: 30px;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+  }
+  :global(.dlg) .tabs button:hover:not(:disabled) {
+    background: transparent;
+    color: var(--text);
+  }
+  :global(.dlg) .tabs button.on {
+    background: var(--raised);
+    color: var(--accent-text);
+    font-weight: 700;
+    box-shadow: 0 0 0 1px var(--edge);
   }
   canvas {
     width: 100%;

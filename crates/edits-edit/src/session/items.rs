@@ -445,9 +445,9 @@ pub(super) struct Drawn {
     pub images: Vec<(String, u32)>,
 }
 
-/// Lays out `items` for drawing.
+/// Lays out `items` for drawing as a self-contained `q\n...\nQ\n` stream.
 pub(super) fn draw(items: &[Item]) -> Drawn {
-    let mut d = Drawn { parts: Vec::new(), ops: vec![Some("Q\nq\n".into())], images: Vec::new() };
+    let mut d = Drawn { parts: Vec::new(), ops: vec![Some("q\n".into())], images: Vec::new() };
     let text = |d: &mut Drawn, blocks: Vec<Block>| {
         d.parts.push(blocks);
         d.ops.push(None);
@@ -578,9 +578,14 @@ pub(super) fn draw(items: &[Item]) -> Drawn {
 pub(super) const FONT_RES: &str = "EditsT";
 
 impl Session {
-    /// Writes the items of the pages in `pages` (where each page dictionary
-    /// is in `out.objects`, and its items) into those pages.
-    pub(super) fn draw_items(&self, pages: &[(usize, Arc<Vec<Item>>)], out: &mut Out) {
+    /// Writes the items of the pages in `pages` (index into `writers`, and its
+    /// items) into those pages' [`PageWriter`]s.
+    pub(super) fn draw_items(
+        &self,
+        pages: &[(usize, Arc<Vec<Item>>)],
+        writers: &mut [(Ref, super::page_writer::PageWriter)],
+        out: &mut Out,
+    ) {
         let drawn: Vec<Drawn> = pages.iter().map(|(_, items)| draw(items)).collect();
         let owned: Vec<Vec<edits_text::BlockRef>> =
             drawn.iter().flat_map(|d| d.parts.iter()).map(|p| block_refs(p)).collect();
@@ -589,9 +594,6 @@ impl Session {
         let fonts: Vec<(String, Ref)> =
             fonts.iter().map(|(name, f)| (name.clone(), font_objects(f, true, &mut |o| out.add(o)))).collect();
         let mut texts = texts.into_iter();
-        let mut open = Dict::default();
-        open.set(b"EditsOpen", Obj::Bool(true));
-        let open = out.add(Obj::Stream(open, b"q\n".to_vec()));
         let mut image_refs: HashMap<u32, Ref> = HashMap::new();
         for ((at, items), d) in pages.iter().zip(&drawn) {
             let mut content = String::new();
@@ -619,37 +621,20 @@ impl Session {
                 xobjects.push((name.clone(), r));
             }
             let json = serde_json::to_string(items.as_ref()).unwrap_or_default();
-            let Obj::Dict(dict) = &mut out.objects[*at].1 else { continue };
-            let mut contents = vec![Obj::Ref(open)];
-            match dict.get(b"Contents") {
-                Some(Obj::Array(a)) => contents.extend(a.iter().cloned()),
-                Some(c @ Obj::Ref(_)) => contents.push(c.clone()),
-                _ => {}
+            let pw = &mut writers[*at].1;
+            pw.append_overlay(stream);
+            for (name, r) in &fonts {
+                pw.add_font(name.as_bytes(), *r);
             }
-            contents.push(Obj::Ref(stream));
-            dict.set(b"Contents", Obj::Array(contents));
-            let mut res = dict.get(b"Resources").and_then(Obj::as_dict).cloned().unwrap_or_default();
-            if !fonts.is_empty() {
-                let mut fd = res.get(b"Font").and_then(Obj::as_dict).cloned().unwrap_or_default();
-                for (name, r) in &fonts {
-                    fd.set(name.as_bytes(), Obj::Ref(*r));
-                }
-                res.set(b"Font", Obj::Dict(fd));
+            for (name, r) in xobjects {
+                pw.add_xobject(name.into_bytes(), r);
             }
-            if !xobjects.is_empty() {
-                let mut xd = res.get(b"XObject").and_then(Obj::as_dict).cloned().unwrap_or_default();
-                for (name, r) in xobjects {
-                    xd.set(name.as_bytes(), Obj::Ref(r));
-                }
-                res.set(b"XObject", Obj::Dict(xd));
-            }
-            dict.set(b"Resources", Obj::Dict(res));
             let mut edits = Dict::default();
             edits.set(b"LastModified", Obj::Str(crate::model::pdf_date_now().into_bytes()));
             edits.set(b"Private", Obj::Str(json.into_bytes()));
-            let mut piece = dict.get(b"PieceInfo").and_then(Obj::as_dict).cloned().unwrap_or_default();
+            let mut piece = pw.dict().get(b"PieceInfo").and_then(Obj::as_dict).cloned().unwrap_or_default();
             piece.set(b"Edits", Obj::Dict(edits));
-            dict.set(b"PieceInfo", Obj::Dict(piece));
+            pw.dict_mut().set(b"PieceInfo", Obj::Dict(piece));
         }
     }
 
@@ -657,8 +642,8 @@ impl Session {
     /// those saved in the file by edits.
     pub fn items(&mut self, index: u32) -> Vec<Item> {
         let Some(slot) = self.order().get(index as usize).cloned() else { return Vec::new() };
-        if let Some(k) = slot.items {
-            return self.item_lists.get(k as usize).map(|l| l.as_ref().clone()).unwrap_or_default();
+        if let Some(k) = slot.layers.items {
+            return self.layers.items.clone_at(Some(k));
         }
         self.saved_items(&slot.src).unwrap_or_default()
     }
@@ -692,7 +677,7 @@ impl Session {
 
     /// Replaces the items on the page at `index` (one undo step). Ids of
     /// new items (0) are given here; boxes are fitted to their text.
-    pub fn set_items(&mut self, index: u32, mut items: Vec<Item>) -> Result<Vec<Item>, EditError> {
+    pub fn set_items(&mut self, index: u32, mut items: Vec<Item>) -> Result<(Vec<Item>, super::Effect), EditError> {
         self.checked(&[index])?;
         // Pictures and saved items are known before the list changes.
         let _ = self.items(index);
@@ -706,11 +691,8 @@ impl Session {
             }
             it.fit();
         }
-        self.item_lists.push(Arc::new(items.clone()));
-        let mut order = self.order().to_vec();
-        order[index as usize].items = Some(self.item_lists.len() as u32 - 1);
-        self.set_order(order)?;
-        Ok(items)
+        let eff = self.set_layer(index, items.clone())?;
+        Ok((items, eff))
     }
 
     /// The margins the document was made with (left, top, right, bottom,
@@ -915,21 +897,19 @@ mod tests {
                 kind: ItemKind::Table(TableItem::default()),
             },
         ];
-        let set = s.set_items(1, items).unwrap();
+        let (set, eff) = s.set_items(1, items).unwrap();
         assert!(set.iter().all(|i| i.id > 0), "ids given");
         assert!(set[0].rect[3] - set[0].rect[1] > 10.0, "the text box grew to fit");
         let ItemKind::Table(t) = &set[4].kind else { panic!() };
         assert_eq!((set[4].rect[2] - set[4].rect[0]), t.widths.iter().sum::<f32>(), "a table is its columns wide");
-        assert!(!s.take_layout_changed(), "content only");
-        assert_eq!(s.take_redraw(), vec![1]);
+        assert!(!eff.layout, "content only");
+        assert_eq!(eff.redraw, vec![1]);
 
         let mut bytes = std::fs::read(&path).unwrap();
         bytes.extend_from_slice(&s.tail().unwrap());
         let (streams, d) = page_content(bytes, 1);
         let items_stream = streams.last().unwrap();
-        assert!(
-            items_stream.starts_with("Q\nq\n") && items_stream.contains(" c\n") && items_stream.contains("/EditsIm")
-        );
+        assert!(items_stream.starts_with("q\n") && items_stream.contains(" c\n") && items_stream.contains("/EditsIm"));
         assert!(items_stream.contains("/EditsT") && items_stream.contains(" re\n"), "text and table");
         assert!(d.get(b"PieceInfo").is_some());
 
@@ -952,15 +932,71 @@ mod tests {
         let ours: Vec<&String> = streams.iter().filter(|c| c.contains("/EditsT")).collect();
         assert_eq!(ours.len(), 1, "one items stream");
         assert!(!ours[0].contains("/EditsIm"), "the removed picture is gone");
-        let opens = streams.iter().filter(|c| c.trim() == "q").count();
-        let closes = streams.iter().filter(|c| c.starts_with("Q\nq\n")).count();
+        let opens: usize = streams.iter().map(|c| c.split_whitespace().filter(|t| *t == "q").count()).sum();
+        let closes: usize = streams.iter().map(|c| c.split_whitespace().filter(|t| *t == "Q").count()).sum();
         assert_eq!(opens, closes, "q and Q stay balanced");
 
         // Undo is a content change too.
-        s.undo().unwrap();
-        assert!(!s.take_layout_changed());
-        assert_eq!(s.take_redraw(), vec![1]);
+        let eff = s.undo().unwrap();
+        assert!(!eff.layout);
+        assert_eq!(eff.redraw, vec![1]);
         assert_eq!(s.items(1).len(), 5);
+    }
+
+    #[test]
+    fn strip_saved_balances_both_legacy_and_new_items_streams() {
+        let build_pdf = |streams: &[(&str, &str)]| -> Vec<u8> {
+            let mut objs: Vec<String> =
+                vec!["<< /Type /Catalog /Pages 2 0 R >>".into(), "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()];
+            let refs: Vec<String> = (0..streams.len()).map(|i| format!("{} 0 R", 4 + i)).collect();
+            objs.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [{}] >>",
+                refs.join(" ")
+            ));
+            for (extra, body) in streams {
+                objs.push(format!("<< {extra} /Length {} >>\nstream\n{body}\nendstream", body.len()));
+            }
+            let mut out = b"%PDF-1.7\n".to_vec();
+            let mut offsets = Vec::new();
+            for (i, o) in objs.iter().enumerate() {
+                offsets.push(out.len());
+                out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+            }
+            let xref = out.len();
+            out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+            for o in offsets {
+                out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+            }
+            out.extend_from_slice(
+                format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes(),
+            );
+            out
+        };
+
+        // 1. Legacy PDF: [EditsOpen("q\n"), orig, EditsItems("Q\nq\n...Q\n")]
+        let legacy = PdfFile::open(build_pdf(&[
+            ("/EditsOpen true", "q\n"),
+            ("", "BT ET\n"),
+            ("/EditsItems true", "Q\nq\n0 0 10 10 re f\nQ\n"),
+        ]))
+        .unwrap();
+        let mut d = super::super::pages::page_dict(&legacy, legacy.pages().unwrap()[0]).unwrap();
+        strip_saved(&legacy, &mut d);
+        let kept = d.get(b"Contents").and_then(Obj::as_array).unwrap();
+        assert_eq!(kept.len(), 1, "legacy EditsOpen + EditsItems both stripped");
+
+        // 2. New Plan-06 PDF: [q\n, orig, Q\n, EditsItems("q\n...Q\n")]
+        let modern = PdfFile::open(build_pdf(&[
+            ("", "q\n"),
+            ("", "BT ET\n"),
+            ("", "Q\n"),
+            ("/EditsItems true", "q\n0 0 10 10 re f\nQ\n"),
+        ]))
+        .unwrap();
+        let mut d2 = super::super::pages::page_dict(&modern, modern.pages().unwrap()[0]).unwrap();
+        strip_saved(&modern, &mut d2);
+        let kept2 = d2.get(b"Contents").and_then(Obj::as_array).unwrap();
+        assert_eq!(kept2.len(), 3, "modern PDF drops only EditsItems, leaving balanced [q, orig, Q]");
     }
 
     #[test]

@@ -1,0 +1,45 @@
+[
+  {"copy": ["corpus/files/print/numbered.pdf", "numbered.pdf"]},
+  {"call": "open", "args": {"path": "numbered.pdf"}, "save": "n", "expect": {"json": {"pages": 12}}},
+
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "booklet.pdf", "layout": "booklet"}, "save": "b",
+   "expect": {"json": {"sheets": 6}}},
+  {"assert": "same(saved.b.sheet_list[0].pages, [12, 1]) && same(saved.b.sheet_list[1].pages, [2, 11])", "label": "a left-bound booklet pairs 12 with 1, then 2 with 11"},
+  {"assert": "saved.b.sheet_list.every((s) => s.width > s.height)", "label": "booklet sheets are landscape"},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "booklet-r.pdf", "layout": "booklet", "binding": "right"}, "save": "br"},
+  {"assert": "same(saved.br.sheet_list[0].pages, [1, 12])", "label": "a right-bound booklet puts page 1 on the left of the first side"},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "front.pdf", "layout": "booklet", "subset": "front"},
+   "expect": {"json": {"sheets": 3}}},
+
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "four.pdf", "layout": "multiple", "per_sheet": 4, "paper": "letter", "pages": [1, 2, 3, 4, 5, 6]}, "save": "m",
+   "expect": {"json": {"sheets": 2}}},
+  {"assert": "same(saved.m.sheet_list[0].pages, [1, 2, 3, 4]) && saved.m.sheet_list[0].width === 612", "label": "four per sheet on Letter, in order"},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "grid.pdf", "layout": "multiple", "cols": 3, "rows": 1, "orientation": "landscape"},
+   "expect": {"json": {"sheets": 4}}},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "poster.pdf", "layout": "poster", "scale": 200, "pages": [1]}, "save": "p"},
+  {"assert": "saved.p.sheets >= 4 && saved.p.sheet_list.every((s) => same(s.pages, [1]))", "label": "a poster tiles page 1 over four sheets or more"},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "half.pdf", "size": "custom", "scale": 50, "paper_size": [400, 600]},
+   "expect": {"json": {"sheets": 12}}},
+
+  {"call": "open", "args": {"path": "booklet.pdf"}, "save": "bo", "expect": {"json": {"pages": 6}}},
+  {"call": "page_text", "args": {"tab": "${bo.tab}", "page": 1}, "expect": {"json": {"$contains": "Page 12"}}},
+  {"call": "close", "args": {"tab": "${bo.tab}"}},
+
+  {"call": "annotate", "args": {"tab": "${n.tab}", "page": 1, "kind": "freetext", "rect": [72, 600, 400, 640], "contents": "Unsaved note on page one"}},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "fit.pdf", "pages": [1], "content": "document-and-markups"}},
+  {"call": "open", "args": {"path": "fit.pdf"}, "save": "f"},
+  {"call": "page_text", "args": {"tab": "${f.tab}", "page": 1}, "expect": {"json": {"$contains": "Unsaved note"}}},
+  {"call": "close", "args": {"tab": "${f.tab}"}},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "plain.pdf", "pages": [1], "content": "document"}},
+  {"call": "open", "args": {"path": "plain.pdf"}, "save": "pl"},
+  {"call": "page_text", "args": {"tab": "${pl.tab}", "page": 1}, "expect": {"json": {"$lacks": "Unsaved note"}}},
+  {"call": "close", "args": {"tab": "${pl.tab}"}},
+
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "booklet.pdf", "layout": "booklet"}, "expect": {"error": "overwrite"}},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "booklet.pdf", "layout": "booklet", "overwrite": true}, "expect": {"json": {"sheets": 6}}},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "x.pdf", "layout": "spiral"}, "expect": {"error": "layout"}},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "x.pdf", "size": "custom", "scale": 0}, "expect": {"error": "scale"}},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "x.pdf", "layout": "multiple", "cols": 3}, "expect": {"error": "cols"}},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "x.txt"}, "expect": {"error": ".pdf"}},
+  {"call": "print_layout", "args": {"tab": "${n.tab}", "path": "x.pdf", "pages": [40]}, "expect": {"error": "out of range"}}
+]

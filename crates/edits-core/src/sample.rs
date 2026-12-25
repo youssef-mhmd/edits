@@ -27,22 +27,20 @@ pub struct LineLook {
 pub fn look(engine: &Engine, doc: DocId, page: u32, size: PageSize, bbox: [f32; 4]) -> Result<LineLook, EngineError> {
     let h_pt = (bbox[3] - bbox[1]).abs().max(1.0);
     let m = 0.6 * h_pt;
-    let f = engine.to_fractions(
-        doc,
-        page,
-        vec![[bbox[0] - m, bbox[1] - m], [bbox[2] + m, bbox[3] + m], [bbox[0], bbox[1]], [bbox[2], bbox[3]]],
-    )?;
+    let map = engine.page_map(doc, page)?;
+    let outer = map.rect_to_frac([bbox[0] - m, bbox[1] - m, bbox[2] + m, bbox[3] + m]);
+    let inner = map.rect_to_frac(bbox);
     let scale = (40.0 / h_pt).clamp(0.5, 8.0);
     let (pw, ph) = ((size.w * scale).round().max(1.0) as u32, (size.h * scale).round().max(1.0) as u32);
     let px = |v: f32, side: u32| (v.clamp(0.0, 1.0) * side as f32) as u32;
-    let (x0, x1) = (px(f[0][0].min(f[1][0]), pw), px(f[0][0].max(f[1][0]), pw));
-    let (y0, y1) = (px(f[0][1].min(f[1][1]), ph), px(f[0][1].max(f[1][1]), ph));
+    let (x0, x1) = (px(outer[0], pw), px(outer[2], pw));
+    let (y0, y1) = (px(outer[1], ph), px(outer[3], ph));
     let (w, h) = ((x1 - x0).clamp(1, crate::MAX_TILE_SIDE), (y1 - y0).clamp(1, crate::MAX_TILE_SIDE));
     let tile = engine.render(RenderSpec { doc, page, page_w: pw, page_h: ph, x: x0, y: y0, w, h, rotation: 0 }, 0)?;
-    let ix0 = px(f[2][0].min(f[3][0]), pw).saturating_sub(x0).min(tile.w);
-    let ix1 = px(f[2][0].max(f[3][0]), pw).saturating_sub(x0).min(tile.w);
-    let iy0 = px(f[2][1].min(f[3][1]), ph).saturating_sub(y0).min(tile.h);
-    let iy1 = px(f[2][1].max(f[3][1]), ph).saturating_sub(y0).min(tile.h);
+    let ix0 = px(inner[0], pw).saturating_sub(x0).min(tile.w);
+    let ix1 = px(inner[2], pw).saturating_sub(x0).min(tile.w);
+    let iy0 = px(inner[1], ph).saturating_sub(y0).min(tile.h);
+    let iy1 = px(inner[3], ph).saturating_sub(y0).min(tile.h);
     let at = |x: u32, y: u32| {
         let i = ((y * tile.w + x) * 4) as usize;
         tile.rgba.get(i..i + 3).map(|p| [p[0], p[1], p[2]]).unwrap_or([255; 3])
@@ -139,21 +137,15 @@ pub fn look(engine: &Engine, doc: DocId, page: u32, size: PageSize, bbox: [f32; 
     }
     above.sort_unstable();
     let tall_px = above.get(above.len() * 95 / 100).copied().unwrap_or(base_row.saturating_sub(top));
-    let u = engine.to_user_space(
-        doc,
-        page,
-        vec![
-            to_user(left, bottom),
-            to_user(right, top),
-            to_user(left, base_row),
-            to_user(left, base_row.saturating_sub(tall_px)),
-        ],
-    )?;
+    let u0 = map.to_user(to_user(left, bottom));
+    let u1 = map.to_user(to_user(right, top));
+    let u2 = map.to_user(to_user(left, base_row));
+    let u3 = map.to_user(to_user(left, base_row.saturating_sub(tall_px)));
     Ok(LineLook {
         paper: colour(paper),
         ink: colour(ink),
-        ink_box: [u[0][0].min(u[1][0]), u[0][1].min(u[1][1]), u[0][0].max(u[1][0]), u[0][1].max(u[1][1])],
-        baseline: u[2][1],
-        tall: (u[3][1] - u[2][1]).abs(),
+        ink_box: [u0[0].min(u1[0]), u0[1].min(u1[1]), u0[0].max(u1[0]), u0[1].max(u1[1])],
+        baseline: u2[1],
+        tall: (u3[1] - u2[1]).abs(),
     })
 }

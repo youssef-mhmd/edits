@@ -1,0 +1,101 @@
+[
+  {
+    "eval": "window.__seg = (label) => [...document.querySelectorAll('.dlg .seg label')].find((l) => l.textContent.trim() === label); __viewer.goToPage(0);",
+    "wait": 1200
+  },
+  {
+    "key": "p",
+    "code": "KeyP",
+    "ctrl": true,
+    "vk": 80,
+    "wait": 1500,
+    "log": "[!!document.querySelector('#print-title'), !!document.querySelector('.dlg canvas.sheet'), document.querySelector('.dlg .count')?.textContent]",
+    "expect": [true, true, "Sheet 1 of 12"],
+    "shot": "print-1-fit"
+  },
+  {
+    "eval": "__seg('Booklet').querySelector('input').click()",
+    "wait": 1200,
+    "log": "[document.querySelector('.dlg .count')?.textContent, document.querySelector('.dlg canvas.sheet').width > document.querySelector('.dlg canvas.sheet').height]",
+    "expect": ["Sheet 1 of 6", true],
+    "shot": "print-2-booklet"
+  },
+  {
+    "eval": "document.querySelector('.dlg .nav button:last-of-type').click()",
+    "wait": 600,
+    "log": "document.querySelector('.dlg .count')?.textContent",
+    "expect": "Sheet 2 of 6"
+  },
+  {
+    "eval": "(() => { __seg('Multiple').querySelector('input').click(); })()",
+    "wait": 300
+  },
+  {
+    "eval": "(() => { const s = [...document.querySelectorAll('.dlg select')][0]; s.value = '4'; s.dispatchEvent(new Event('change', { bubbles: true })); })()",
+    "wait": 1200,
+    "log": "document.querySelector('.dlg .count')?.textContent",
+    "expect": "Sheet 1 of 3",
+    "shot": "print-3-four"
+  },
+  {
+    "eval": "(() => { __seg('Poster').querySelector('input').click(); })()",
+    "wait": 1500,
+    "log": "/^Sheet 1 of \\d+$/.test(document.querySelector('.dlg .count')?.textContent ?? '') && Number(document.querySelector('.dlg .count').textContent.split(' of ')[1]) >= 48",
+    "expect": true
+  },
+  {
+    "eval": "(() => { __seg('Size').querySelector('input').click(); const i = document.querySelector('.dlg input[type=text]'); i.focus(); i.value = '2-5'; i.dispatchEvent(new Event('input', { bubbles: true })); })()",
+    "wait": 1200,
+    "log": "document.querySelector('.dlg .count')?.textContent",
+    "expect": "Sheet 1 of 4"
+  },
+  {
+    "eval": "(() => { __seg('Multiple').querySelector('input').click(); window.print = () => { const r = document.getElementById('print-root'); window.__printed = [r.querySelectorAll('.sheet img').length, ['595.28pt', '612pt'].includes(r.querySelector('.sheet')?.style.width), (document.getElementById('print-pages')?.textContent ?? '').includes('size:')]; }; })()",
+    "wait": 1200
+  },
+  {
+    "eval": "document.querySelector('.dlg .primary').click()",
+    "wait": 3000,
+    "log": "[window.__printed, !!document.querySelector('#print-title')]",
+    "expect": [[1, true, true], false]
+  },
+  {
+    "eval": "window.dispatchEvent(new Event('afterprint'))",
+    "wait": 200,
+    "log": "[document.querySelectorAll('#print-root img').length, !!document.getElementById('print-pages')]",
+    "expect": [0, false]
+  },
+  {
+    "key": ",",
+    "code": "Comma",
+    "ctrl": true,
+    "vk": 188,
+    "wait": 300
+  },
+  {
+    "eval": "document.querySelector('input[type=radio][value=ar]').click()",
+    "wait": 200
+  },
+  {
+    "eval": "document.querySelector('.dialog .actions button').click()",
+    "wait": 400
+  },
+  {
+    "key": "p",
+    "code": "KeyP",
+    "ctrl": true,
+    "vk": 80,
+    "wait": 1500,
+    "log": "[document.documentElement.dir, /[\\u0600-\\u06FF]/.test(document.querySelector('.dlg .count')?.textContent ?? ''), document.querySelector('.dlg select:last-of-type') !== null]",
+    "expect": ["rtl", true, true],
+    "shot": "print-4-ar"
+  },
+  {
+    "key": "Escape",
+    "code": "Escape",
+    "vk": 27,
+    "wait": 300,
+    "log": "!!document.querySelector('#print-title')",
+    "expect": false
+  }
+]

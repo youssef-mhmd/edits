@@ -72,7 +72,13 @@
   --accent: #7f95f2;
   --accent-text: #a3b3f7;
   --accent-soft: rgb(127 149 242 / 0.16);
-  --primary-hover: #93a6f5;
+  /* Primary buttons: cobalt with white text in both themes (#4466f5 is
+     4.6:1 with white). */
+  --primary: #4466f5;
+  --primary-hover: #5677f7;
+  --primary-text: #ffffff;
+  /* Field outlines: 3:1 against the surfaces fields sit on (WCAG 1.4.11). */
+  --field-border: #75716a;
   --control: #262523;
   --control-hover: #302e2b;
   --border: #3d3a36;
@@ -103,9 +109,8 @@
   --close-hover: #c42b1c;
   --guide: #ff3d9a;
   --page-edit: rgb(255 255 255 / 0.96);
-  --pdf-badge: #e0262b;
-  --doc-badge: #2b4ee6;
-  --format: #c084fc;
+  --badge-bg: #34322e;
+  --badge-text: #d6d3cc;
   --hue-blue: #6aa8ff;
   --hue-green: #4ade80;
   --hue-orange: #fb923c;
@@ -144,12 +149,16 @@
   --tab-hover: rgb(20 26 51 / 0.055);
   --text: #141a33;
   --text-2: #4a5068;
-  --muted: #767b8e;
+  /* 4.5:1 or more on --bg, --bar and --raised. */
+  --muted: #686d80;
   --hover: rgb(20 26 51 / 0.055);
   --accent: #2b4ee6;
   --accent-text: #1f37c2;
   --accent-soft: #e7ecfd;
+  --primary: #2b4ee6;
   --primary-hover: #1f37c2;
+  --primary-text: #ffffff;
+  --field-border: #8c877d;
   --control: #ffffff;
   --control-hover: #f3f1ec;
   --border: #dcd7cd;
@@ -180,9 +189,8 @@
   --close-hover: #c42b1c;
   --guide: #e0007a;
   --page-edit: rgb(255 255 255 / 0.96);
-  --pdf-badge: #e0262b;
-  --doc-badge: #2b4ee6;
-  --format: #8a3ffc;
+  --badge-bg: #e9e6df;
+  --badge-text: #4a5068;
   --hue-blue: #2563eb;
   --hue-green: #16a34a;
   --hue-orange: #ea580c;
@@ -191,7 +199,7 @@
   --hue-teal: #0d9488;
   --hue-yellow: #d97706;
   --press: rgb(20 26 51 / 0.09);
-  --canvas: #edeae4;
+  --canvas: #e6e2da;
   --page-edge: rgb(20 26 51 / 0.07);
   color-scheme: light;
 }
@@ -785,8 +793,8 @@ body,
   gap: 4px;
 }
 
-/* Printing (print.ts): only the prepared page images are printed, each
-   scaled to fit one sheet. */
+/* Printing (print.ts): only the prepared images are printed: laid-out
+   sheets on their own paper, or pages scaled to fit one sheet. */
 #print-root {
   display: none;
 }
@@ -823,6 +831,18 @@ body,
 
   #print-root > div:last-child {
     break-after: auto;
+  }
+
+  /* A laid-out sheet (M26) is its paper's size, set inline with its named @page. */
+  #print-root > div.sheet {
+    display: block;
+  }
+
+  #print-root > div.sheet img {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
   }
 
   #print-root img {
@@ -1057,21 +1077,21 @@ body,
 }
 
 /* The single-line ribbon (Ctrl+F1, or double-click a ribbon tab), and a
-   ribbon too narrow for its labels (ribbonfit.ts): buttons with an icon show
-   only the icon; their names stay for tooltips, screen readers and the
-   command palette. */
+   group folded because the ribbon is too narrow for its labels
+   (ribbonfit.ts, `.fold`): buttons with an icon show only the icon; their
+   names stay for tooltips, screen readers and the command palette. */
 html.ribbon-single .ctxbar {
   min-height: 36px !important;
   padding: 2px 4px !important;
   row-gap: 2px !important;
 }
-.ctxbar.fit1 .lbl,
+.ctxbar .fold .lbl,
 html.ribbon-single .ctxbar .gname,
 .ctxbar.fitn .gname {
   display: none;
 }
 html.ribbon-single .ctxbar button[data-ic]:not(.primary),
-.ctxbar.fit2 button[data-ic]:not(.primary) {
+.ctxbar .fold button[data-ic]:not(.primary) {
   font-size: 0 !important;
   gap: 0 !important;
   min-width: 32px;
@@ -1101,6 +1121,16 @@ html.ribbon-single .ctxbar button[data-ic] > .icon :where(svg) {
   border-radius: var(--r-control);
   padding: 4px 8px;
 }
+:where(
+  select,
+  textarea,
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"])
+) {
+  border-color: var(--field-border);
+}
+:where(input[type="checkbox"], input[type="radio"], input[type="range"]) {
+  accent-color: var(--primary);
+}
 :where(button) {
   cursor: pointer;
   transition:
@@ -1119,12 +1149,212 @@ html.ribbon-single .ctxbar button[data-ic] > .icon :where(svg) {
 /* Primary buttons anywhere (components may style theirs further). */
 :where(button.primary) {
   padding: 8px 16px;
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-text);
   font-weight: 600;
+}
+:where(button.primary:disabled) {
+  background: var(--control);
+  border-color: var(--border);
+  color: var(--muted);
+  opacity: 1;
 }
 :where(button.primary):hover:not(:disabled) {
   background: var(--primary-hover);
   border-color: var(--primary-hover);
+}
+
+/* The ribbon (the document's and the writer's): tab names, then the chosen
+   tab's commands in named groups on one bar. Zero specificity, after the
+   controls, so components add only what is their own. */
+:where(.ribbon) {
+  background: var(--bar);
+  padding: 0 14px;
+  border-bottom: 1px solid var(--edge);
+}
+:where(.rtabs) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+}
+:where(.rtab) {
+  position: relative;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-2);
+  transition: color var(--dur-fast) var(--ease);
+}
+:where(.rtab:hover:not(:disabled)) {
+  background: transparent;
+  color: var(--text);
+}
+:where(.rtab.on) {
+  color: var(--text);
+  font-weight: 700;
+}
+:where(.rtab)::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+  transform: translateX(-50%);
+  transition: width var(--dur) var(--ease);
+}
+:where(.rtab.on)::after {
+  width: calc(100% - 20px);
+}
+/* A tab that comes and goes with what is chosen (Format): a cobalt label on
+   a quiet chip, in the one strong colour. */
+:where(.rtab.contextual) {
+  margin-inline-start: 4px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-radius: var(--r-control) var(--r-control) 0 0;
+}
+:where(.rtab.contextual:hover:not(:disabled)) {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+:where(.ctxbar) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 46px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line-soft);
+  white-space: nowrap;
+}
+:where(.ctxbar[hidden]) {
+  display: none;
+}
+:where(.ctxbar > .panel) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+:where(.ctxbar > .panel[hidden]) {
+  display: none;
+}
+/* Only when the reader changes tab: an animation as a document opens
+   delays its first pages. */
+:where(.ctxbar.switched > .panel) {
+  animation: ribbon-panel-in var(--dur) var(--ease);
+}
+@keyframes ribbon-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+/* A run of commands with its name under it. The names fold away last when
+   the ribbon is narrow (ribbonfit.ts), and in the single-line ribbon. Every
+   group is as tall as a two-row stack, so the ribbon keeps its height from
+   tab to tab. */
+:where(.ctxbar .grp) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+:where(.ctxbar .cmds) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-height: 50px;
+}
+:where(.ctxbar .gname) {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--muted);
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* Arabic letters read small at 11 px. */
+:where(html[lang="ar"] .ctxbar .gname) {
+  font-size: 12px;
+}
+:where(.ctxbar .sep) {
+  flex: none;
+  width: 1px;
+  height: 44px;
+  margin-inline: 6px;
+  background: var(--line-soft);
+}
+:where(.ctxbar.fitn .sep) {
+  height: 26px;
+}
+/* Flat ribbon buttons: no frame until pointed at. */
+:where(.ctxbar button:not(.primary, .swatch)) {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  border-color: transparent;
+  background: transparent;
+  border-radius: 7px;
+  color: var(--text-2);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+:where(.ctxbar button:not(.primary, .swatch):hover:not(:disabled)) {
+  background: var(--hover);
+  color: var(--text);
+}
+:where(.ctxbar button:not(.swatch):active:not(:disabled)) {
+  transform: scale(0.96);
+}
+/* Pressed: a cobalt wash, same weight (the button keeps its width). A colour
+   swatch keeps its colour and shows a ring instead. */
+:where(.ctxbar button.active:not(.swatch)) {
+  background: var(--accent-soft) !important;
+  color: var(--accent-text) !important;
+  border-color: transparent;
+}
+:where(.ctxbar button.big) {
+  padding: 4px 10px;
+}
+/* Two rows of small commands in the height of one large one: groups with
+   many commands keep their labels at common widths. */
+:where(.ctxbar .stack) {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(2, 24px);
+  gap: 2px;
+  align-items: stretch;
+}
+:where(.ctxbar button.sm:not(.primary, .swatch)) {
+  min-height: 24px;
+  height: 24px;
+  padding: 0 8px;
+  gap: 6px;
+  font-size: 12px;
+  justify-content: flex-start;
+  border-radius: var(--r-control);
+}
+:where(.ctxbar button.sm.ic:not(.primary, .swatch)) {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+/* The single-line ribbon: one row, stacks laid flat. */
+:where(html.ribbon-single .ctxbar .cmds) {
+  min-height: 0;
+}
+:where(html.ribbon-single .ctxbar .stack) {
+  display: flex;
+}
+:where(html.ribbon-single .ctxbar .sep) {
+  height: 26px;
 }

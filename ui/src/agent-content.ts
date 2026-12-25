@@ -15,7 +15,6 @@ import {
   type BookmarkOp,
   type EditTarget,
   type ItemKind,
-  type ItemsChanged,
   type ItemView,
   type ParaStylePatch,
   type TextStyle,
@@ -25,10 +24,12 @@ import {
   centered,
   centerSpan,
   color,
+  errorText,
   fitArg,
   notEditing,
   pageIndex,
   pathArg,
+  pickByText,
   rectFr,
   status,
   viewerOf,
@@ -37,8 +38,14 @@ import {
   type Handler,
 } from "./agent-util";
 import { layoutToPoints, rectToPoints } from "./agentgeom";
-import { itemText, pickByText } from "./agentfind";
 import type { Viewer } from "./viewer";
+
+/** Text of a page item (a text box's text, a table's cells), or "" for others. */
+function itemText(kind: { type: string; text?: string; cells?: string[][] }): string {
+  if (kind.type === "text") return kind.text ?? "";
+  if (kind.type === "table") return (kind.cells ?? []).map((r) => r.join(" ")).join(" ");
+  return "";
+}
 
 const STYLE: TextStyle = {
   font: "",
@@ -142,16 +149,17 @@ async function paragraphId(v: Viewer, page: number, a: Args): Promise<string> {
     throw new AgentError("give the paragraph's `id` (see paragraphs) or `find`: its text");
   const list = await paragraphsPage(v.info.doc, page);
   try {
-    return pickByText(
+    const p = await pickByText(
       list,
       (p) => p.text,
       (p) => p.id,
       a.find,
       "paragraph",
       occurrenceArg(a),
-    ).id;
+    );
+    return p.id;
   } catch (e) {
-    throw new AgentError(`page ${page + 1}: ${(e as Error).message}`);
+    throw new AgentError(`page ${page + 1}: ${errorText(e)}`);
   }
 }
 
@@ -173,6 +181,7 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       if (typeof a.family === "string") style.family = a.family;
       if (typeof a.bold === "boolean") style.bold = a.bold;
       if (typeof a.italic === "boolean") style.italic = a.italic;
+      if (typeof a.underline === "boolean") style.underline = a.underline;
       if (typeof a.size === "number") style.size = a.size;
       if (a.color !== undefined) style.color = color(a, "color", [0, 0, 0]);
       if (typeof a.align === "string") style.align = a.align as ParaStylePatch["align"];
@@ -194,7 +203,7 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       const center = await centerSpan(v, page, a);
       if (text === null && !hasStyle && !shift && !center)
         throw new AgentError(
-          "give `text`, `move`, `center`, `delete` or a style (family, bold, italic, size, color, align, script)",
+          "give `text`, `move`, `center`, `delete` or a style (family, bold, italic, underline, size, color, align, script)",
         );
       let range: [number, number] | null = null;
       if (a.start !== undefined || a.end !== undefined) {
@@ -313,7 +322,6 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
           throw new AgentError("`op` must be add, rename, retarget, delete or move");
       }
       const c = await h.edit(tab.id, (doc) => bookmarkEdit(doc, op));
-      h.afterHistory(tab.id);
       return status(tab.id, c);
     },
     item_add: async (a) => {
@@ -354,7 +362,7 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       } else if (typeof a.find === "string") {
         // By its text (M14): text boxes and tables.
         try {
-          it = pickByText(
+          it = await pickByText(
             all,
             (x) => itemText(x.kind),
             (x) => x.id,
@@ -363,7 +371,7 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
             occurrenceArg(a),
           );
         } catch (e) {
-          throw new AgentError(`page ${page + 1}: ${(e as Error).message}`);
+          throw new AgentError(`page ${page + 1}: ${errorText(e)}`);
         }
       } else throw new AgentError("give the item's `id` (see items) or `find`: its text");
       const id = it.id;
@@ -387,7 +395,7 @@ export function contentTools(h: AgentHost): Record<string, Handler> {
       if (span) rect = centered(rect, span);
       if (a.rect === undefined && !move && !span)
         throw new AgentError("give `rect` (a new box), `move` ([dx, dy] points), `center` or `delete: true`");
-      const c = (await h.edit(tab.id, (doc) => itemSet(doc, page, id, rect, fit ?? null))) as ItemsChanged;
+      const c = await h.edit(tab.id, (doc) => itemSet(doc, page, id, rect, fit ?? null));
       const made = c.items.find((x) => x.id === id);
       return {
         id,

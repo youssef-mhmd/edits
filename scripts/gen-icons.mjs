@@ -38,6 +38,11 @@ const IBEAM = (x, top, bottom) => `M${x - 2.5} ${top}H${x + 2.5}M${x - 2.5} ${bo
 const DRAW = {
   // Title bar and files.
   save: L("M4.5 4.5H16L19.5 8V19.5H4.5Z") + L("M8 4.5V9H15V4.5") + L("M8 19.5V14H16V19.5"),
+  // Save as: the disk, with a pencil over its corner.
+  saveAs: L("M10.5 19.5H4.5V4.5H15L18.5 8V10.5") + L("M8 4.5V9H14V4.5") + L("M13 20.5L13.5 17.5L18.5 12.5L21 15L16 20Z"),
+  // Drawing order: the chosen square (solid) in front of or behind the other.
+  bringFront: L("M3.5 9.5V20.5H14.5V14.5M3.5 9.5H9.5") + F("M9.5 3.5H20.5V14.5H9.5Z"),
+  sendBack: F("M9.5 3.5H20.5V14.5H14.5V9.5H9.5Z") + L("M3.5 9.5H14.5V20.5H3.5Z"),
   undo: L("M9 5.5L4.5 10L9 14.5") + L("M4.5 10H14.5A4.75 4.75 0 0 1 14.5 19.5H11"),
   redo: L("M15 5.5L19.5 10L15 14.5") + L("M19.5 10H9.5A4.75 4.75 0 0 0 9.5 19.5H13"),
   print: L("M7 9V3.5H17V9") + L("M7 17H4.5V9H19.5V17H17") + L("M7 14H17V20.5H7Z") + DOT(16.5, 11.75, 0.9),
@@ -79,6 +84,8 @@ const DRAW = {
   delete: L("M4 6.5H20M9 6.5V3.5H15V6.5") + L("M6 6.5L7 20.5H17L18 6.5") + L("M10 10.5V16.5M14 10.5V16.5"),
   copy: L("M8.5 8.5H20.5V20.5H8.5Z") + L("M15.5 8.5V3.5H3.5V15.5H8.5"),
   refresh: L("M19.5 3.5V8.5H14.5") + L("M19 8.5A7.75 7.75 0 0 0 4.4 10.5") + L("M4.5 20.5V15.5H9.5") + L("M5 15.5A7.75 7.75 0 0 0 19.6 13.5"),
+  // More commands: three dots.
+  more: DOT(5.5, 12, 1.4) + DOT(12, 12, 1.4) + DOT(18.5, 12, 1.4),
   target: O(12, 12, 6.5) + L("M12 2.5V5.5M12 18.5V21.5M2.5 12H5.5M18.5 12H21.5") + DOT(12, 12, 1.75),
 
   // View.
@@ -123,9 +130,11 @@ const DRAW = {
   comment: L(BUBBLE),
   commentAdd: L(BUBBLE) + L("M12 7V13.5M8.75 10.25H15.25"),
   highlight: L("M14 3L20 9L11 18H5V12Z") + HL("M4 21H20"),
+  // The highlighter alone, over a colour bar drawn by the interface.
+  marker: L("M14 3L20 9L11 18H5V12Z") + L("M9.5 7.5L15.5 13.5"),
   stamp: L("M9 3.5H15V9L18 12V15.5H6V12L9 9Z") + L("M5 20H19"),
   picture: L("M3.5 4.5H20.5V19.5H3.5Z") + L("M3.5 16.5L9 11L14 16M13 15L16 12L20.5 16.5") + DOT(15.5, 8.5, 1.4),
-  sign: L("M3.5 16C6 10 8 7.5 9 9.5S8 16.5 10.5 15.5 13 11.5 14 12.5 15 15.5 17.5 14.5L20.5 13") + CUR("M3.5 20.5H20.5"),
+  sign: L("M3.5 16C6 10 8 7.5 9 9.5S8 16.5 10.5 15.5 13 11.5 14 12.5 15 15.5 17.5 14.5L20.5 13") + L("M3.5 20.5H20.5"),
   table: L("M3.5 4.5H20.5V19.5H3.5Z") + L("M3.5 9.5H20.5M3.5 14.5H20.5M10 9.5V19.5"),
   textbox: L("M3.5 6H20.5V18H3.5Z") + L("M6.5 9H12M9.25 9V15") + CUR("M15.5 8.5V15.5"),
   flatten: L("M12 4L20.5 8.5L12 13L3.5 8.5Z") + L("M3.5 12.5L12 17L20.5 12.5"),
@@ -167,7 +176,7 @@ const DRAW = {
 // Every name the interface asks for (the set before this one, 2026-12-14):
 // a drawing must not go missing.
 const NAMES =
-  "save undo redo print settings back forward minus plus fitWidth fitPage panel pages continuous single twoPage rtl rotateLeft rotateRight select snip find pen line arrow rect ellipse measureDistance measurePerimeter measureArea measureScale note textbox stamp picture tick cross sign flatten ocr itext table open newDoc merge pictures chevron close delete editText link editObject monitor sun moon globe person refresh comment writeDoc exportPdf alignLeft alignCenter alignRight alignJustify listBullet listNumber indentMore indentLess pageBreak pageSetup header footer pageNumber orientation lock seal archive accessibility redact applyRedact clean properties compress exportImage exportText dismiss chevronRight chevronUp arrowUp arrowDown bookmarkAdd bookmark rename target copy highlight commentAdd command keyboard collapse tip help folder language".split(
+  "save undo redo print settings back forward minus plus fitWidth fitPage panel pages continuous single twoPage rtl rotateLeft rotateRight select snip find pen line arrow rect ellipse measureDistance measurePerimeter measureArea measureScale note textbox stamp picture tick cross sign flatten ocr itext table open newDoc merge pictures chevron close delete editText link editObject monitor sun moon globe person refresh comment writeDoc exportPdf alignLeft alignCenter alignRight alignJustify listBullet listNumber indentMore indentLess pageBreak pageSetup header footer pageNumber orientation lock seal archive accessibility redact applyRedact clean properties compress exportImage exportText dismiss chevronRight chevronUp arrowUp arrowDown bookmarkAdd bookmark rename target copy highlight commentAdd command keyboard collapse tip help folder language saveAs bringFront sendBack more marker".split(
     " ",
   );
 

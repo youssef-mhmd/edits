@@ -6,9 +6,10 @@
 
 use std::collections::HashMap;
 
-use crate::content::layout::{Line, is_mark, letters};
+use crate::content::layout::Line;
 use crate::content::{Element, Glyph, PageContent, TextRun};
 use crate::pdf::Ref;
+use edits_text::script::{MarkSet, TATWEEL, fold_presentation as letters, is_mark, mirror, reorder_levels};
 
 /// How a character joins its neighbours (Unicode's joining types).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,14 +65,14 @@ const NON_JOINING: &[u32] = &[0x0621, 0x0674, 0x06E5, 0x06E6, 0x08AD, 0x08C9, 0x
 /// or non-joining; combining marks are transparent.
 pub fn joining(ch: char) -> Joining {
     let u = ch as u32;
-    if u == 0x0640 || u == 0x200D {
+    if ch == TATWEEL || u == 0x200D {
         return Joining::Causing;
     }
     if NON_JOINING.contains(&u) {
         return Joining::None;
     }
     // Combining marks of Arabic Extended-A that `is_mark` leaves out.
-    if is_mark(ch) || (0x08CA..=0x08D2).contains(&u) {
+    if is_mark(ch, MarkSet::All) || (0x08CA..=0x08D2).contains(&u) {
         return Joining::Transparent;
     }
     if RIGHT.iter().any(|&(a, b)| (a..=b).contains(&u)) {
@@ -106,7 +107,7 @@ pub fn forms(word: &[char]) -> Vec<Option<Form>> {
     (0..word.len())
         .map(|i| {
             let me = types[i];
-            if !matches!(me, Joining::Dual | Joining::Right) && word[i] != '\u{640}' {
+            if !matches!(me, Joining::Dual | Joining::Right) && word[i] != TATWEEL {
                 return None;
             }
             let prev = near(&mut (0..i).rev());
@@ -291,7 +292,7 @@ impl FormTable {
                 let first = chars.partition_point(|&(b, _)| b < unit.range.start);
                 let base: Vec<usize> = (first..chars.len())
                     .take_while(|&i| chars[i].0 < unit.range.end)
-                    .filter(|&i| !is_mark(chars[i].1))
+                    .filter(|&i| !is_mark(chars[i].1, MarkSet::All))
                     .collect();
                 let own = u.body_text.chars().find_map(presentation_form);
                 if !u.body_marks.is_empty() {
@@ -354,7 +355,7 @@ impl FormTable {
                 if chars[i].1 != LAM {
                     continue;
                 }
-                let Some(j) = (i + 1..chars.len()).find(|&j| !is_mark(chars[j].1)) else { continue };
+                let Some(j) = (i + 1..chars.len()).find(|&j| !is_mark(chars[j].1, MarkSet::All)) else { continue };
                 if is_alef(chars[j].1) && alone.iter().any(|&(k, _)| k == j) {
                     apart.insert((form, chars[j].1));
                 }
@@ -381,8 +382,8 @@ impl FormTable {
                 // Which of a ligature's letters each mark follows in its text.
                 let mut after = HashMap::new();
                 let mut n = 0usize;
-                for ch in crate::content::layout::letters(&u.body_text).chars() {
-                    if is_mark(ch) {
+                for ch in edits_text::script::fold_presentation(&u.body_text).chars() {
+                    if is_mark(ch, MarkSet::All) {
                         after.entry(ch).or_insert(n.saturating_sub(1));
                     } else {
                         n += 1;
@@ -514,7 +515,7 @@ impl FormTable {
             if rides {
                 match clusters.last_mut() {
                     Some(c) => c.1.push(ch),
-                    None if is_mark(ch) || joining(ch) == Joining::Transparent => return None,
+                    None if is_mark(ch, MarkSet::All) || joining(ch) == Joining::Transparent => return None,
                     None => {}
                 }
             } else {
@@ -590,8 +591,8 @@ impl FormTable {
                 Some(e) => e,
                 // Not a joining letter (or tatweel the page did not show in
                 // this form): the font's code for it.
-                None if fs[i].is_none() || ch == '\u{640}' => {
-                    let c = if level % 2 == 1 { crate::content::layout::mirror(ch) } else { ch };
+                None if fs[i].is_none() || ch == TATWEEL => {
+                    let c = if level % 2 == 1 { mirror(ch) } else { ch };
                     let code = *chars.get(&c)?;
                     (None, FormEntry { glyphs: vec![FormGlyph { code, dx: 0.0, dy: 0.0 }], advance: widths(code) })
                 }
@@ -605,26 +606,8 @@ impl FormTable {
         }
         // Visual order (rule L2): from the highest level down to the lowest
         // odd one, each run at that level or above is reversed.
-        let mut order: Vec<usize> = (0..pieces.len()).collect();
-        let top = pieces.iter().map(|p| p.level).max().unwrap_or(0);
-        let low = pieces.iter().map(|p| p.level).min().unwrap_or(0) | 1;
-        let mut l = top;
-        while l >= low {
-            let mut a = 0;
-            while a < order.len() {
-                if pieces[order[a]].level < l {
-                    a += 1;
-                    continue;
-                }
-                let mut b = a;
-                while b < order.len() && pieces[order[b]].level >= l {
-                    b += 1;
-                }
-                order[a..b].reverse();
-                a = b;
-            }
-            l -= 1;
-        }
+        let levels: Vec<u8> = pieces.iter().map(|p| p.level).collect();
+        let order = reorder_levels(&levels);
         let mut out = Shaped { glyphs: Vec::new(), advance: 0.0, edges: Vec::new() };
         let mut x = 0.0f32;
         for &n in &order {
@@ -804,7 +787,7 @@ fn read_unit(c: &PageContent, line: &Line, idx: &[usize], font: Ref) -> Option<U
         let t = letters(&g.text);
         let mut it = t.chars();
         match (it.next(), it.next()) {
-            (Some(m), None) if is_mark(m) => Some(m),
+            (Some(m), None) if is_mark(m, MarkSet::All) => Some(m),
             _ => None,
         }
     };
@@ -827,7 +810,7 @@ fn read_unit(c: &PageContent, line: &Line, idx: &[usize], font: Ref) -> Option<U
     // The marks a glyph's code stands for in the font's own map.
     let font_marks = |run: &TextRun, g: &Glyph| -> Option<Vec<char>> {
         let t = letters(&run.font.text(g.code)?);
-        (!t.is_empty() && t.chars().all(is_mark)).then(|| t.chars().collect())
+        (!t.is_empty() && t.chars().all(|c| is_mark(c, MarkSet::All))).then(|| t.chars().collect())
     };
     let (orun, orig) = body?;
     // The text goes to the widest glyph of a span: a mark wider than its
@@ -898,7 +881,7 @@ fn read_unit(c: &PageContent, line: &Line, idx: &[usize], font: Ref) -> Option<U
     }
     // Marks the body's text names that no glyph found above draws: parts
     // whose map says nothing, told apart later (`split_marks`).
-    let mut body_marks: Vec<char> = letters(&orig.text).chars().filter(|&m| is_mark(m)).collect();
+    let mut body_marks: Vec<char> = letters(&orig.text).chars().filter(|&m| is_mark(m, MarkSet::All)).collect();
     let drawn = marks.iter().map(|m| m.0).chain(pairs.iter().flat_map(|p| p.0));
     for m in drawn {
         match body_marks.iter().position(|&n| n == m) {
@@ -906,7 +889,7 @@ fn read_unit(c: &PageContent, line: &Line, idx: &[usize], font: Ref) -> Option<U
                 body_marks.remove(k);
             }
             // A mark drawn that the text does not name.
-            None if letters(&orig.text).chars().any(is_mark) => return None,
+            None if letters(&orig.text).chars().any(|c| is_mark(c, MarkSet::All)) => return None,
             None => {}
         }
     }

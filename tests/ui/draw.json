@@ -24,7 +24,7 @@
     "wait": 900,
     "log": "__sel()"
   },
-  { "eval": "[...document.querySelectorAll('.ctxbar .swatch')].find(b => b.getAttribute('aria-label') === '#66bfff').click()", "wait": 900, "log": "__sel()", "shot": "draw-3-recoloured" },
+  { "eval": "[...document.querySelectorAll('.ctxbar .topts .swatch')].find(b => b.getAttribute('aria-label') === 'Blue').click()", "wait": 900, "log": "__sel()", "shot": "draw-3-recoloured" },
   { "eval": "__btn('Fill').click()", "wait": 900, "log": "__viewer.selectedAnnot && __viewer.selectedAnnot.fill" },
   { "eval": "__btn('Note…').click()", "wait": 200, "log": "!!document.querySelector('textarea')" },
   {

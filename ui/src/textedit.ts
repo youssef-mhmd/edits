@@ -195,6 +195,9 @@ function patchLook(look: RunLook, patch: ParaStylePatch, main: number): RunLook 
   if (patch.script === "super") [l.size, l.rise] = [0.65 * main, 0.35 * main];
   else if (patch.script === "sub") [l.size, l.rise] = [0.65 * main, -0.15 * main];
   else if (patch.script === "none") [l.size, l.rise] = [main, 0];
+  // Left out when off, as the engine writes it.
+  if (patch.underline === true) l.underline = true;
+  else if (patch.underline === false) delete l.underline;
   return l;
 }
 
@@ -778,7 +781,7 @@ export class TextEdits {
     return note;
   }
 
-  /** The keys every editor shares: Escape, Ctrl+Enter, and leaving it. */
+  /** The keys every editor shares: Escape, Ctrl+Enter, Ctrl+U (live only), and leaving it. */
   private keys(area: HTMLTextAreaElement, escape: () => void) {
     area.addEventListener("keydown", (e) => {
       // Ctrl+S goes on to the window's keys: saving writes the paragraph first.
@@ -788,6 +791,12 @@ export class TextEdits {
       if (e.isComposing) return;
       if (e.key === "Escape") escape();
       else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void this.finish();
+      else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "u" && this.editing?.live) {
+        // Underline the selection, or the text typed at the caret.
+        e.preventDefault();
+        const look = this.selectionLook();
+        this.restyle({ underline: look.mixed.includes("underline") || !look.underline });
+      }
     });
     area.addEventListener("mousedown", (e) => e.stopPropagation());
     area.addEventListener("blur", (e) => {
@@ -1121,9 +1130,10 @@ export class TextEdits {
     const live = ed.live;
     const area = ed.area;
     const { align, ...rest } = patch;
-    // The block's own look takes all but a script.
+    // The block's own look takes all but a script and an underline.
     const plain: ParaStylePatch = { ...rest };
     delete plain.script;
+    delete plain.underline;
     if (!live) {
       // Recognised text on a scan: one look for all of it.
       ed.style = { ...ed.style, ...patch };
@@ -1194,6 +1204,7 @@ export class TextEdits {
       size: p.size,
       color: p.color as [number, number, number],
       rise: 0,
+      underline: false,
     };
     if (!live || live.spans.length === 0) return { ...para, mixed: [] };
     const a = ed.area;
@@ -1210,6 +1221,9 @@ export class TextEdits {
       if (looks.every((l) => sameField(l[f], first[f], tol))) Object.assign(out, { [f]: first[f] });
       else out.mixed.push(f);
     }
+    // Left out of a look when off.
+    if (looks.every((l) => !!l.underline === !!first.underline)) out.underline = !!first.underline;
+    else out.mixed.push("underline");
     return out;
   }
 

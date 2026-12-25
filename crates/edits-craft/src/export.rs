@@ -17,9 +17,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use edits_edit::Session;
 use edits_edit::content::image::extract_image;
-use edits_edit::content::layout::{is_rtl, layout_with};
+use edits_edit::content::layout::layout_with;
 use edits_edit::content::{Element, page_box_and_rotate, page_content, paragraph_text};
 use edits_edit::pdf::{FileSource, Layered, PdfFile, Ref, Source};
+use edits_text::script::{is_arabic_letter, is_rtl};
 use pdfcraft_export::{Block, Image, Page};
 
 use crate::Error;
@@ -46,6 +47,13 @@ pub struct ExportSource<'a> {
     pub tail: Arc<Vec<u8>>,
     pub password: &'a str,
     pub title: &'a str,
+}
+
+impl<'a> ExportSource<'a> {
+    /// The session's document as on screen, titled `title`.
+    pub fn of(session: &'a Session, title: &'a str) -> Self {
+        Self { path: session.path(), tail: session.tail().unwrap_or_default(), password: session.password(), title }
+    }
 }
 
 type ImageCache = HashMap<Ref, Option<(&'static str, Arc<[u8]>)>>;
@@ -263,8 +271,7 @@ fn looks_arabic(pages: &[Page]) -> bool {
     let mut other = 0usize;
     for b in pages.iter().flat_map(|p| &p.blocks) {
         for c in b.text.chars() {
-            if matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
-            {
+            if is_arabic_letter(c) {
                 arabic += 1;
             } else if c.is_alphabetic() {
                 other += 1;
@@ -330,13 +337,7 @@ pub fn build_pages(
     on_page: impl FnMut(u32),
 ) -> Result<(Vec<Page>, ExportMeta, bool), Error> {
     let props = session.properties().props;
-    let src = ExportSource {
-        path: session.path(),
-        tail: session.tail().unwrap_or_default(),
-        password: session.password(),
-        title: &props.title,
-    };
-    build_pages_from_source(&src, page_indices, stop, on_page)
+    build_pages_from_source(&ExportSource::of(session, &props.title), page_indices, stop, on_page)
 }
 
 /// Sets `bidi = Some(true)` on every right-to-left paragraph in `blocks`
@@ -436,13 +437,7 @@ pub fn export_session(
     on_page: impl FnMut(u32),
 ) -> Result<Option<Vec<u8>>, Error> {
     let props = session.properties().props;
-    let src = ExportSource {
-        path: session.path(),
-        tail: session.tail().unwrap_or_default(),
-        password: session.password(),
-        title: &props.title,
-    };
-    export_source(&src, page_indices, format, stop, on_page)
+    export_source(&ExportSource::of(session, &props.title), page_indices, format, stop, on_page)
 }
 
 #[cfg(test)]

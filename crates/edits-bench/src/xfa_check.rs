@@ -16,12 +16,10 @@ use edits_edit::pdf::{FileSource, PdfFile};
 use edits_edit::session::FieldView;
 
 use crate::Res;
-use crate::check::{password_for, pdf_files, run_child};
+use crate::harness::{self, Tally, Verdict, one_line, password_for, pdf_files};
 
 /// The default folder of the forms.
-pub fn default_dir() -> PathBuf {
-    PathBuf::from("corpus/files/xfa")
-}
+pub const DIR: &str = "corpus/files/xfa";
 
 /// Writes the forms to `dir`, the damaged ones to `dir/bad`.
 pub fn fixtures(dir: &Path) -> Res<bool> {
@@ -57,19 +55,6 @@ pub fn fixtures(dir: &Path) -> Res<bool> {
     println!("wrote fields, kinds, rows, arabic, static and protected-user-pw.pdf to {}", dir.display());
     println!("wrote truncated, no-template, empty, deep and huge.pdf to {}", bad.display());
     Ok(true)
-}
-
-struct Tally {
-    failed: usize,
-}
-
-impl Tally {
-    fn check(&mut self, ok: bool, what: impl std::fmt::Display) {
-        println!("  {} {what}", if ok { "ok  " } else { "FAIL" });
-        if !ok {
-            self.failed += 1;
-        }
-    }
 }
 
 fn temp() -> Res<PathBuf> {
@@ -120,7 +105,7 @@ fn ink(path: &Path, rect: [f32; 4], page_h: f32) -> Res<usize> {
 }
 
 pub fn check(dir: &Path, corpus: &Path) -> Res<bool> {
-    let mut t = Tally { failed: 0 };
+    let mut t = Tally::ok_fail();
     let tmp = temp()?;
 
     println!("Forms in {}, each in its own process", dir.display());
@@ -132,19 +117,22 @@ pub fn check(dir: &Path, corpus: &Path) -> Res<bool> {
         ("protected-user-pw.pdf", 1, 3),
     ];
     for (name, pages, fields) in expect {
-        let (verdict, line) = run_child(&["xfa-file", &dir.join(name).display().to_string()]);
-        let got_pages = number(&line, "pages=").unwrap_or(0.0) as usize;
-        let got_fields = number(&line, "fields=").unwrap_or(0.0) as usize;
+        let (verdict, line) = harness::isolated("xfa", &dir.join(name));
+        let got_pages = line.get_usize("pages").unwrap_or(0);
+        let got_fields = line.get_usize("fields").unwrap_or(0);
         t.check(
-            verdict == "OK" && line.contains("converted") && got_pages >= pages && got_fields >= fields,
+            verdict == Verdict::Ok && line.has("converted") && got_pages >= pages && got_fields >= fields,
             format!("{name}: {line}"),
         );
     }
-    let (verdict, line) = run_child(&["xfa-file", &dir.join("static.pdf").display().to_string()]);
-    t.check(verdict == "OK" && line.contains("not-xfa"), format!("static.pdf is not converted: {line}"));
+    let (verdict, line) = harness::isolated("xfa", &dir.join("static.pdf"));
+    t.check(verdict == Verdict::Ok && line.has("not-xfa"), format!("static.pdf is not converted: {line}"));
     for f in pdf_files(&dir.join("bad"))? {
-        let (verdict, line) = run_child(&["xfa-file", &f.display().to_string()]);
-        t.check(verdict == "REFUSED", format!("bad/{}: {line}", f.file_name().unwrap_or_default().to_string_lossy()));
+        let (verdict, line) = harness::isolated("xfa", &f);
+        t.check(
+            verdict == Verdict::Refused,
+            format!("bad/{}: {line}", f.file_name().unwrap_or_default().to_string_lossy()),
+        );
     }
 
     println!("The copy of fields.pdf");
@@ -224,20 +212,20 @@ pub fn check(dir: &Path, corpus: &Path) -> Res<bool> {
         let (mut converted, mut not_xfa, mut refused, mut broke) = (0, 0, 0, 0);
         let mut slowest = (0.0f64, String::new());
         for f in &files {
-            let (verdict, line) = run_child(&["xfa-file", &f.display().to_string()]);
-            match verdict.as_str() {
-                "OK" if line.contains("converted") => {
+            let (verdict, line) = harness::isolated("xfa", f);
+            match verdict {
+                Verdict::Ok if line.has("converted") => {
                     converted += 1;
                     if label == "Real forms" {
                         println!("  {}  {line}", f.file_name().unwrap_or_default().to_string_lossy());
                     }
-                    let ms = number(&line, "ms=").unwrap_or(0.0);
+                    let ms = line.get_f64("ms").unwrap_or(0.0);
                     if ms > slowest.0 {
                         slowest = (ms, f.display().to_string());
                     }
                 }
-                "OK" => not_xfa += 1,
-                "REFUSED" => {
+                Verdict::Ok => not_xfa += 1,
+                Verdict::Refused => {
                     refused += 1;
                     println!("  {}  {line}", f.display());
                 }
@@ -259,16 +247,7 @@ pub fn check(dir: &Path, corpus: &Path) -> Res<bool> {
         t.check(broke == 0, format!("{label}: {broke} crashed or hung"));
     }
     let _ = std::fs::remove_dir_all(&tmp);
-    println!(
-        "\n{}",
-        if t.failed == 0 { "xfa-check: PASS".to_string() } else { format!("xfa-check: {} FAILED", t.failed) }
-    );
-    Ok(t.failed == 0)
-}
-
-fn number(s: &str, key: &str) -> Option<f64> {
-    let i = s.find(key)? + key.len();
-    s[i..].split_whitespace().next()?.parse().ok()
+    Ok(t.finish("xfa-check"))
 }
 
 /// Child process: converts one file as the app would (this process is the
@@ -291,7 +270,7 @@ pub fn file(path: &Path, keep: Option<&Path>) -> Res<bool> {
             println!("OK converted pages={} fields={} warnings={} ms={ms:.0}", r.pages, r.fields, r.warnings.len());
         }
         Ok(None) => println!("OK not-xfa"),
-        Err(e) => println!("REFUSED {}", e.to_string().replace(['\n', '\r'], " ")),
+        Err(e) => println!("REFUSED {}", one_line(e)),
     }
     if keep.is_none() {
         let _ = std::fs::remove_file(&out);

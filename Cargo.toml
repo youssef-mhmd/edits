@@ -39,6 +39,9 @@ pdfcraft-forms = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd0
 # XFA forms laid out as ordinary pages and fields (M25).
 pdfcraft-xfa = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07015bf99c396e170c260bbf323f1605fe" }
 pdfcraft-fonts = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07015bf99c396e170c260bbf323f1605fe" }
+# Print layouts (M26): sizing, pages per sheet, booklets and posters as a PDF of sheets.
+pdfcraft-print = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07015bf99c396e170c260bbf323f1605fe" }
+pdfcraft-model = { git = "https://github.com/storytold/pdfcraft", rev = "80acbd07015bf99c396e170c260bbf323f1605fe" }
 # Word documents (M15): WordCraft's libraries (MIT OR Apache-2.0), pinned.
 wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }
 wordcraft-docx = { git = "https://github.com/storytold/wordcraft", rev = "7374341f4754ab27e21ed29d8810944c40e3990b" }

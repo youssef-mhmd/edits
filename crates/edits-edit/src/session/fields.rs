@@ -106,8 +106,8 @@ impl Session {
         Ok(out)
     }
 
-    /// Sets a field's value. Returns the pages to draw again.
-    pub fn set_field(&mut self, id: Ref, value: FieldValue) -> Result<Vec<u32>, EditError> {
+    /// Sets a field's value. Returns what changed.
+    pub fn set_field(&mut self, id: Ref, value: FieldValue) -> Result<super::Effect, EditError> {
         let field = self
             .base_fields()?
             .iter()
@@ -120,19 +120,12 @@ impl Session {
         self.set_fields(vec![FieldSet { id, value, shown: None }])
     }
 
-    /// Sets several fields' values and shown texts as one undo step with one
-    /// rebuild (M24: a commit and the calculations it caused). Read-only
-    /// fields take values here: calculated totals usually are. Returns the
-    /// pages to draw again.
     /// Writes the appearances of the fields `ids` again from their values,
     /// in edits' own type (M25: values a converted XFA form's appearances
     /// can't show). One undo step; the values do not change.
-    pub fn redraw_fields(&mut self, ids: &[Ref]) -> Result<(), EditError> {
+    pub fn redraw_fields(&mut self, ids: &[Ref]) -> Result<super::Effect, EditError> {
         let base = self.base_fields()?.clone();
-        let own_group = !self.in_group();
-        if own_group {
-            self.begin_group();
-        }
+        let mut cmds = Vec::new();
         for &id in ids {
             let Some(field) = base.iter().find(|f| f.obj == id) else { continue };
             let e = self.field_values.entry(id).or_insert_with(|| FieldEntry {
@@ -143,20 +136,20 @@ impl Session {
             });
             let from = e.cur;
             let (value, shown) = (e.versions[e.cur].clone(), e.shown_now().cloned());
+            let to = e.versions.len();
             e.versions.push(value);
-            e.cur = e.versions.len() - 1;
-            e.shown.resize(e.cur, None);
+            e.shown.resize(to, None);
             e.shown.push(shown);
-            let to = e.cur;
-            self.push(Command::Field { obj: id, from, to });
+            cmds.push(Command::Field { obj: id, from, to });
         }
-        if own_group {
-            self.end_group(true)?;
-        }
-        Ok(self.rebuild()?)
+        self.commit_batch(cmds)
     }
 
-    pub fn set_fields(&mut self, sets: Vec<FieldSet>) -> Result<Vec<u32>, EditError> {
+    /// Sets several fields' values and shown texts as one undo step with one
+    /// rebuild (M24: a commit and the calculations it caused). Read-only
+    /// fields take values here: calculated totals usually are. Returns what
+    /// changed.
+    pub fn set_fields(&mut self, sets: Vec<FieldSet>) -> Result<super::Effect, EditError> {
         let base = self.base_fields()?.clone();
         let mut pending = Vec::new();
         for set in sets {
@@ -164,11 +157,7 @@ impl Session {
                 base.iter().find(|f| f.obj == set.id).ok_or_else(|| EditError::Pages("that field is gone".into()))?;
             pending.push((field, normalise(field, set.value)?, set.shown));
         }
-        let own_group = !self.in_group();
-        if own_group {
-            self.begin_group();
-        }
-        let mut pages = Vec::new();
+        let mut cmds = Vec::new();
         for (field, value, shown) in pending {
             let id = field.obj;
             let (now, now_shown) = match self.field_values.get(&id) {
@@ -185,48 +174,18 @@ impl Session {
                 shown: Vec::new(),
             });
             let from = e.cur;
+            let to = e.versions.len();
             e.versions.push(value);
-            e.cur = e.versions.len() - 1;
-            e.shown.resize(e.cur, None);
+            e.shown.resize(to, None);
             e.shown.push(shown);
-            let to = e.cur;
-            self.push(Command::Field { obj: id, from, to });
-            pages.extend(self.field_pages(id));
+            cmds.push(Command::Field { obj: id, from, to });
         }
-        if own_group {
-            self.end_group(true)?;
-        }
-        if pages.is_empty() {
-            return Ok(pages);
-        }
-        self.rebuild()?;
-        pages.sort_unstable();
-        pages.dedup();
-        Ok(pages)
-    }
-
-    /// The pages (indexes now) a field's widgets are on.
-    pub(super) fn field_pages(&self, id: Ref) -> Vec<u32> {
-        let mut v: Vec<u32> = self
-            .fields
-            .iter()
-            .flatten()
-            .filter(|f| f.obj == id)
-            .flat_map(|f| f.widgets.iter().filter_map(|w| self.index_of(w.page)))
-            .collect();
-        v.sort_unstable();
-        v.dedup();
-        v
+        self.commit_batch(cmds)
     }
 
     /// Writes changed fields: values, states shown, new appearances, and the
     /// form without XFA (readers that know XFA would show its old data).
-    pub(super) fn field_objects(
-        &self,
-        out: &mut Out,
-        cat: &mut Option<Dict>,
-        catalog: Option<&Dict>,
-    ) -> Result<(), PdfError> {
+    pub(super) fn field_objects(&self, out: &mut Out, cat: &mut super::plan::CatalogPatch) -> Result<(), PdfError> {
         let mut changed: BTreeMap<Ref, &FieldValue> =
             self.field_values.iter().filter(|(_, e)| e.cur != e.saved).map(|(r, e)| (*r, &e.versions[e.cur])).collect();
         let shown_of = |r: Ref| self.field_values.get(&r).and_then(|e| e.shown_now()).map(String::as_str);
@@ -361,21 +320,19 @@ impl Session {
             out.objects.push((r, Obj::Dict(d)));
         }
         // No XFA: the form's fields are the truth now.
-        if let Some(c) = catalog
-            && let Some(af) = c.get(b"AcroForm")
-        {
+        if let Some(af) = cat.base().and_then(|c| c.get(b"AcroForm")).cloned() {
             match af {
                 Obj::Ref(r) => {
-                    let mut d = self.base.get(*r)?.as_dict().cloned().unwrap_or_default();
+                    let mut d = self.base.get(r)?.as_dict().cloned().unwrap_or_default();
                     if d.get(b"XFA").is_some() {
                         d.remove(b"XFA");
-                        out.objects.push((*r, Obj::Dict(d)));
+                        out.objects.push((r, Obj::Dict(d)));
                     }
                 }
                 Obj::Dict(d) if d.get(b"XFA").is_some() => {
                     let mut d = d.clone();
                     d.remove(b"XFA");
-                    cat.get_or_insert_with(|| c.clone()).set(b"AcroForm", Obj::Dict(d));
+                    cat.set(b"AcroForm", Obj::Dict(d));
                 }
                 _ => {}
             }
@@ -776,8 +733,9 @@ mod tests {
         let ids: Vec<Ref> = s.fields().unwrap().iter().map(|f| f.field.obj).collect();
         s.set_field(ids[0], FieldValue::Text("Ali".into())).unwrap();
         s.set_field(ids[1], FieldValue::State(Some("Yes".into()))).unwrap();
-        s.flatten().unwrap();
-        assert!(s.take_layout_changed());
+        let eff = s.flatten().unwrap();
+        assert!(eff.layout);
+        assert!(eff.fields);
         assert!(s.fields().unwrap().is_empty());
         let (f, fields) = reread(&s);
         assert!(fields.is_empty(), "no form left");

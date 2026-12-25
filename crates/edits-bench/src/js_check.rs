@@ -3,7 +3,7 @@
 //! (values, shown texts, refusals, the saved file, scripts that never end or
 //! throw), then every corpus form with scripts in its own process.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use edits_craft::script::Scripts;
@@ -12,7 +12,7 @@ use edits_edit::forms::{FieldKind, FieldValue, read_fields};
 use edits_edit::pdf::{PdfFile, Ref};
 
 use crate::Res;
-use crate::check::{password_for, pdf_files, run_child};
+use crate::harness::{self, Tally, Verdict, password_for, pdf_files};
 
 /// Scripts that never end, recurse without end, build a huge string, backtrack
 /// without end (stopped only by time), or do not parse.
@@ -38,19 +38,6 @@ pub fn fixtures(dir: &Path) -> Res<bool> {
     std::fs::write(&ads, "[ZoneTransfer]\r\nZoneId=3\r\n")?;
     println!("wrote calc.pdf, bad.pdf and internet.pdf (zone 3) to {}", dir.display());
     Ok(true)
-}
-
-struct Tally {
-    failed: usize,
-}
-
-impl Tally {
-    fn check(&mut self, ok: bool, what: impl std::fmt::Display) {
-        println!("  {} {what}", if ok { "ok  " } else { "FAIL" });
-        if !ok {
-            self.failed += 1;
-        }
-    }
 }
 
 /// A copy of `src` in the system's temp folder, opened as a session.
@@ -107,7 +94,7 @@ fn ms(d: Duration) -> f64 {
 }
 
 pub fn check(dir: &Path, corpus: &Path) -> Res<bool> {
-    let mut t = Tally { failed: 0 };
+    let mut t = Tally::ok_fail();
     let calc = dir.join("calc.pdf");
     if !calc.exists() {
         return Err(format!("{} is missing: run edits-bench js-fixtures first", calc.display()).into());
@@ -228,20 +215,19 @@ pub fn check(dir: &Path, corpus: &Path) -> Res<bool> {
     let (mut with, mut refused, mut bad_files, mut fields_run) = (0, 0, 0, 0usize);
     let mut slowest = (0.0f64, String::new());
     for f in &files {
-        let Some(name) = f.to_str() else { continue };
-        let (verdict, detail) = run_child(&["js-file", name]);
-        match verdict.as_str() {
-            "OK" => {
-                if detail.contains("scripts=1") {
+        let (verdict, detail) = harness::isolated("js", f);
+        match verdict {
+            Verdict::Ok => {
+                if detail.get("scripts") == Some("1") {
                     with += 1;
-                    fields_run += field(&detail, "fields=").unwrap_or(0.0) as usize;
-                    let w = field(&detail, "worst_ms=").unwrap_or(0.0);
+                    fields_run += detail.get_usize("fields").unwrap_or(0);
+                    let w = detail.get_f64("worst_ms").unwrap_or(0.0);
                     if w > slowest.0 {
                         slowest = (w, f.display().to_string());
                     }
                 }
             }
-            "REFUSED" => refused += 1,
+            Verdict::Refused => refused += 1,
             _ => {
                 bad_files += 1;
                 println!("  {verdict} {}  {detail}", f.display());
@@ -256,16 +242,7 @@ pub fn check(dir: &Path, corpus: &Path) -> Res<bool> {
     );
     t.check(bad_files == 0, format!("{bad_files} crashed or hung"));
 
-    println!(
-        "\n{}",
-        if t.failed == 0 { "js-check: PASS".to_string() } else { format!("js-check: {} FAILED", t.failed) }
-    );
-    Ok(t.failed == 0)
-}
-
-fn field(s: &str, key: &str) -> Option<f64> {
-    let i = s.find(key)? + key.len();
-    s[i..].split_whitespace().next()?.parse().ok()
+    Ok(t.finish("js-check"))
 }
 
 /// Child process: one file's scripts, as the app runs them on open and as
@@ -320,6 +297,4 @@ pub fn file(path: &Path) -> Res<bool> {
 }
 
 /// The default folder of the forms.
-pub fn default_dir() -> PathBuf {
-    PathBuf::from("corpus/files/js")
-}
+pub const DIR: &str = "corpus/files/js";

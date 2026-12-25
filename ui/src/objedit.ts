@@ -15,6 +15,7 @@ import {
   type Changed,
   type LinkView,
   type ObjectView,
+  type WithId,
 } from "./api";
 import { t } from "./i18n.svelte";
 
@@ -30,7 +31,7 @@ export interface BoxSource<T extends Box> {
   place(doc: number, page: number, id: string, rect: number[]): Promise<Changed>;
   remove(doc: number, page: number, id: string): Promise<Changed>;
   /** A new box drawn on the page; returns its id. Without it, nothing is drawn. */
-  create?(doc: number, page: number, rect: number[]): Promise<Changed & { id: string }>;
+  create?(doc: number, page: number, rect: number[]): Promise<WithId<string>>;
   /** What it is, in words (shown when pointing at it). */
   describe(b: T): string;
   /** Why it cannot be changed, or null. */
@@ -340,12 +341,12 @@ export class BoxEdits<T extends Box> {
     this.run(s.page, s.obj.id, () => change(this.host.doc(), s.page, s.obj.id));
   }
 
-  private run(page: number, id: string | null, change: () => Promise<Changed>) {
+  private run(page: number, id: string | null, change: () => Promise<Changed | WithId<string>>) {
     change()
       .then(async (c) => {
         this.forget([page]);
         this.host.changed(c);
-        const want = (c as Changed & { id?: string }).id ?? id;
+        const want = "id" in c ? c.id : id;
         const now = (await this.objects(page)).find((o) => o.id === want);
         if (now && (id === null || this.sel?.obj.id === id)) this.choose(page, now);
         else if (!now) this.clear();

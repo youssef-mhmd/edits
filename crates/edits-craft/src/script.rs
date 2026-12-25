@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use edits_edit::Session;
 use edits_edit::forms::{Field, FieldKind, FieldValue, FormScripts, has_scripts, read_form_scripts};
-use edits_edit::pdf::{PdfFile, Ref};
+use edits_edit::pdf::Ref;
 use edits_edit::session::FieldSet;
 use pdfcraft_forms::af;
 
@@ -71,6 +71,9 @@ pub struct Commit {
     pub message: Option<String>,
     /// Pages to draw again.
     pub pages: Vec<u32>,
+    /// Full session mutation effect (includes closed live-hole redraws).
+    #[serde(skip)]
+    pub effect: edits_edit::Effect,
     /// Fields whose value or shown text changed: id, value, shown text.
     pub changed: Vec<(Ref, FieldValue, Option<String>)>,
     pub effects: Effects,
@@ -127,7 +130,7 @@ impl Scripts {
     /// The document's scripts, or None when it has none (nothing is started).
     pub fn new(s: &mut Session, file_name: &str) -> Result<Option<Scripts>, String> {
         let fields = s.fields().map_err(|e| e.to_string())?.into_iter().map(|v| v.field).collect::<Vec<_>>();
-        let form = shown_file(s).map(|f| read_form_scripts(&f)).unwrap_or_default();
+        let form = s.shown().map(|f| read_form_scripts(&f)).unwrap_or_default();
         if !has_scripts(&fields, &form) {
             return Ok(None);
         }
@@ -365,11 +368,10 @@ impl Scripts {
             sets.push(FieldSet { id, value, shown });
         }
         // set_fields is one undo step, or part of the group already open (an agent's batch).
-        let mut pages = s.set_fields(sets.clone()).map_err(|e| e.to_string())?;
-        pages.sort_unstable();
-        pages.dedup();
+        let effect = s.set_fields(sets.clone()).map_err(|e| e.to_string())?;
+        let pages = effect.pages.clone();
         let changed = sets.into_iter().map(|f| (f.id, f.value, f.shown)).collect();
-        Ok(Commit { ok: true, message: None, pages, changed, effects: work.effects })
+        Ok(Commit { ok: true, message: None, pages, effect, changed, effects: work.effects })
     }
 
     /// The values of every field named `name` or under it, leaving out the
@@ -495,15 +497,6 @@ fn refusal(work: &mut Work, o: &WireOutcome, default: &str, name: &str) -> Strin
         }
         None => format!("{default} [ {name} ]"),
     }
-}
-
-/// The file as on screen, for reading the document's own scripts.
-fn shown_file(s: &Session) -> Option<PdfFile<Vec<u8>>> {
-    let mut bytes = std::fs::read(s.path()).ok()?;
-    if let Some(t) = s.tail() {
-        bytes.extend_from_slice(&t);
-    }
-    PdfFile::open(bytes).ok()
 }
 
 /// A field's scripts as `af` reads them: Acrobat's own calls recognised, the
@@ -824,5 +817,24 @@ mod tests {
         ];
         let mut s = session(edits_edit::fixtures::pdf_of(&objs));
         assert!(Scripts::new(&mut s, "a.pdf").unwrap().is_none());
+    }
+
+    #[test]
+    fn shown_decrypts_user_password_form_scripts() {
+        use edits_edit::Protection;
+        use edits_edit::pdf::crypt::Permissions;
+
+        let mut s = session(edits_edit::fixtures::calc_form_pdf(&[("total", "event.value = '42';")]));
+        let protected = s.path().with_file_name("protected-scripts.pdf");
+        s.save_protected(
+            &protected,
+            &Protection::Set { user: "pw".into(), owner: "owner".into(), permissions: Permissions::default() },
+        )
+        .unwrap();
+        let mut reopened = Session::open_with_password(&protected, "pw").unwrap();
+        assert!(reopened.shown().is_ok(), "shown must decrypt user-password forms");
+        let js = Scripts::new(&mut reopened, "protected-scripts.pdf").unwrap();
+        assert!(js.is_some(), "document scripts and /CO must load on user-password forms");
+        let _ = std::fs::remove_file(&protected);
     }
 }

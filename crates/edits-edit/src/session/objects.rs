@@ -15,7 +15,6 @@
 //! on that clip. Objects inside form objects move with their form.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -139,7 +138,7 @@ impl Session {
             .get(index as usize)
             .ok_or_else(|| EditError::Pages(format!("there is no page {}", index + 1)))?;
         match slot.src {
-            PageSrc::Base(n) => Ok((n, slot.objects)),
+            PageSrc::Base(n) => Ok((n, slot.layers.objects)),
             _ => Err(EditError::Pages("only pages of the file itself have objects to edit".into())),
         }
     }
@@ -148,10 +147,8 @@ impl Session {
     pub fn page_objects(&self, index: u32) -> Result<Vec<PageObject>, EditError> {
         let (n, list) = self.object_page(index)?;
         let c = page_content(&self.base, n)?;
-        let edits: HashMap<[u32; 2], &ObjEdit> = list
-            .and_then(|k| self.object_lists.get(k as usize))
-            .map(|l| l.iter().map(|e| (e.id, e)).collect())
-            .unwrap_or_default();
+        let edits: HashMap<[u32; 2], &ObjEdit> =
+            self.layers.objects.at(list).map(|l| l.iter().map(|e| (e.id, e)).collect()).unwrap_or_default();
         Ok(found(&c)
             .into_iter()
             .filter_map(|f| {
@@ -173,12 +170,11 @@ impl Session {
 
     /// Moves, resizes, replaces or deletes object `id` on the page at `index`
     /// (one undo step).
-    pub fn set_page_object(&mut self, index: u32, id: &str, change: &ObjChange) -> Result<(), EditError> {
+    pub fn set_page_object(&mut self, index: u32, id: &str, change: &ObjChange) -> Result<super::Effect, EditError> {
         self.checked(&[index])?;
         let (n, list) = self.object_page(index)?;
         let key = parse_id(id).ok_or_else(|| EditError::Pages("no such object".into()))?;
-        let mut edits: Vec<ObjEdit> =
-            list.and_then(|k| self.object_lists.get(k as usize)).map(|l| l.as_ref().clone()).unwrap_or_default();
+        let mut edits: Vec<ObjEdit> = self.layers.objects.clone_at(list);
         let at = match edits.iter().position(|e| e.id == key) {
             Some(at) => at,
             None => {
@@ -223,13 +219,9 @@ impl Session {
             }
         }
         if *e == before {
-            return Ok(());
+            return Ok(super::Effect::none());
         }
-        self.object_lists.push(Arc::new(edits));
-        let mut order = self.order().to_vec();
-        order[index as usize].objects = Some(self.object_lists.len() as u32 - 1);
-        self.set_order(order)?;
-        Ok(())
+        self.set_layer(index, edits)
     }
 
     /// The splices that draw `edits` on page content `c`, and the pictures

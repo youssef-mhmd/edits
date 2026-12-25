@@ -148,15 +148,7 @@ pub fn signatures_of(data: Arc<Vec<u8>>, password: &str) -> Result<Vec<Signature
 /// The session's signature fields as on screen (its file with the update
 /// appended): unsaved changes count as changes after signing.
 pub fn signatures(session: &Session) -> Result<Vec<Signature>, Error> {
-    signatures_of(Arc::new(shown_bytes(session)?), session.password())
-}
-
-fn shown_bytes(session: &Session) -> Result<Vec<u8>, Error> {
-    let mut data = std::fs::read(session.path())?;
-    if let Some(tail) = session.tail() {
-        data.extend_from_slice(&tail);
-    }
-    Ok(data)
+    signatures_of(Arc::new(session.shown_bytes()?), session.password())
 }
 
 /// True if the session's file holds a signature or a document timestamp,

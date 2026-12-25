@@ -24,8 +24,6 @@
   let customH = $state(297);
   let margin = $state(20);
   let pages = $state(1);
-  let busy = $state(false);
-  let error = $state("");
 
   const mm = $derived.by((): [number, number] => {
     const [a, b] = size === "custom" ? [customW, customH] : SIZES[size];
@@ -42,21 +40,13 @@
       pages <= 500,
   );
 
-  async function go() {
-    busy = true;
-    error = "";
-    try {
-      const m = margin * MM;
-      if (await onmake([mm[0] * MM, mm[1] * MM], pages, [m, m, m, m])) onclose();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
+  function go() {
+    const m = margin * MM;
+    return onmake([mm[0] * MM, mm[1] * MM], pages, [m, m, m, m]);
   }
 </script>
 
-<Dialog title={t("new.title")} ok={t("new.ok")} canOk={valid} {busy} {error} onok={go} oncancel={onclose}>
+<Dialog title={t("new.title")} ok={t("new.ok")} canOk={valid} onok={go} oncancel={onclose}>
   <label>
     {t("new.size")}
     <select bind:value={size}>

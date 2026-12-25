@@ -8,7 +8,7 @@
 //! paths whose corners are known in metres, so each reading has an exact
 //! expected value.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -18,7 +18,7 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Document, Object, Stream, dictionary};
 
 use crate::Res;
-use crate::check::{password_for, pdf_files, run_child};
+use crate::harness::{self, Tally, Verdict, password_for, pdf_files};
 
 /// Points in one metre at 1:50 (20 mm of paper).
 const M: f64 = 20.0 * 72.0 / 25.4;
@@ -221,19 +221,6 @@ pub fn fixtures(dir: &Path) -> Res<bool> {
 }
 
 /// A check's outcome, printed as it goes.
-struct Tally {
-    failed: usize,
-}
-
-impl Tally {
-    fn check(&mut self, ok: bool, what: impl std::fmt::Display) {
-        println!("  {} {what}", if ok { "PASS" } else { "FAIL" });
-        if !ok {
-            self.failed += 1;
-        }
-    }
-}
-
 fn shown(path: &Path) -> Res<edits_craft::Shown> {
     Ok(edits_craft::open_bytes(Arc::new(std::fs::read(path)?), "")?)
 }
@@ -248,7 +235,7 @@ fn exact(a: f64, b: f64) -> bool {
 }
 
 pub fn check(dir: &Path, corpus: &Path) -> Res<bool> {
-    let mut t = Tally { failed: 0 };
+    let mut t = Tally::pass_fail();
     let plan = dir.join("floor-plan.pdf");
     if !plan.exists() {
         return Err(format!("{} is missing: run edits-bench measure-fixtures first", plan.display()).into());
@@ -394,17 +381,16 @@ pub fn check(dir: &Path, corpus: &Path) -> Res<bool> {
     let files = pdf_files(corpus)?;
     let (mut bad, mut refused, mut pages_read, mut slowest) = (0, 0, 0usize, (0.0f64, String::new()));
     for f in &files {
-        let (verdict, detail) = run_child(&["measure-file", f.to_str().unwrap_or_default()]);
-        match verdict.as_str() {
-            "OK" => {
-                let n: usize = field(&detail, "pages=").unwrap_or(0.0) as usize;
-                pages_read += n;
-                let worst = field(&detail, "worst_ms=").unwrap_or(0.0);
+        let (verdict, detail) = harness::isolated("measure", f);
+        match verdict {
+            Verdict::Ok => {
+                pages_read += detail.get_usize("pages").unwrap_or(0);
+                let worst = detail.get_f64("worst_ms").unwrap_or(0.0);
                 if worst > slowest.0 {
                     slowest = (worst, f.display().to_string());
                 }
             }
-            "REFUSED" => refused += 1,
+            Verdict::Refused => refused += 1,
             _ => {
                 bad += 1;
                 println!("  {verdict} {}  {detail}", f.display());
@@ -419,16 +405,7 @@ pub fn check(dir: &Path, corpus: &Path) -> Res<bool> {
     );
     t.check(bad == 0, format!("{bad} crashed or hung"));
 
-    println!(
-        "\n{}",
-        if t.failed == 0 { "measure-check: PASS".to_string() } else { format!("measure-check: {} FAILED", t.failed) }
-    );
-    Ok(t.failed == 0)
-}
-
-fn field(s: &str, key: &str) -> Option<f64> {
-    let i = s.find(key)? + key.len();
-    s[i..].split_whitespace().next()?.parse().ok()
+    Ok(t.finish("measure-check"))
 }
 
 fn shoelace(c: &[(f64, f64)]) -> f64 {
@@ -508,6 +485,4 @@ pub fn file(path: &Path) -> Res<bool> {
 }
 
 /// The default folder of the plans.
-pub fn default_dir() -> PathBuf {
-    PathBuf::from("corpus/files/measure")
-}
+pub const DIR: &str = "corpus/files/measure";

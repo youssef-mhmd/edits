@@ -31,31 +31,20 @@
   let real = $state("");
   let precision = $state(2);
   let which = $state<"page" | "all">("page");
-  let busy = $state(false);
-  let error = $state("");
 
   const canOk = $derived(how === "type" ? text.trim().length > 0 : drawn !== null && real.trim().length > 0);
 
-  async function apply() {
-    busy = true;
-    error = "";
+  function apply() {
     const pages = which === "all" ? [...Array(count).keys()] : [page];
     const spec: ScaleSpec =
       how === "type"
         ? { text: text.trim(), precision }
         : { from: drawn!.from, to: drawn!.to, real: real.trim(), page, precision };
-    try {
-      await onapply(pages, spec);
-      onclose();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
+    return onapply(pages, spec);
   }
 </script>
 
-<Dialog title={t("scale.title")} ok={t("scale.ok")} {canOk} {busy} {error} onok={apply} oncancel={onclose}>
+<Dialog title={t("scale.title")} ok={t("scale.ok")} {canOk} onok={apply} oncancel={onclose}>
   {#if missing}
     <p class="note missing">{t("scale.missing")}</p>
   {:else if current}
@@ -96,7 +85,7 @@
     </label>
     <label><input type="radio" bind:group={which} value="all" /> {t("scale.allPages", { n: count })}</label>
   </fieldset>
-  {#snippet extra()}
+  {#snippet extra({ busy })}
     {#if missing}
       <button
         type="button"
