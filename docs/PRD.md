@@ -45,7 +45,7 @@ Each feature lists the milestone that delivers it.
 - Clickable links, internal and web.
 - Several documents in tabs; recent files; reopen at the last position.
 - Password-protected files.
-- Print.
+- Print. *(Print layouts as Acrobat's Print dialog makes them, fit, actual size, shrink, custom scale, pages per sheet, booklets and posters, with sheet previews: M26, with `pdfcraft-print`.)*
 - Light and dark theme; English and Arabic interface, with the layout mirrored for Arabic.
 
 ### 5.2 Annotate and mark up (M2)

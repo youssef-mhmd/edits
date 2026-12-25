@@ -32,6 +32,7 @@ import {
   type Changed,
   type ItemView,
   type LinkView,
+  type MarkupKind,
   type ObjectView,
   type ParagraphView,
   type TableData,
@@ -109,7 +110,14 @@ export type Tool =
   | "certsign"
   /** Measure distance, perimeter or area, or draw a known length for a scale (M23). */
   | MeasureTool
-  | ItemTool;
+  | ItemTool
+  /** Mark up each text selection made while it is on (highlight, underline, ...). */
+  | MarkupKind;
+
+const MARK_TOOLS: Tool[] = ["highlight", "underline", "strikeout", "squiggly"];
+
+/** A sticky text mark-up tool: pressing selects text, and the app marks each selection. */
+export const isMarkTool = (t: Tool): t is MarkupKind => MARK_TOOLS.includes(t);
 
 /** Tools that place something where the page is clicked (or a box is dragged). */
 const PLACING: Tool[] = ["note", "text", "stamp", "image", "tick", "cross", "sign"];
@@ -1495,6 +1503,10 @@ export class Viewer {
       if (!this.editor) return;
       this.selectAnnot(null);
       void this.measure.down(at.page, at.fx, at.fy, e);
+      return;
+    }
+    if (isMarkTool(this._tool)) {
+      this.startTextSelection(at, e);
       return;
     }
     if (this._tool !== "select") {

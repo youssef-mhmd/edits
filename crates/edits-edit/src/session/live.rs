@@ -6,25 +6,23 @@
 //! which is one `set_paragraph`. Any other change, undo, redo or save
 //! closes it first, so the hole is never saved.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use super::pages::{PageSlot, PageSrc};
-use super::text::{
-    LIVE_LIST, OwnMap, SpanFormat, SpanView, StylePatch, Substitution, TextEdit, glyph_keys, span_views, split_align,
-    subs_of,
-};
+use super::pages::PageSlot;
+use super::text::LIVE_LIST;
 use super::{EditError, Session};
 use crate::content::layout::GlyphRef;
-use crate::content::{Element, PageContent, Paint, page_content};
+use crate::content::{Element, PageContent};
 use crate::report::{Excess, LayoutReport};
-use crate::textedit::caret::{Caret, KeptGlyph, caret_with};
+use crate::textedit::caret::Caret;
+use crate::textedit::model::{SpanFormat, SpanView, StylePatch, Substitution, TextEdit, span_views, split_align};
 use crate::textedit::preview::{SnippetBase, kept_ops, snippet_pdf};
+use crate::textedit::set::{Laid, Other, OwnMap, PageText, line_boxes, over_runs, subs_of};
 use crate::textedit::spans::{RunLook, Span, look_of_style, patch_look, utf16_to_byte};
-use crate::textedit::write::{SetBlock, SetLines, block_ops, block_refs};
+use crate::textedit::write::{SetLines, block_ops, write_text};
 
 /// The block open for typing.
 pub(super) struct Live {
@@ -50,27 +48,16 @@ pub(super) struct Live {
 /// The page as the live block needs it, read when the block opens so that
 /// typing never reads the page again.
 pub(super) struct LiveCache {
-    content: PageContent,
+    /// The page's content, glyphs and layout (`Reach::stopped` asked once).
+    page: PageText,
     /// The objects every snippet copies.
-    base: SnippetBase,
+    snippet: SnippetBase,
     /// The file's fonts the block's looks were drawn in, when they can be used.
     owns: OwnMap,
-    /// Where a one-line block is stopped (`Reach::stopped`), asked once.
-    reach: Option<[bool; 2]>,
-    /// Glyph keys back to the model's glyphs.
-    by_key: HashMap<[u32; 3], GlyphRef>,
     /// What else the page draws, where grown text could run over it.
     others: Vec<Other>,
     /// The old block's bottom: only text below it counts as grown.
     old_bottom: f32,
-}
-
-/// Something else on the page, in user space.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Other {
-    rect: [f32; 4],
-    /// The block's old box lies inside it: only its edges count.
-    frame: bool,
 }
 
 /// One change of the live block: its whole new text, then a format of a
@@ -190,26 +177,30 @@ impl Session {
     /// Opens paragraph `id` on the page at `index` for typing: the page is
     /// drawn without it until `commit_live` or `cancel_live`. Any block
     /// already open is closed first.
-    pub fn open_live(&mut self, index: u32, id: &str) -> Result<LiveBlock, EditError> {
-        let had = self.drop_live();
+    pub fn open_live(&mut self, index: u32, id: &str) -> Result<(LiveBlock, super::Effect), EditError> {
+        let prev = self.drop_live_key();
         let opened = self.live_of(index, id);
         let (live, block) = match opened {
             Ok(v) => v,
             Err(e) => {
-                if had {
+                if prev.is_some() {
                     self.rebuild()?;
                 }
                 return Err(e);
             }
         };
-        self.redraw.insert(live.key);
+        let key = live.key;
         self.live = Some(live);
         if let Err(e) = self.rebuild() {
             self.live = None;
             self.rebuild()?;
             return Err(e.into());
         }
-        Ok(block)
+        let mut redraw: Vec<u32> =
+            prev.into_iter().chain(std::iter::once(key)).filter_map(|k| self.index_of(k)).collect();
+        redraw.sort_unstable();
+        redraw.dedup();
+        Ok((block, super::Effect::with_redraw(redraw)))
     }
 
     /// The live block for paragraph `id` on the page at `index`, refused as
@@ -222,11 +213,7 @@ impl Session {
         }
         let key = self.key_of(index).ok_or_else(|| EditError::Pages(format!("there is no page {}", index + 1)))?;
         edits[at].hole = true;
-        let bbox = match union(base.lines.iter().map(|l| l.bbox)) {
-            Some(b) => b,
-            // Lines kept by an older version have no boxes: the paragraph's.
-            None => self.paragraph_lines(index, id)?.map_or([0.0; 4], |(p, _)| p.bbox),
-        };
+        let bbox = self.old_box(index, id, &base)?;
         let cache = self.live_cache(index, &base, bbox)?;
         let block = LiveBlock { page: index, id: id.to_string(), text: base.text.clone(), rtl: base.style.rtl, bbox };
         let cur = base.clone();
@@ -235,32 +222,12 @@ impl Session {
 
     /// Reads what typing in edit `e` on the page at `index` needs.
     fn live_cache(&self, index: u32, e: &TextEdit, bbox: [f32; 4]) -> Result<LiveCache, EditError> {
-        let (n, _) = self.base_page_of(index)?;
-        let content = page_content(&self.base, n)?;
-        let by_key = glyph_keys(&content);
+        let page = self.page_text(index)?;
         // Read whatever the style: a later change may set it in the file's face again.
-        let owns = self.read_owns(&mut self.own_fonts(&content, n), e);
-        let mut keys: Vec<Vec<u8>> = Vec::new();
-        for o in owns.values() {
-            if !keys.contains(&o.key) {
-                keys.push(o.key.clone());
-            }
-        }
-        let mut paints: Vec<Paint> = Vec::new();
-        for g in e.lines.iter().flat_map(|l| l.glyphs.iter()).filter_map(|k| by_key.get(k)) {
-            if let Some(Element::Text(run)) = content.elements.get(g.el) {
-                if !run.font_key.is_empty() && !keys.contains(&run.font_key) {
-                    keys.push(run.font_key.clone());
-                }
-                if !paints.contains(&run.paint) {
-                    paints.push(run.paint.clone());
-                }
-            }
-        }
-        let base = SnippetBase::new(&self.base, n, &keys, &paints)?;
-        let page = self.page_area(index);
-        let others = others_of(&content, e, &by_key, bbox, page);
-        Ok(LiveCache { content, base, owns, reach: None, by_key, others, old_bottom: bbox[1] })
+        let owns = page.owns_for(&self.base, &self.own_cache, e, true);
+        let snippet = page.snippet_base(&self.base, e, &owns)?;
+        let others = page.others(e, bbox, self.page_area(index));
+        Ok(LiveCache { page, snippet, owns, others, old_bottom: bbox[1] })
     }
 
     /// The area of the page at `index` (its /MediaBox; Letter when unreadable).
@@ -282,27 +249,34 @@ impl Session {
     /// commit.
     pub fn live_set(&mut self, steps: &[LiveStep]) -> Result<LiveSet, EditError> {
         let t0 = Instant::now();
-        let live = self.live.as_mut().ok_or_else(|| EditError::Pages("no paragraph is open".into()))?;
+        let mut live = self.live.take().ok_or_else(|| EditError::Pages("no paragraph is open".into()))?;
         for step in steps {
             live.step(step);
         }
-        let live = self.live.as_ref().ok_or_else(|| EditError::Pages("no paragraph is open".into()))?;
+        let out = self.live_snippet(&mut live, t0);
+        self.live = Some(live);
+        Ok(out)
+    }
+
+    /// `live` set as the commit would set it, and its snippet: kept lines
+    /// are copied when every glyph's font has a name and was copied;
+    /// otherwise set again.
+    fn live_snippet(&self, live: &mut Live, t0: Instant) -> LiveSet {
         let e = &live.cur;
+        let cache = &mut live.cache;
+        let snippet = &cache.snippet;
+        let layout = self.group_layout(&cache.page);
+        let copied = |c: &PageContent, g: &GlyphRef| matches!(c.elements.get(g.el), Some(Element::Text(r)) if snippet.has_font(&r.font_key));
+        let Laid { set, kept, changed, caret } = cache.page.lay(e, &cache.owns, &layout, copied);
         let cache = &live.cache;
-        let Laid { set, kept, changed, caret, reach: got } = self.lay(live);
         let subs = subs_of(&set, e);
         let (spans, _) = span_views(&e.text, &set.spans);
         let set_us = t0.elapsed().as_micros() as u64;
 
         let t1 = Instant::now();
-        let (own_ops, blocks) = block_ops(&set, &changed, &|k| cache.base.has_space(k));
-        let (ops, fonts) = if blocks.is_empty() {
-            (String::new(), Vec::new())
-        } else {
-            let refs = block_refs(&blocks);
-            let (ops, fonts) = edits_text::pdf_text_fonts(&[refs.as_slice()], &cache.base.font_prefix());
-            (ops.concat(), fonts)
-        };
+        let chunks = block_ops(&set, &changed, &|k| cache.snippet.has_space(k));
+        let (mut pages, fonts) = write_text(&[&chunks], &cache.snippet.font_prefix());
+        let ops = pages.pop().unwrap_or_default();
         let mut area: Option<[f32; 4]> = None;
         let mut any = false;
         let mut grow = |b: [f32; 4]| {
@@ -321,7 +295,7 @@ impl Session {
         }
         // The kept glyphs' ink, which may reach past their lines' boxes.
         for g in &kept {
-            if let Some(Element::Text(r)) = cache.content.elements.get(g.el)
+            if let Some(Element::Text(r)) = cache.page.content.elements.get(g.el)
                 && let Some(b) = r.glyphs.get(g.g).map(|x| x.bbox)
                 && b[2] > b[0]
             {
@@ -332,90 +306,49 @@ impl Session {
         let area = area.map_or([0.0; 4], |a| [a[0] - pad, a[1] - pad, a[2] + pad, a[3] + pad]);
         let over = over_runs(&cache.others, &line_boxes(&caret), cache.old_bottom);
         let pdf = any.then(|| {
-            let content = format!("{}{ops}{own_ops}", kept_ops(&cache.content, &cache.base, &kept));
-            Arc::new(snippet_pdf(&cache.base, &content, &fonts))
+            let content = format!("{}{ops}", kept_ops(&cache.page.content, &cache.snippet, &kept));
+            Arc::new(snippet_pdf(&cache.snippet, &content, &fonts))
         });
         let write_us = t1.elapsed().as_micros() as u64;
-        if let Some(l) = self.live.as_mut() {
-            l.cache.reach = got;
-        }
-        Ok(LiveSet { pdf, area, caret, over, subs, spans, set_us, write_us })
+        LiveSet { pdf, area, caret, over, subs, spans, set_us, write_us }
     }
 }
 
-/// The live block as set: the block, the kept glyphs, the lines set again,
-/// the caret stops, and the one-line block's reach once asked.
-struct Laid {
-    set: SetBlock,
-    kept: Vec<GlyphRef>,
-    changed: Vec<usize>,
-    caret: Caret,
-    reach: Option<[bool; 2]>,
-}
-
-/// Each line's box with text (left, bottom, right, top, user space): its
-/// clusters' edges and the caret's top and bottom.
-fn line_boxes(caret: &Caret) -> Vec<[f32; 4]> {
-    caret
-        .lines
-        .iter()
-        .filter(|l| !l.clusters.is_empty())
-        .map(|l| {
-            let (x0, x1) = l.clusters.iter().fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c[2]), b.max(c[3])));
-            [x0, l.bottom, x1, l.top]
-        })
-        .collect()
-}
-
 impl Session {
-    /// Sets `live`'s edit as the commit would: kept lines are copied when
-    /// every glyph's font has a name and was copied; otherwise set again.
-    fn lay(&self, live: &Live) -> Laid {
-        let e = &live.cur;
-        let cache = &live.cache;
-        let mut got = cache.reach;
-        let mut reach = || {
-            *got.get_or_insert_with(|| {
-                let slot = self.index_of(live.key).and_then(|i| self.order().get(i as usize));
-                let Some((n, groups)) = slot.and_then(|s| match s.src {
-                    PageSrc::Base(n) => Some((n, s.groups)),
-                    _ => None,
-                }) else {
-                    return [true; 2];
-                };
-                let c = &cache.content;
-                let lay = self.grouped_by(groups, Some(n), c);
-                e.lines
-                    .first()
-                    .and_then(|l| l.glyphs.first())
-                    .and_then(|&k| crate::textedit::group::line_of(c, &lay, k))
-                    .map_or([true; 2], |i| crate::textedit::read::reach(&lay, &lay.lines[i]).stopped)
-            })
-        };
-        let set = self.set_block(&cache.content, e, &cache.owns, &mut reach);
-        let named = |g: &GlyphRef| matches!(cache.content.elements.get(g.el), Some(Element::Text(r)) if cache.base.has_font(&r.font_key));
-        let mut kept = Vec::new();
-        let mut kept_lines: Vec<Option<Vec<KeptGlyph>>> = Vec::with_capacity(set.kept.len());
-        let mut changed = Vec::new();
-        for (k, &keep) in set.kept.iter().enumerate() {
-            let glyphs: Option<Vec<GlyphRef>> = e
-                .lines
-                .get(k)
-                .filter(|_| keep)
-                .map(|o| o.glyphs.iter().filter_map(|g| cache.by_key.get(g).copied()).collect());
-            match glyphs {
-                Some(gs) if gs.iter().all(named) => {
-                    kept_lines.push(Some(gs.iter().filter_map(|g| kept_glyph(&cache.content, g)).collect()));
-                    kept.extend(gs);
-                }
-                _ => {
-                    kept_lines.push(None);
-                    changed.push(k);
-                }
-            }
+    /// Paragraph `id` on the page at `index` with `text` and `style`, set
+    /// as `paragraph_set` would set it, for the agents' reports (refused as
+    /// `set_paragraph` refuses): the edit as it was, as it would be, its old
+    /// box, the page and the block. Nothing is copied for a snippet.
+    fn report_lay(
+        &self,
+        index: u32,
+        id: &str,
+        text: Option<&str>,
+        style: Option<&StylePatch>,
+    ) -> Result<(TextEdit, [f32; 4], PageText, Laid), EditError> {
+        self.checked(&[index])?;
+        let (_, _, base) = self.edit_of(index, id, None, None)?;
+        if base.scan.is_some() {
+            return Err(EditError::Pages("recognised text on a scan is corrected with set_scan_text".into()));
         }
-        let caret = caret_with(&set, e, &kept_lines);
-        Laid { set, kept, changed, caret, reach: got }
+        let bbox = self.old_box(index, id, &base)?;
+        let cur = base.with(text, style);
+        let mut page = self.page_text(index)?;
+        let owns = page.owns_for(&self.base, &self.own_cache, &cur, false);
+        let layout = self.group_layout(&page);
+        // As the commit keeps lines: a glyph whose font has a name.
+        let named = |c: &PageContent, g: &GlyphRef| matches!(c.elements.get(g.el), Some(Element::Text(r)) if !r.font_key.is_empty());
+        let laid = page.lay(&cur, &owns, &layout, named);
+        Ok((cur, bbox, page, laid))
+    }
+
+    /// The union of edit `e`'s old lines' boxes; the paragraph's for lines
+    /// kept by an older version, which have none.
+    fn old_box(&self, index: u32, id: &str, e: &TextEdit) -> Result<[f32; 4], EditError> {
+        Ok(match union(e.lines.iter().map(|l| l.bbox)) {
+            Some(b) => b,
+            None => self.paragraph_lines(index, id)?.map_or([0.0; 4], |(p, _)| p.bbox),
+        })
     }
 
     /// The box (left, bottom, right, top, user space) paragraph `id` on the
@@ -429,10 +362,8 @@ impl Session {
         text: Option<&str>,
         style: Option<&StylePatch>,
     ) -> Result<[f32; 4], EditError> {
-        let (mut live, block) = self.live_of(index, id)?;
-        live.cur = live.base.with(text, style);
-        let Laid { caret, .. } = self.lay(&live);
-        Ok(union(line_boxes(&caret).into_iter()).unwrap_or(block.bbox))
+        let (_, bbox, _, Laid { caret, .. }) = self.report_lay(index, id, text, style)?;
+        Ok(union(line_boxes(&caret).into_iter()).unwrap_or(bbox))
     }
 
     /// How paragraph `id` on the page at `index` is drawn now (agents,
@@ -441,11 +372,10 @@ impl Session {
     /// when its lines had to be set wider), and where its new lines run over
     /// other content. Reads only.
     pub fn paragraph_report(&self, index: u32, id: &str) -> Result<LayoutReport, EditError> {
-        let (live, block) = self.live_of(index, id)?;
-        let Laid { set, caret, .. } = self.lay(&live);
-        let e = &live.cur;
+        let (e, bbox, page, Laid { set, caret, .. }) = self.report_lay(index, id, None, None)?;
+        let e = &e;
         let boxes = line_boxes(&caret);
-        let rect = union(boxes.iter().copied()).unwrap_or([block.bbox[0], block.bbox[3], block.bbox[2], block.bbox[3]]);
+        let rect = union(boxes.iter().copied()).unwrap_or([bbox[0], bbox[3], bbox[2], bbox[3]]);
         // Down: the last line's baseline below the file's last line's; wider:
         // the box the lines were set in past the paragraph's own.
         // A moved paragraph is measured from where it was moved to, and
@@ -462,178 +392,27 @@ impl Session {
         // the text; the own path's lines are only counted.
         let wrapped = match &set.lines {
             SetLines::Installed(lay) => crate::report::wrapped(lay),
-            SetLines::Own(_) => lines > e.text.split('\n').count(),
+            SetLines::Own { .. } => lines > e.text.split('\n').count(),
         };
         Ok(LayoutReport {
             rect,
             lines: Some(lines),
             wrapped: Some(wrapped),
             overflow,
-            runs_over: over_runs(&live.cache.others, &boxes, if moved { f32::INFINITY } else { live.cache.old_bottom }),
+            runs_over: over_runs(
+                &page.others(e, bbox, self.page_area(index)),
+                &boxes,
+                if moved { f32::INFINITY } else { bbox[1] },
+            ),
             ..LayoutReport::default()
         })
     }
 }
 
-/// Whether two boxes share area or touch.
-fn touch(a: &[f32; 4], b: &[f32; 4]) -> bool {
-    a[0] <= b[2] + 0.5 && b[0] <= a[2] + 0.5 && a[1] <= b[3] && b[1] <= a[3]
-}
-
-/// What else the page draws, other than the block's own glyphs: text (a
-/// run's neighbouring glyphs on one line joined), pictures, form objects and
-/// paths that paint. Shadings, clip-only paths, and paths and pictures over
-/// half the page are left out (backgrounds).
-/// A box with only finite numbers.
-fn valid(r: &[f32; 4]) -> bool {
-    r.iter().all(|v| v.is_finite())
-}
-
-fn others_of(
-    c: &PageContent,
-    e: &TextEdit,
-    by_key: &HashMap<[u32; 3], GlyphRef>,
-    old: [f32; 4],
-    page: f32,
-) -> Vec<Other> {
-    let own: std::collections::HashSet<(usize, usize)> =
-        e.lines.iter().flat_map(|l| l.glyphs.iter()).filter_map(|k| by_key.get(k)).map(|g| (g.el, g.g)).collect();
-    let has_old = old[2] > old[0] && old[3] > old[1];
-    let holds = |r: &[f32; 4]| {
-        has_old && r[0] <= old[0] + 0.5 && r[1] <= old[1] + 0.5 && r[2] >= old[2] - 0.5 && r[3] >= old[3] - 0.5
-    };
-    let big = |r: &[f32; 4]| (r[2] - r[0]) * (r[3] - r[1]) > page / 2.0;
-    let mut out = Vec::new();
-    // A thin box (a ruled line) is given some thickness.
-    let thick = |mut r: [f32; 4]| {
-        for (a, b) in [(0, 2), (1, 3)] {
-            if r[b] - r[a] < 1.0 {
-                let m = (r[a] + r[b]) / 2.0;
-                r[a] = m - 0.5;
-                r[b] = m + 0.5;
-            }
-        }
-        r
-    };
-    for (i, el) in c.elements.iter().enumerate() {
-        match el {
-            Element::Text(run) => {
-                let mut cur: Option<([f32; 4], f32)> = None;
-                for (j, g) in run.glyphs.iter().enumerate() {
-                    let b = g.bbox;
-                    if own.contains(&(i, j)) {
-                        // The join stops at the block's own glyph.
-                        if let Some((r, _)) = cur.take() {
-                            out.push(Other { rect: r, frame: false });
-                        }
-                        continue;
-                    }
-                    if !(valid(&b) && b[2] > b[0] && b[3] > b[1]) {
-                        continue;
-                    }
-                    cur = match cur {
-                        // Glyphs of one line, no more than an em apart.
-                        Some((r, y)) if (y - g.y).abs() < 0.5 && (b[0] - r[2]).max(r[0] - b[2]) <= run.size.abs() => {
-                            Some(([r[0].min(b[0]), r[1].min(b[1]), r[2].max(b[2]), r[3].max(b[3])], y))
-                        }
-                        prev => {
-                            if let Some((r, _)) = prev {
-                                out.push(Other { rect: r, frame: false });
-                            }
-                            Some((b, g.y))
-                        }
-                    };
-                }
-                if let Some((r, _)) = cur {
-                    out.push(Other { rect: r, frame: false });
-                }
-            }
-            Element::Image(im) if valid(&im.bbox) && !big(&im.bbox) && im.bbox[2] > im.bbox[0] => {
-                out.push(Other { rect: im.bbox, frame: holds(&im.bbox) });
-            }
-            Element::Form { bbox, .. } if valid(bbox) && bbox[2] > bbox[0] && bbox[3] > bbox[1] => {
-                out.push(Other { rect: *bbox, frame: holds(bbox) });
-            }
-            Element::Path(p)
-                if (p.stroke || p.fill)
-                    && valid(&p.bbox)
-                    && p.bbox[2] >= p.bbox[0]
-                    && p.bbox[3] >= p.bbox[1]
-                    && !big(&p.bbox) =>
-            {
-                let r = thick(p.bbox);
-                out.push(Other { rect: r, frame: holds(&r) });
-            }
-            _ => {}
-        }
-    }
-    // Text grows downwards: what lies wholly above the old bottom never matches.
-    // A frame's bottom edge is a strip half a point either side.
-    out.retain(|o| o.rect[1] < old[1] + 0.5);
-    out
-}
-
-/// Where the lines' boxes (user space, left, bottom, right, top) run over
-/// `others` below `old_bottom`: the intersections, merged where they touch
-/// on one line. A frame counts by its four edges, as 1 pt strips.
-fn over_runs(others: &[Other], lines: &[[f32; 4]], old_bottom: f32) -> Vec<[f32; 4]> {
-    let mut out = Vec::new();
-    for l in lines {
-        let part = [l[0], l[1], l[2], l[3].min(old_bottom)];
-        if part[3] <= part[1] {
-            continue;
-        }
-        let mut hits: Vec<[f32; 4]> = Vec::new();
-        let mut add = |r: &[f32; 4]| {
-            let x = [part[0].max(r[0]), part[1].max(r[1]), part[2].min(r[2]), part[3].min(r[3])];
-            if x[2] > x[0] && x[3] > x[1] {
-                hits.push(x);
-            }
-        };
-        for o in others {
-            let r = o.rect;
-            if o.frame {
-                for s in [
-                    [r[0], r[1] - 0.5, r[2], r[1] + 0.5],
-                    [r[0], r[3] - 0.5, r[2], r[3] + 0.5],
-                    [r[0] - 0.5, r[1], r[0] + 0.5, r[3]],
-                    [r[2] - 0.5, r[1], r[2] + 0.5, r[3]],
-                ] {
-                    add(&s);
-                }
-            } else {
-                add(&r);
-            }
-        }
-        hits.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        let mut merged: Vec<[f32; 4]> = Vec::new();
-        for h in hits {
-            match merged.last_mut() {
-                Some(m) if touch(m, &h) => *m = [m[0].min(h[0]), m[1].min(h[1]), m[2].max(h[2]), m[3].max(h[3])],
-                _ => merged.push(h),
-            }
-        }
-        out.extend(merged);
-    }
-    out
-}
-
-/// Glyph `g` as the caret needs it (its edges along the baseline).
-fn kept_glyph(c: &PageContent, g: &GlyphRef) -> Option<KeptGlyph> {
-    let Some(Element::Text(run)) = c.elements.get(g.el) else { return None };
-    let glyph = run.glyphs.get(g.g)?;
-    Some(KeptGlyph {
-        text: glyph.text.clone(),
-        x0: glyph.x,
-        x1: glyph.x + glyph.adv,
-        mid: (glyph.bbox[0] + glyph.bbox[2]) / 2.0,
-    })
-}
-
 impl Session {
     /// Applies `steps` to the open block (see `live_set`) and closes it:
     /// one undo step, none when nothing changed.
-    pub fn commit_live(&mut self, steps: &[LiveStep]) -> Result<(), EditError> {
+    pub fn commit_live(&mut self, steps: &[LiveStep]) -> Result<super::Effect, EditError> {
         let Some(mut live) = self.live.take() else {
             return Err(EditError::Pages("no paragraph is open".into()));
         };
@@ -641,25 +420,32 @@ impl Session {
             live.step(step);
         }
         debug_assert!(live.list.get(live.at).is_some_and(|e| e.hole && e.id == live.base.id));
-        self.redraw.insert(live.key);
-        let steps = self.undo.len();
+        let steps_before = self.undo.len();
+        let page = self.index_of(live.key);
         // The page by its key: its index is the one it has now.
-        let r = match self.index_of(live.key) {
+        let mut r = match page {
             Some(index) => self.change_paragraph(index, &live.id, |_| Ok(live.cur.clone())),
             None => Err(EditError::Pages("the paragraph's page is gone".into())),
         };
         // Nothing pushed: the page is built again without the hole.
-        if r.is_err() || self.undo.len() == steps {
+        if r.is_err() || self.undo.len() == steps_before {
             self.rebuild()?;
+        }
+        if let Ok(ref mut eff) = r
+            && let Some(p) = page
+        {
+            eff.merge(super::Effect::with_redraw(vec![p]));
         }
         r
     }
 
     /// Closes the open block without a change.
-    pub fn cancel_live(&mut self) -> Result<(), EditError> {
-        self.drop_live();
+    pub fn cancel_live(&mut self) -> Result<super::Effect, EditError> {
+        let Some(key) = self.drop_live_key() else {
+            return Ok(super::Effect::none());
+        };
         self.rebuild()?;
-        Ok(())
+        Ok(super::Effect::with_redraw(self.index_of(key).into_iter().collect()))
     }
 
     /// The page (index) of the block open for typing.
@@ -672,29 +458,29 @@ impl Session {
         let l = self.live.as_ref()?;
         let i = self.index_of(l.key)? as usize;
         let mut order = self.order().to_vec();
-        order[i].text = Some(LIVE_LIST);
+        order[i].layers.text = Some(LIVE_LIST);
         Some(order)
     }
 
-    /// Forgets the open block (the caller rebuilds); its page is drawn
-    /// again. True if there was one.
+    /// Forgets the open block and returns its page key (the caller rebuilds
+    /// and includes it in `Effect::redraw`).
+    pub(super) fn drop_live_key(&mut self) -> Option<u32> {
+        self.live.take().map(|l| l.key)
+    }
+
+    /// Forgets the open block (for whole-file save/rewrite paths).
     pub(super) fn drop_live(&mut self) -> bool {
-        match self.live.take() {
-            Some(l) => {
-                self.redraw.insert(l.key);
-                true
-            }
-            None => false,
-        }
+        self.drop_live_key().is_some()
     }
 
     /// Closes the open block when there is nothing else to do (undo or redo
     /// with an empty history).
-    pub(super) fn closed_live(&mut self) -> Result<Vec<u32>, EditError> {
-        if self.drop_live() {
-            self.rebuild()?;
-        }
-        Ok(Vec::new())
+    pub(super) fn closed_live(&mut self) -> Result<super::Effect, EditError> {
+        let Some(key) = self.drop_live_key() else {
+            return Ok(super::Effect::none());
+        };
+        self.rebuild()?;
+        Ok(super::Effect::with_redraw(self.index_of(key).into_iter().collect()))
     }
 }
 
@@ -743,11 +529,51 @@ mod tests {
     }
 
     #[test]
+    fn reports_and_box_match_live_without_snippet_base() {
+        use crate::textedit::preview::BUILT;
+        let built = || BUILT.with(std::cell::Cell::get);
+        let (mut s, id, text) = open("live-report-no-snippet");
+        let longer = format!("{text} and a good deal more text to set");
+        let before = built();
+        let report = s.paragraph_report(0, &id).unwrap();
+        let bbox = s.paragraph_box(0, &id, Some(&longer), None).unwrap();
+        assert_eq!(built(), before, "reports copy nothing for a snippet");
+        assert_eq!(report.lines, Some(3));
+        s.open_live(0, &id).unwrap();
+        assert_eq!(built(), before + 1, "opening copies once");
+        let set = s.live_set(&[LiveStep::of(longer.clone())]).unwrap();
+        let set2 = s.live_set(&[LiveStep::of(text.clone())]).unwrap();
+        assert_eq!(built(), before + 1, "typing copies nothing again");
+        let live_box = super::union(crate::textedit::set::line_boxes(&set.caret).into_iter()).unwrap();
+        for k in 0..4 {
+            assert!((live_box[k] - bbox[k]).abs() < 0.01, "{live_box:?} {bbox:?}");
+        }
+        assert_eq!(set2.caret.lines.len(), 3);
+    }
+
+    #[test]
+    fn a_one_line_blocks_reach_is_read_once() {
+        let (s, _, _) = open("live-reach-once");
+        let h = s.paragraphs(0).unwrap().into_iter().find(|p| p.text == "Heading below").unwrap();
+        let (edits, at, _) = s.edit_of(0, &h.id, None, None).unwrap();
+        let mut page = s.page_text(0).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let layout = |c: &PageContent| {
+            calls.set(calls.get() + 1);
+            s.grouped_by(None, Some(0), c)
+        };
+        let a = page.reach_of(&edits[at], &layout);
+        let b = page.reach_of(&edits[at], &layout);
+        assert_eq!(a, b);
+        assert_eq!(calls.get(), 1, "the page is laid out once");
+    }
+
+    #[test]
     fn an_open_block_leaves_a_hole() {
         let (mut s, id, text) = open("live-hole");
         let before = glyphs(&s);
         let status = s.status();
-        let live = s.open_live(0, &id).unwrap();
+        let (live, _) = s.open_live(0, &id).unwrap();
         assert_eq!((live.page, live.id.as_str(), live.text.as_str(), live.rtl), (0, id.as_str(), text.as_str(), false));
         let [x0, y0, x1, y1] = live.bbox;
         assert!(x0 <= 72.5 && x1 > 150.0 && y0 < 676.0 && y1 > 700.0, "the block's lines: {:?}", live.bbox);
@@ -826,14 +652,14 @@ mod tests {
     fn another_change_closes_the_block() {
         let (mut s, id, _) = open("live-other");
         let before = glyphs(&s);
-        s.open_live(0, &id).unwrap();
-        s.take_redraw();
+        let (_, open_eff) = s.open_live(0, &id).unwrap();
+        assert_eq!(open_eff.redraw, vec![0]);
         let mut a = Annot::new(0, Kind::Highlight);
         a.quads = vec![[72.0, 650.0, 150.0, 650.0, 72.0, 636.0, 150.0, 636.0]];
         a.fit_rect();
-        s.add(a).unwrap();
+        let (_, add_eff) = s.add(a).unwrap();
         assert_eq!(s.live_page(), None);
-        assert_eq!(s.take_redraw(), vec![0], "the page with the hole is drawn again");
+        assert_eq!(add_eff.redraw, vec![0], "the page with the hole is drawn again");
         assert_eq!(glyphs(&s), before, "the paragraph is back");
         let mut bytes = std::fs::read(s.path()).unwrap();
         bytes.extend_from_slice(&s.tail().unwrap());
@@ -1058,7 +884,7 @@ mod tests {
         for run in c.runs() {
             for g in run.glyphs.iter().filter(|g| !g.text.trim().is_empty()) {
                 let on_kept = kept.iter().any(|b| g.y >= b[1] && g.y <= b[3]);
-                let first = crate::content::layout::letters(&g.text).chars().next().unwrap().to_string();
+                let first = edits_text::script::fold_presentation(&g.text).chars().next().unwrap().to_string();
                 let hit = l.caret.lines.iter().flat_map(|line| line.clusters.iter()).any(|c| {
                     let odd = c[4] as u32 % 2 == 1;
                     piece(c) == first && if odd { (c[3] - (g.x + g.adv)).abs() < 0.5 } else { (c[2] - g.x).abs() < 0.5 }
@@ -1252,7 +1078,7 @@ mod tests {
         let path = temp(&format!("{name}.pdf"), &pdf_with(src, HELV));
         let mut s = Session::open(&path).unwrap();
         let p = s.paragraphs(0).unwrap().remove(0);
-        let b = s.open_live(0, &p.id).unwrap();
+        let (b, _) = s.open_live(0, &p.id).unwrap();
         let l = s.live_set(&[super::LiveStep::of(grown(&p.text, n))]).unwrap();
         (l.over, b.bbox[1])
     }
@@ -1358,7 +1184,8 @@ mod tests {
         let (mut s, id, _) = open("live-over-bad-box");
         s.open_live(0, &id).unwrap();
         let e = s.live.as_ref().unwrap().base.clone();
-        let others = super::others_of(&c, &e, &Default::default(), [72.0, 600.0, 300.0, 710.0], 612.0 * 792.0);
+        let page = crate::textedit::set::PageText::of_content(c);
+        let others = page.others(&e, [72.0, 600.0, 300.0, 710.0], 612.0 * 792.0);
         assert!(others.is_empty(), "{others:?}");
         let over = super::over_runs(&[], &[[72.0, 0.0, 300.0, 100.0]], 600.0);
         assert!(over.is_empty());
@@ -1461,6 +1288,31 @@ mod tests {
     }
 
     #[test]
+    fn an_underline_shows_in_the_snippet() {
+        let (mut s, id, _) = open("live-underline");
+        s.open_live(0, &id).unwrap();
+        let text = "The quick red fox.";
+        let on = StylePatch { underline: Some(true), ..Default::default() };
+        let l = s.live_set(&[LiveStep::of(text), fmt(text, 10, 13, on)]).unwrap();
+        assert!(l.spans.iter().any(|v| v.look.underline));
+        let rules: Vec<[f32; 4]> = snip(&l)
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                crate::content::Element::Path(p) if p.fill && !p.stroke => Some(p.bbox),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        let r = rules[0];
+        // Under "red" only, just below the baseline, inside the snippet's area.
+        let line = &l.caret.lines.iter().find(|c| c.start <= 10 && c.end >= 13).unwrap().clusters;
+        let edge = |u: u32| line.iter().find(|c| c[0] as u32 == u).copied().unwrap();
+        assert!((r[0] - edge(10)[2]).abs() < 0.01 && (r[2] - edge(12)[3]).abs() < 0.01, "{r:?}");
+        assert!(r[1] >= l.area[1] && r[2] <= l.area[2], "{r:?} in {:?}", l.area);
+    }
+
+    #[test]
     fn live_spans_answer_in_utf16() {
         let (mut s, id, _) = open("live-utf16");
         s.open_live(0, &id).unwrap();
@@ -1545,7 +1397,7 @@ mod tests {
                 assert_eq!(cur.spans, base.spans, "{a}..{b}");
                 // The file's font still sets the block, every line kept.
                 let (_, set) = s.block_for(0, &p.id, &p.text, None, |e| *e = cur.clone());
-                assert!(set.own.is_some() && set.kept.iter().all(|&k| k), "{a}..{b}");
+                assert!(set.is_own() && set.kept.iter().all(|&k| k), "{a}..{b}");
                 s.commit_live(&[]).unwrap();
                 assert!(!s.status().can_undo, "{a}..{b}: no undo step for no change");
                 assert_eq!(glyphs(&s), before);

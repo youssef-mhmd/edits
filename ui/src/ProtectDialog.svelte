@@ -10,8 +10,8 @@
     info: SecurityInfo;
     /** True when the document holds certificate signatures that rewriting will break (M18). */
     signed?: boolean;
-    /** Saves with the protection; resolves with an error message, or null. */
-    onapply: (p: Protection, allowBreakSignatures: boolean) => Promise<string | null>;
+    /** Saves with the protection; rejects with what went wrong. */
+    onapply: (p: Protection, allowBreakSignatures: boolean) => Promise<void>;
     onclose: () => void;
   }
   let { info, signed = false, onapply, onclose }: Props = $props();
@@ -36,9 +36,6 @@
   let owner2 = $state("");
   let perms: Permissions = $state({ ...start.permissions });
   let show = $state(false);
-  let breakOk = $state(false);
-  let busy = $state(false);
-  let error = $state("");
 
   const problem = $derived.by(() => {
     if (!open && !restrict) return t("prot.needOne");
@@ -50,16 +47,7 @@
     return "";
   });
 
-  async function apply(p: Protection) {
-    busy = true;
-    error = "";
-    const e = await onapply(p, breakOk);
-    busy = false;
-    if (e) error = e;
-    else onclose();
-  }
-
-  function ok() {
+  function ok(breakOk: boolean) {
     const all: Permissions = {
       print: true,
       print_high: true,
@@ -69,29 +57,28 @@
       fill: true,
       assemble: true,
     };
-    void apply({
-      kind: "set",
-      user: open ? user : "",
-      // Without restrictions the open password also lifts them.
-      owner: restrict ? owner : user,
-      permissions: restrict ? { ...perms, print_high: perms.print && perms.print_high } : all,
-    });
+    return onapply(
+      {
+        kind: "set",
+        user: open ? user : "",
+        // Without restrictions the open password also lifts them.
+        owner: restrict ? owner : user,
+        permissions: restrict ? { ...perms, print_high: perms.print && perms.print_high } : all,
+      },
+      breakOk,
+    );
   }
 </script>
 
 <Dialog
   title={t("prot.title")}
   ok={start.encrypted ? t("prot.change") : t("prot.ok")}
-  canOk={!problem && (!signed || breakOk)}
-  {busy}
-  error={error || (user || owner ? problem : "")}
+  canOk={!problem}
+  {signed}
+  error={user || owner ? problem : ""}
   onok={ok}
   oncancel={onclose}
 >
-  {#if signed}
-    <p class="sig-warn" role="alert">{t("csig.breakWarn")}</p>
-    <label><input type="checkbox" bind:checked={breakOk} />{t("csig.breakConfirm")}</label>
-  {/if}
   {#if start.encrypted}
     <p class="note state" role="status">
       {start.password
@@ -147,12 +134,12 @@
   {/if}
   <label><input type="checkbox" bind:checked={show} />{t("prot.show")}</label>
   <p class="note">{t("prot.note")}</p>
-  {#snippet extra()}
+  {#snippet extra({ busy, breakOk, run })}
     {#if start.encrypted}
       <button
         type="button"
-        disabled={busy || (signed && !breakOk)}
-        onclick={() => void apply({ kind: "remove" })}
+        disabled={busy || !breakOk}
+        onclick={() => void run(() => onapply({ kind: "remove" }, breakOk))}
       >
         {t("prot.remove")}
       </button>
@@ -161,14 +148,6 @@
 </Dialog>
 
 <style>
-  .sig-warn {
-    margin: 0;
-    padding: 8px 10px;
-    border: 1px solid var(--error);
-    border-radius: var(--r-control);
-    color: var(--error);
-    font-size: 12px;
-  }
   .pw {
     display: grid;
     gap: 8px;

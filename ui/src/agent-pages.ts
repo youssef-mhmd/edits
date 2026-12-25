@@ -1,25 +1,20 @@
-/** Agent tools for organising pages: move, turn, delete, insert, crop, headers, extract, split, merge (M12). */
+/** Agent tools for organising pages: move, turn, delete, insert, crop, headers (M12). Extract, split and merge write files and run in Rust (`agent/files.rs`). */
 import {
-  imagesToPdf,
-  mergeFiles,
   pagesCrop,
   pagesDecorate,
   pagesDelete,
   pagesDuplicate,
-  pagesExport,
   pagesInsertBlank,
   pagesInsertImages,
   pagesInsertPdf,
   pagesMove,
   pagesRotate,
-  pagesSplit,
   pagesUndecorate,
   type Changed,
   type Decor,
 } from "./api";
 import {
   AgentError,
-  checkOverwrite,
   color,
   fileExists,
   pathArg,
@@ -192,58 +187,5 @@ export function pageTools(h: AgentHost): Record<string, Handler> {
           throw new AgentError("give `header`, `footer` or `watermark` (or `remove: true`)");
         return pagesDecorate(doc, pages, d);
       }),
-    pages_extract: async (a) => {
-      const { v } = viewerOf(h, a);
-      const pages = pagesArg(v, a);
-      const path = pathArg(a);
-      await checkOverwrite(a, path);
-      return { path: await pagesExport(v.info.doc, pages, path) };
-    },
-    split: async (a) => {
-      const { tab, v } = viewerOf(h, a);
-      const folder = pathArg(a, "folder");
-      const base = tab.name.replace(/\.pdf$/i, "");
-      const parts: { pages: number[]; name: string }[] = [];
-      if (typeof a.every === "number") {
-        const n = a.every;
-        if (!Number.isInteger(n) || n < 1) throw new AgentError("`every` must be a whole number of pages");
-        for (let i = 0; i < v.pageCount; i += n) {
-          const pages = [...Array(Math.min(n, v.pageCount - i)).keys()].map((k) => i + k);
-          parts.push({ pages, name: `${base} - ${i + 1}-${pages[pages.length - 1] + 1}` });
-        }
-      } else if (Array.isArray(a.ranges) && a.ranges.length) {
-        for (const r of a.ranges as unknown[]) {
-          const pages = pagesArg(v, { r }, "r");
-          parts.push({ pages, name: `${base} - ${pages[0] + 1}-${pages[pages.length - 1] + 1}` });
-        }
-      } else throw new AgentError("give `every` (pages per file) or `ranges` (lists of page numbers)");
-      if (a.overwrite !== true)
-        for (const p of parts) {
-          const f = `${folder}\\${p.name}.pdf`;
-          if (await fileExists(f))
-            throw new AgentError(`${f} exists: pass \`overwrite: true\` to replace it`);
-        }
-      return { files: await pagesSplit(v.info.doc, parts, folder) };
-    },
-    merge: async (a) => {
-      if (!Array.isArray(a.paths) || a.paths.length < 2)
-        throw new AgentError("`paths` must list two or more PDFs");
-      const paths = (a.paths as string[]).map((p) => pathArg({ ...a, p }, "p"));
-      for (const p of paths) if (!(await fileExists(p))) throw new AgentError(`${p} does not exist`);
-      const path = pathArg(a);
-      await checkOverwrite(a, path);
-      return { path: await mergeFiles(paths, path) };
-    },
-    images_to_pdf: async (a) => {
-      if (!Array.isArray(a.paths) || !a.paths.length)
-        throw new AgentError("`paths` must list PNG or JPEG files");
-      const paths = (a.paths as string[]).map((p) => pathArg({ ...a, p }, "p"));
-      const path = pathArg(a);
-      await checkOverwrite(a, path);
-      const s = typeof a.size === "string" && a.size !== "fit" ? SIZES[a.size] : null;
-      if (typeof a.size === "string" && a.size !== "fit" && !s)
-        throw new AgentError(`\`size\` must be fit or one of ${Object.keys(SIZES).join(", ")}`);
-      return { path: await imagesToPdf(paths, path, s ? [s[0] * MM, s[1] * MM] : null) };
-    },
   };
 }

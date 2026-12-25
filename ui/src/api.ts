@@ -1,7 +1,56 @@
 // Calls into the Rust side.
 
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, type InvokeArgs, invoke as rawInvoke } from "@tauri-apps/api/core";
 import type { Compared } from "./compare";
+
+/** What kind of failure a command's error is (`src-tauri/src/error.rs`). */
+export type ErrorCode =
+  | "password_required"
+  | "wrong_password"
+  | "cancelled"
+  | "not_pdf"
+  | "signed"
+  | "busy"
+  | "not_found"
+  | "invalid"
+  | "io"
+  | "internal"
+  | "other";
+
+/** A command's failure: `message` for the reader, `code` for the program.
+ * `String(e)` gives the message, as when errors were plain strings. */
+export class CmdError extends Error {
+  constructor(
+    readonly code: ErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "CmdError";
+  }
+  toString() {
+    return this.message;
+  }
+}
+
+const isWireError = (e: unknown): e is { code: ErrorCode; message: string } =>
+  typeof e === "object" &&
+  e !== null &&
+  typeof (e as { code?: unknown }).code === "string" &&
+  typeof (e as { message?: unknown }).message === "string";
+
+/** Runs a command; a `{ code, message }` failure is thrown as a `CmdError`. */
+async function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
+  try {
+    return await rawInvoke<T>(cmd, args);
+  } catch (e) {
+    throw isWireError(e) ? new CmdError(e.code, e.message) : e;
+  }
+}
+
+/** The error's code, or null when it is not a `CmdError`. */
+export const errCode = (e: unknown): ErrorCode | null => (e instanceof CmdError ? e.code : null);
+/** The error's sentence for the reader. */
+export const errMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export interface PageSize {
   w: number;
@@ -56,7 +105,12 @@ export const openDoc = (path: string | null, password: string | null = null) =>
   invoke<DocInfo>("open_doc", { path, password });
 
 /** True when an open failed because the file needs a (different) password. */
-export const needsPassword = (e: unknown) => String(e).includes("needs a password");
+export const needsPassword = (e: unknown) => {
+  const code = errCode(e);
+  // Commands that still answer plain strings (compare) say it in words.
+  if (code === null) return String(e).includes("needs a password");
+  return code === "password_required" || code === "wrong_password";
+};
 export const closeDoc = (doc: number) => invoke<void>("close_doc", { doc });
 export const setViewport = (doc: number, keep: [number, number][], keepWidths: number[]) =>
   invoke<number>("set_viewport", { doc, keep, keepWidths });
@@ -102,7 +156,7 @@ export interface LinkChange {
 export const linksPage = (doc: number, page: number) => invoke<LinkView[]>("links_page", { doc, page });
 /** Changes link `id`, or adds one when `id` is null; returns the link's id. */
 export const linkSet = (doc: number, page: number, id: string | null, change: LinkChange) =>
-  invoke<Changed & { id: string }>("link_set", { doc, page, id, change });
+  invoke<WithId<string>>("link_set", { doc, page, id, change });
 
 /** A change to the bookmarks; paths are indexes from the top level down. */
 export type BookmarkOp =
@@ -143,7 +197,7 @@ async function viaIpc(spec: RenderSpec, priority: number): Promise<TileData> {
   const t0 = performance.now();
   let buf: ArrayBuffer;
   try {
-    buf = await invoke<ArrayBuffer>("render_tile_ipc", { spec, priority });
+    buf = await rawInvoke<ArrayBuffer>("render_tile_ipc", { spec, priority });
   } catch (e) {
     if (String(e) === "cancelled") throw new Cancelled();
     throw e;
@@ -198,7 +252,8 @@ async function viaShm(spec: RenderSpec, priority: number): Promise<TileData> {
   const t0 = performance.now();
   const done = new Promise<TileData>((resolve) => pendingShm.set(id, { t0, resolve }));
   try {
-    await invoke("render_tile_shm", { spec, priority, id });
+    // The tile commands answer the engine's plain strings ("cancelled").
+    await rawInvoke("render_tile_shm", { spec, priority, id });
   } catch (e) {
     pendingShm.delete(id);
     if (String(e) === "cancelled") throw new Cancelled();
@@ -269,15 +324,21 @@ export interface EditStatus {
   can_redo: boolean;
 }
 
+/** A change that names what it changed: an annotation's id, or a link's. */
+export type WithId<T> = Changed & { id: T };
+
 /** A change's result: the new undo state and the pages to draw again. */
 export interface Changed {
   status: EditStatus;
   pages: number[];
-  id: number | null;
   /** The new page list after pages were added, removed, moved, turned or cropped. */
   info: DocInfo | null;
   /** What a text box or an edited paragraph drew, when asked (agents, M14). */
   layout?: LayoutView;
+  /** True when form fields or flattened state changed. */
+  fields_changed?: boolean;
+  /** True when bookmarks (outline) changed. */
+  outline_changed?: boolean;
 }
 
 /** How text fitted its box (agents, M14): "grow" the box, "shrink" the text. */
@@ -509,6 +570,52 @@ export interface PdfaReport {
 
 export const pdfaCheck = (doc: number, level: PdfaLevel = "PDF/A-2b") =>
   invoke<PdfaReport>("pdfa_check", { doc, level });
+
+// ---------------------------------------------------------- print layouts
+
+/** How pages go on sheets (M26, `edits_craft::print::PrintOptions`). */
+export interface PrintOptions {
+  /** Source pages, 0-based, in print order. */
+  pages: number[];
+  /** Paper in points, portrait. */
+  paper: [number, number];
+  orientation: "auto" | "portrait" | "landscape";
+  layout: "size" | "multiple" | "booklet" | "poster";
+  size: "fit" | "actual" | "shrink" | "custom";
+  /** Custom size and poster tiles, percent. */
+  scale: number;
+  per_sheet: number;
+  cols?: number;
+  rows?: number;
+  order: "horizontal" | "horizontal-reversed" | "vertical" | "vertical-reversed" | "cut-stack";
+  border: boolean;
+  auto_rotate: boolean;
+  subset: "both" | "front" | "back";
+  binding: "left" | "right";
+  creep: number;
+  /** Poster overlap, points. */
+  overlap: number;
+  cut_marks: boolean;
+  content: "document" | "document-and-markups" | "document-and-stamps" | "form-fields-only";
+}
+export interface PlacedPage {
+  page: number;
+  /** Display space (points, bottom-left origin) to sheet. */
+  matrix: [number, number, number, number, number, number];
+  clip: [number, number, number, number];
+}
+export interface PrintSheet {
+  /** Points. */
+  w: number;
+  h: number;
+  placed: PlacedPage[];
+}
+/** The sheets as an engine document with no tab: render its pages, then `printClose`. */
+export const printLayout = (doc: number, options: PrintOptions) =>
+  invoke<{ doc: number; sheets: PrintSheet[] }>("print_layout", { doc, options });
+export const printClose = (doc: number) => invoke<void>("print_close", { doc });
+export const printSave = (doc: number, options: PrintOptions, path: string) =>
+  invoke<{ path: string; sheets: PrintSheet[] }>("print_save", { doc, options, path });
 
 // --------------------------------------------------- accessibility checks
 
@@ -860,7 +967,8 @@ export const measureTrack = (
   at: number[],
   o: { snap: boolean; ortho: boolean; tolerance: number; inPoints: boolean },
 ) => invoke<MeasureTrack>("measure_track", { doc, page, kind, points, at, ...o });
-export const measureAdd = (doc: number, m: NewMeasurement) => invoke<Changed>("measure_add", { doc, m });
+export const measureAdd = (doc: number, m: NewMeasurement) =>
+  invoke<WithId<number>>("measure_add", { doc, m });
 export const measureSetScale = (doc: number, pages: number[], spec: ScaleSpec) =>
   invoke<ScaleSet>("measure_set_scale", { doc, pages, spec });
 export const measureList = (doc: number) => invoke<MeasureListing>("measure_list", { doc });
@@ -909,13 +1017,13 @@ export interface AnnotStyle {
 
 export const annotsAll = (doc: number) => invoke<AnnotView[]>("annots_all", { doc });
 export const annotsPage = (doc: number, page: number) => invoke<AnnotView[]>("annots_page", { doc, page });
-export const annotAdd = (doc: number, annot: NewAnnot) => invoke<Changed>("annot_add", { doc, annot });
+export const annotAdd = (doc: number, annot: NewAnnot) => invoke<WithId<number>>("annot_add", { doc, annot });
 export const annotMove = (doc: number, id: number, dx: number, dy: number) =>
-  invoke<Changed>("annot_move", { doc, id, dx, dy });
+  invoke<WithId<number>>("annot_move", { doc, id, dx, dy });
 export const annotResize = (doc: number, id: number, rect: number[]) =>
-  invoke<Changed>("annot_resize", { doc, id, rect });
+  invoke<WithId<number>>("annot_resize", { doc, id, rect });
 export const annotStyle = (doc: number, id: number, style: AnnotStyle) =>
-  invoke<Changed>("annot_style", { doc, id, style });
+  invoke<WithId<number>>("annot_style", { doc, id, style });
 
 export interface OcrOptions {
   /** Keep diacritics (tashkeel). */
@@ -1084,6 +1192,8 @@ export interface RunLook {
   rise: number;
   /** Horizontal scaling (1 is none). */
   h_scale: number;
+  /** Underlined (left out when not). */
+  underline?: boolean;
   /** The face and colour the file drew it in (left out for looks not read from the file). */
   file?: FileLook | null;
 }
@@ -1124,6 +1234,8 @@ export interface ParaStylePatch {
   align?: ParagraphView["align"];
   /** Superscript, subscript or neither: size and rise from the paragraph's size. */
   script?: "super" | "sub" | "none";
+  /** Underlined or not: a look of the text only, never the paragraph's style. */
+  underline?: boolean;
 }
 /** New text, a new look, or both (one undo step). With `range` (UTF-16
  * start and end in the new text) the look changes only there; alignment
@@ -1433,7 +1545,16 @@ export const isDocxFile = (p: string) => /\.docx$/i.test(p);
 export const docxOpen = (path: string, password: string | null) =>
   invoke<DocxOpened>("docx_open", { path, password });
 export const docxStatus = (doc: number) => invoke<DocxStatus>("docx_status", { doc });
-export const docxParagraphs = (doc: number) => invoke<DocxPara[]>("docx_paragraphs", { doc });
+/** Page sizes for agents' `open` (M14): `agent/host.rs` `page_sizes`, shared with silent documents. */
+export const agentPageSizes = (doc: number) =>
+  invoke<{
+    page_size: { width: number; height: number } | null;
+    sizes_vary: boolean;
+    page_sizes?: { pages: string; width: number; height: number }[];
+  }>("agent_page_sizes", { doc });
+/** The Word document's paragraphs; with `find`, those with that text (as agents' `find` compares it). */
+export const docxParagraphs = (doc: number, find?: string) =>
+  invoke<DocxPara[]>("docx_paragraphs", { doc, find: find ?? null });
 /** Gives paragraph `id` new text; null removes it. */
 export const docxSet = (doc: number, id: string, text: string | null) =>
   invoke<DocxAnswer<null>>("docx_set", { doc, id, text });

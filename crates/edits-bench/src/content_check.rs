@@ -20,7 +20,7 @@ use edits_edit::pdf::{FileSource, PdfFile};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::Res;
-use crate::check::{password_for, pdf_files};
+use crate::harness::{password_for, pdf_files};
 
 /// Pages read per file; long files are sampled evenly.
 const MAX_PAGES: u32 = 60;
@@ -101,8 +101,7 @@ pub fn run(dir: &Path) -> Res<bool> {
             for l in &lay.lines {
                 // Right-to-left letters (reading order is M8's) and private-use
                 // characters (a file's own mapping) are left out.
-                let skip =
-                    |c: char| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0xE000..=0xF8FF);
+                let skip = |c: char| edits_text::script::is_rtl(c) || matches!(c as u32, 0xE000..=0xF8FF);
                 if l.rtl || l.invisible || l.text.contains('\u{FFFD}') || l.text.chars().any(skip) {
                     continue;
                 }
@@ -123,7 +122,10 @@ pub fn run(dir: &Path) -> Res<bool> {
             let mut n_theirs = 0;
             for (i, c) in text.text.chars().enumerate() {
                 let b = &text.boxes[4 * i..4 * i + 4];
-                if c.is_whitespace() || b.iter().all(|v| *v == 0.0) || is_mark(fold(c)) {
+                if c.is_whitespace()
+                    || b.iter().all(|v| *v == 0.0)
+                    || edits_text::script::is_mark(fold(c), edits_text::script::MarkSet::All)
+                {
                     continue;
                 }
                 theirs.entry(fold(c)).or_default().push((n_theirs, [b[0], b[1], b[2], b[3]]));
@@ -142,7 +144,7 @@ pub fn run(dir: &Path) -> Res<bool> {
                     if c.is_whitespace() {
                         continue;
                     }
-                    if is_mark(fold(c)) {
+                    if edits_text::script::is_mark(fold(c), edits_text::script::MarkSet::All) {
                         t.marks += 1;
                         continue;
                     }
@@ -151,8 +153,11 @@ pub fn run(dir: &Path) -> Res<bool> {
                     glyphs.push((fold(c), [cx, cy]));
                 }
             }
-            let points: Vec<[f32; 2]> = glyphs.iter().map(|(_, p)| *p).collect();
-            let fr = engine.to_fractions(info.doc, page, points).unwrap_or_default();
+            let map = engine.page_map(info.doc, page).ok();
+            let fr: Vec<[f32; 2]> = match map {
+                Some(m) => glyphs.iter().map(|(_, p)| m.to_frac(*p)).collect(),
+                None => Vec::new(),
+            };
             let all: Vec<[f32; 4]> = theirs.values().flatten().map(|(_, b)| *b).collect();
             let mut covered = vec![false; n_theirs];
             let mut found = 0;
@@ -200,7 +205,7 @@ pub fn run(dir: &Path) -> Res<bool> {
         // Positions are the model's job and must hold; text that differs from
         // PDFium's (odd ToUnicode maps, Arabic built from parts) is shown.
         let located = ratio(t.located, t.ours);
-        let fuzzed = name.starts_with("fuzzed");
+        let fuzzed = crate::harness::is_fuzzed(&path);
         let flag = if located < GOOD && !fuzzed {
             "LOW "
         } else if placed < GOOD || covered < GOOD {
@@ -280,13 +285,7 @@ pub fn run(dir: &Path) -> Res<bool> {
 /// A character as compared: its compatibility form's first character, so
 /// Arabic presentation forms and ligatures match their letters.
 fn fold(c: char) -> char {
-    c.to_string().nfkc().next().unwrap_or(c)
-}
-
-/// Combining marks: placed by their font at an offset the model does not
-/// know without the glyph outlines, so they are not scored.
-fn is_mark(c: char) -> bool {
-    matches!(c as u32, 0x0300..=0x036F | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED | 0xFE20..=0xFE2F)
+    edits_text::script::fold_presentation(&c.to_string()).nfkc().next().unwrap_or(c)
 }
 
 fn ratio(a: usize, b: usize) -> f64 {
@@ -381,9 +380,9 @@ fn draw_layout(path: &Path, page: u32, lay: &edits_edit::content::layout::Layout
     let mut rgba = tile.rgba;
     let (tw, th) = (tile.w as i64, tile.h as i64);
     let mut rect = |b: [f32; 4], colour: [u8; 3], thick: i64| -> Res<()> {
-        let pts = engine.to_fractions(info.doc, page, vec![[b[0], b[1]], [b[2], b[3]]])?;
-        let (x0, x1) = ((pts[0][0].min(pts[1][0]) * w as f32) as i64, (pts[0][0].max(pts[1][0]) * w as f32) as i64);
-        let (y0, y1) = ((pts[0][1].min(pts[1][1]) * h as f32) as i64, (pts[0][1].max(pts[1][1]) * h as f32) as i64);
+        let fr = engine.page_map(info.doc, page)?.rect_to_frac(b);
+        let (x0, x1) = ((fr[0] * w as f32) as i64, (fr[2] * w as f32) as i64);
+        let (y0, y1) = ((fr[1] * h as f32) as i64, (fr[3] * h as f32) as i64);
         let mut put = |x: i64, y: i64| {
             if x >= 0 && y >= 0 && x < tw && y < th {
                 let i = ((y * tw + x) * 4) as usize;
@@ -425,7 +424,7 @@ pub fn rewrite_check(dir: &Path) -> Res<bool> {
     let mut ok = true;
     for path in pdf_files(dir)? {
         let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
-        if name.starts_with("fuzzed") {
+        if crate::harness::is_fuzzed(&path) {
             continue;
         }
         let pw = password_for(&path).unwrap_or_default();
@@ -657,14 +656,9 @@ pub fn text_edit(
     let (b, _, _, _) = render_page(&engine, out, page, 1200)?;
     // The paragraph's box, a little larger, in pixels.
     let m = 2.0;
-    let fr = engine.to_fractions(doc, page, vec![[p.bbox[0] - m, p.bbox[1] - m], [p.bbox[2] + m, p.bbox[3] + m]])?;
+    let fr = engine.page_map(doc, page)?.rect_to_frac([p.bbox[0] - m, p.bbox[1] - m, p.bbox[2] + m, p.bbox[3] + m]);
     let px = |v: f32, side: u32| (v * side as f32) as i64;
-    let rect = [
-        px(fr[0][0].min(fr[1][0]), w),
-        px(fr[0][1].min(fr[1][1]), h),
-        px(fr[0][0].max(fr[1][0]), w),
-        px(fr[0][1].max(fr[1][1]), h),
-    ];
+    let rect = [px(fr[0], w), px(fr[1], h), px(fr[2], w), px(fr[3], h)];
     let (inside, outside, diff) = compare(&a, &b, w, h, &[rect]);
     let stem = out.with_extension("");
     let name = |suffix: &str| std::path::PathBuf::from(format!("{}-{suffix}.png", stem.display()));
@@ -738,7 +732,7 @@ pub fn own_check(dir: &Path) -> Res<bool> {
     let tmp = std::env::temp_dir().join("edits-own-check.pdf");
     for path in pdf_files(dir)? {
         let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
-        if name.starts_with("fuzzed") {
+        if crate::harness::is_fuzzed(&path) {
             continue;
         }
         let pw = password_for(&path).unwrap_or_default();
@@ -839,7 +833,7 @@ pub fn own_check(dir: &Path) -> Res<bool> {
     let (mut m_paras, mut m_glyphs, mut m_own) = (0usize, 0usize, 0usize);
     for path in pdf_files(dir)? {
         let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
-        if name.starts_with("fuzzed") {
+        if crate::harness::is_fuzzed(&path) {
             continue;
         }
         let pw = password_for(&path).unwrap_or_default();
@@ -937,7 +931,7 @@ pub fn damage_check(dir: &Path, out_dir: Option<&Path>) -> Res<bool> {
     let mut ok = true;
     for path in pdf_files(dir)? {
         let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
-        if name.starts_with("fuzzed") {
+        if crate::harness::is_fuzzed(&path) {
             continue;
         }
         let pw = password_for(&path).unwrap_or_default();
@@ -1064,18 +1058,12 @@ pub fn damage_check(dir: &Path, out_dir: Option<&Path>) -> Res<bool> {
                 let m = 4.0;
                 let mut rects = Vec::new();
                 for b in &boxes {
-                    let Ok(fr) =
-                        engine.to_fractions(before_info.doc, page, vec![[b[0] - m, b[1] - m], [b[2] + m, b[3] + m]])
-                    else {
+                    let Ok(map) = engine.page_map(before_info.doc, page) else {
                         continue;
                     };
+                    let fr = map.rect_to_frac([b[0] - m, b[1] - m, b[2] + m, b[3] + m]);
                     let px = |v: f32, side: u32| (v * side as f32) as i64;
-                    rects.push([
-                        px(fr[0][0].min(fr[1][0]), w) - 1,
-                        px(fr[0][1].min(fr[1][1]), h) - 1,
-                        px(fr[0][0].max(fr[1][0]), w) + 1,
-                        px(fr[0][1].max(fr[1][1]), h) + 1,
-                    ]);
+                    rects.push([px(fr[0], w) - 1, px(fr[1], h) - 1, px(fr[2], w) + 1, px(fr[3], h) + 1]);
                 }
                 let (_, outside, diff) = compare_at(&before, &after, w, h, &rects, SMOOTHING);
                 if outside > 0 {
@@ -1112,14 +1100,15 @@ pub fn damage_check(dir: &Path, out_dir: Option<&Path>) -> Res<bool> {
 /// from, as for the Arabic Word documents). Lines with characters whose text is not known are counted apart.
 /// `EDITS_SHOW_MISSES=1` lists the lines not found.
 pub fn arabic_check(dir: &Path) -> Res<bool> {
-    use edits_edit::content::layout::{layout, letters};
+    use edits_edit::content::layout::layout;
+    use edits_text::script::fold_presentation as letters;
     let engine = Engine::start()?;
     let show = std::env::var_os("EDITS_SHOW_MISSES").is_some();
     let squash = |s: &str| letters(s).split_whitespace().collect::<Vec<_>>().join(" ");
     let (mut lines_all, mut found, mut unknown, mut pages_done) = (0usize, 0usize, 0usize, 0usize);
     for path in pdf_files(dir)? {
         let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
-        if name.starts_with("fuzzed") {
+        if crate::harness::is_fuzzed(&path) {
             continue;
         }
         let pw = password_for(&path).unwrap_or_default();

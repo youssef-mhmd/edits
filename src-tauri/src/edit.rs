@@ -8,11 +8,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use edits_core::{DocId, Engine, EngineError};
-use edits_edit::{Annot, AnnotId, Fit, Kind, Session, Status};
+use edits_edit::{Annot, AnnotId, Effect, Fit, Kind, Session, Status};
 use serde::{Deserialize, Serialize};
+
+use crate::docs::{Mode, PerDoc};
+use crate::error::CmdError;
 
 /// A document's session, or why it cannot be edited.
 type Slot = Result<Session, String>;
@@ -20,14 +23,25 @@ type Slot = Result<Session, String>;
 /// Snapshotted source of an open PDF document for lock-free export.
 pub(crate) struct ExportSnapshot {
     pub path: PathBuf,
-    pub tail: std::sync::Arc<Vec<u8>>,
+    pub tail: Arc<Vec<u8>>,
     pub password: String,
     pub title: String,
 }
 
-/// Editing sessions of every open document.
-#[derive(Default)]
-pub struct EditState(Mutex<HashMap<DocId, Slot>>, Mutex<HashMap<DocId, edits_edit::Recovery>>);
+/// Editing sessions of every open document, locked independently per document
+/// so heavy operations on one tab never block typing or reads on another.
+/// Clones share it.
+#[derive(Clone, Default)]
+pub struct EditState {
+    slots: Arc<Mutex<HashMap<DocId, Open>>>,
+    recovery: Arc<Mutex<HashMap<DocId, edits_edit::Recovery>>>,
+}
+
+/// An open document's session, and whether an agent opened it with `silent`.
+struct Open {
+    slot: Arc<Mutex<Slot>>,
+    silent: bool,
+}
 
 /// Folder for crash-recovery files (set at start-up).
 static RECOVERY_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -37,8 +51,15 @@ pub fn set_recovery_dir(dir: PathBuf) {
     let _ = RECOVERY_DIR.set(dir);
 }
 
+/// Tests share one recovery folder, never removed: it is set once per
+/// process, so a test's own folder would go while others use it.
+#[cfg(test)]
+pub(crate) fn test_recovery_dir() {
+    set_recovery_dir(std::env::temp_dir().join(format!("edits-test-recovery-{}", std::process::id())));
+}
+
 /// The recovery file for `path` (one per document, named by a hash of its path).
-fn recovery_file(path: &std::path::Path) -> Option<PathBuf> {
+pub(crate) fn recovery_file(path: &std::path::Path) -> Option<PathBuf> {
     let key = path.display().to_string().to_lowercase();
     let h = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
     RECOVERY_DIR.get().map(|d| d.join(format!("{h:016x}.json")))
@@ -50,10 +71,7 @@ fn persist(s: &Session) {
     match s.recovery() {
         Some(r) => {
             let Ok(text) = serde_json::to_vec(&r) else { return };
-            let tmp = file.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, &file);
-            }
+            let _ = edits_edit::write_atomic(&file, &text);
         }
         None => {
             let _ = std::fs::remove_file(&file);
@@ -85,71 +103,97 @@ impl EditState {
     /// Starts a session for a newly opened document. `pages` is the page
     /// count the renderer found; editing is refused if edits reads the file
     /// differently (damaged files), so changes never land on the wrong page.
-    pub fn opened(&self, doc: DocId, path: PathBuf, pages: u32, password: &str) {
+    ///
+    /// A document an agent opened with `silent` is for reading only: its
+    /// session never reads, writes or removes a recovery file, which is the
+    /// reader's, for the same path.
+    pub fn open(&self, doc: DocId, path: PathBuf, pages: u32, password: &str, mode: Mode) {
         let slot = open_slot(&path, pages, password);
+        let silent = mode == Mode::Silent;
         // Unsaved work from a session that ended without saving.
-        if let (Ok(s), Some(file)) = (&slot, recovery_file(&path)) {
+        let pending = if silent {
+            None
+        } else if let (Ok(s), Some(file)) = (&slot, recovery_file(&path)) {
             let r = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<edits_edit::Recovery>(&b).ok());
             match r {
-                Some(r) if s.can_restore(&r) => {
-                    self.1.lock().unwrap_or_else(|e| e.into_inner()).insert(doc, r);
-                }
+                Some(r) if s.can_restore(&r) => Some(r),
                 _ => {
                     let _ = std::fs::remove_file(file);
+                    None
                 }
             }
+        } else {
+            None
+        };
+        if let Some(r) = pending {
+            self.recovery().insert(doc, r);
         }
-        self.lock().insert(doc, slot);
+        self.slots().insert(doc, Open { slot: Arc::new(Mutex::new(slot)), silent });
     }
 
-    /// A session for a document an agent opened with `silent`, for reading
-    /// only. It never reads, writes or removes a recovery file: that file is
-    /// the reader's, for the same path.
-    pub fn opened_silent(&self, doc: DocId, path: PathBuf, pages: u32, password: &str) {
-        self.lock().insert(doc, open_slot(&path, pages, password));
+    /// Clones `doc`'s per-document lock handle, releasing the map lock immediately.
+    pub(crate) fn slot(&self, doc: DocId) -> Option<Arc<Mutex<Slot>>> {
+        self.slots().get(&doc).map(|o| o.slot.clone())
     }
 
-    /// The document was closed: saved, or its changes given up.
-    pub fn closed(&self, doc: DocId) {
-        self.1.lock().unwrap_or_else(|e| e.into_inner()).remove(&doc);
-        if let Some(Ok(s)) = self.lock().remove(&doc) {
-            forget_recovery(s.path());
-        }
-    }
-
-    /// A silent document was closed: its session goes, recovery files stay.
-    pub fn closed_silent(&self, doc: DocId) {
-        self.1.lock().unwrap_or_else(|e| e.into_inner()).remove(&doc);
-        self.lock().remove(&doc);
+    #[cfg(test)]
+    pub fn has_doc(&self, doc: DocId) -> bool {
+        self.slots().contains_key(&doc)
     }
 
     /// Runs `f` with whether `doc` has a paragraph open for typing, under
-    /// the sessions' lock (so no block opens or closes meanwhile).
+    /// only `doc`'s lock (so no block opens or closes meanwhile).
     pub(crate) fn with_live<R>(&self, doc: DocId, f: impl FnOnce(bool) -> R) -> R {
-        let all = self.lock();
-        let live = matches!(all.get(&doc), Some(Ok(s)) if s.live_page().is_some());
+        let Some(slot) = self.slot(doc) else {
+            return f(false);
+        };
+        let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let live = matches!(guard.as_ref(), Ok(s) if s.live_page().is_some());
         f(live)
     }
 
     /// Snapshots the open document's path, incremental update bytes, password
     /// and title for long-running read-only exports without holding the lock.
-    pub(crate) fn export_snapshot(&self, doc: DocId) -> Result<ExportSnapshot, String> {
-        let all = self.lock();
-        match all.get(&doc) {
-            Some(Ok(s)) => Ok(ExportSnapshot {
+    pub(crate) fn export_snapshot(&self, doc: DocId) -> Result<ExportSnapshot, CmdError> {
+        let slot = self.slot(doc).ok_or("the document is not open")?;
+        let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Ok(s) => Ok(ExportSnapshot {
                 path: s.path().to_path_buf(),
                 tail: s.tail().unwrap_or_default(),
                 password: s.password().to_string(),
                 title: s.properties().props.title,
             }),
-            Some(Err(e)) => Err(e.clone()),
-            None => Err("the document is not open".into()),
+            Err(e) => Err(CmdError::Msg(e.clone())),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, Slot>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, Open>> {
+        self.slots.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn recovery(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, edits_edit::Recovery>> {
+        self.recovery.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl PerDoc for EditState {
+    /// The session goes. A tab's recovery file goes with it (the document
+    /// was saved, or its changes given up); a silent document's stays.
+    fn closed(&self, doc: DocId) {
+        self.recovery().remove(&doc);
+        let removed = self.slots().remove(&doc);
+        if let Some(o) = removed
+            && !o.silent
+            && let Ok(s) = o.slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        {
+            forget_recovery(s.path());
+        }
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// The result of a change: the new undo state and the pages to draw again.
@@ -157,14 +201,26 @@ impl EditState {
 pub struct Changed {
     pub status: Status,
     pub pages: Vec<u32>,
-    /// The annotation a new one got, or the one changed.
-    pub id: Option<AnnotId>,
     /// The new page list, when pages were added, removed, moved, turned or
     /// cropped: the document is shown anew.
     pub info: Option<edits_core::DocInfo>,
     /// What a text box or an edited paragraph drew, when asked (agents, M14).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<LayoutView>,
+    /// True when form fields or flattened state changed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fields_changed: bool,
+    /// True when bookmarks (outline) changed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outline_changed: bool,
+}
+
+/// A change that names what it changed: an annotation's id, or a link's.
+#[derive(Serialize)]
+pub struct WithId<T> {
+    #[serde(flatten)]
+    pub changed: Changed,
+    pub id: T,
 }
 
 /// What was drawn (`edits_edit::LayoutReport`), boxes in page fractions
@@ -180,18 +236,8 @@ pub struct LayoutView {
 }
 
 /// A user-space box (left, bottom, right, top) in page fractions.
-pub(crate) fn fraction_rect(engine: &Engine, doc: DocId, page: u32, r: [f32; 4]) -> Result<[f32; 4], String> {
-    let f = engine
-        .to_fractions(doc, page, vec![[r[0], r[1]], [r[2], r[3]], [r[0], r[3]], [r[2], r[1]]])
-        .map_err(|e| e.to_string())?;
-    let xs = f.iter().map(|p| p[0]);
-    let ys = f.iter().map(|p| p[1]);
-    Ok([
-        xs.clone().fold(f32::MAX, f32::min),
-        ys.clone().fold(f32::MAX, f32::min),
-        xs.fold(f32::MIN, f32::max),
-        ys.fold(f32::MIN, f32::max),
-    ])
+pub(crate) fn fraction_rect(engine: &Engine, doc: DocId, page: u32, r: [f32; 4]) -> Result<[f32; 4], CmdError> {
+    Ok(engine.page_map(doc, page)?.rect_to_frac(r))
 }
 
 /// `report` with its boxes in page fractions.
@@ -200,7 +246,7 @@ pub(crate) fn layout_view(
     doc: DocId,
     page: u32,
     report: edits_edit::LayoutReport,
-) -> Result<LayoutView, String> {
+) -> Result<LayoutView, CmdError> {
     let rect = fraction_rect(engine, doc, page, report.rect)?;
     let runs_over = report.runs_over.iter().map(|r| fraction_rect(engine, doc, page, *r)).collect::<Result<_, _>>()?;
     Ok(LayoutView { rect, report, runs_over })
@@ -318,39 +364,31 @@ mod serde_with_none {
     }
 }
 
-fn user(engine: &Engine, doc: DocId, page: u32, pts: Vec<[f32; 2]>) -> Result<Vec<[f32; 2]>, String> {
-    engine.to_user_space(doc, page, pts).map_err(|e| e.to_string())
+fn user(engine: &Engine, doc: DocId, page: u32, pts: Vec<[f32; 2]>) -> Result<Vec<[f32; 2]>, CmdError> {
+    let map = engine.page_map(doc, page)?;
+    Ok(pts.into_iter().map(|p| map.to_user(p)).collect())
 }
 
 /// A rectangle in fractions (left, top, right, bottom) to user space (left, bottom, right, top).
-fn user_rect(engine: &Engine, doc: DocId, page: u32, r: [f32; 4]) -> Result<[f32; 4], String> {
-    let p = user(engine, doc, page, vec![[r[0], r[1]], [r[2], r[3]]])?;
-    Ok([p[0][0].min(p[1][0]), p[0][1].min(p[1][1]), p[0][0].max(p[1][0]), p[0][1].max(p[1][1])])
+fn user_rect(engine: &Engine, doc: DocId, page: u32, r: [f32; 4]) -> Result<[f32; 4], CmdError> {
+    Ok(engine.page_map(doc, page)?.rect_to_user(r))
 }
 
-fn view(engine: &Engine, doc: DocId, id: AnnotId, a: &Annot) -> Result<View, String> {
-    let mut pts = vec![[a.rect[0], a.rect[3]], [a.rect[2], a.rect[1]], [a.rect[0], a.rect[1]], [a.rect[2], a.rect[3]]];
-    if let Some(l) = a.line {
-        pts.push([l[0], l[1]]);
-        pts.push([l[2], l[3]]);
-    }
-    let f = engine.to_fractions(doc, a.page, pts).map_err(|e| e.to_string())?;
-    // With /Rotate, any corner can end up top-left.
-    let xs = f[..4].iter().map(|p| p[0]);
-    let ys = f[..4].iter().map(|p| p[1]);
-    let rect = [
-        xs.clone().fold(f32::MAX, f32::min),
-        ys.clone().fold(f32::MAX, f32::min),
-        xs.fold(f32::MIN, f32::max),
-        ys.fold(f32::MIN, f32::max),
-    ];
+fn view(engine: &Engine, doc: DocId, id: AnnotId, a: &Annot) -> Result<View, CmdError> {
+    let map = engine.page_map(doc, a.page)?;
+    let rect = map.rect_to_frac(a.rect);
+    let line = a.line.map(|l| {
+        let p0 = map.to_frac([l[0], l[1]]);
+        let p1 = map.to_frac([l[2], l[3]]);
+        [p0[0], p0[1], p1[0], p1[1]]
+    });
     Ok(View {
         id,
         page: a.page,
         kind: a.kind,
         subtype: a.subtype.clone(),
         rect,
-        line: a.line.map(|_| [f[4][0], f[4][1], f[5][0], f[5][1]]),
+        line,
         color: a.color,
         fill: a.fill,
         opacity: a.opacity,
@@ -366,71 +404,109 @@ fn view(engine: &Engine, doc: DocId, id: AnnotId, a: &Annot) -> Result<View, Str
     })
 }
 
-/// Runs `f` on the document's session, off the interface thread, then shows
-/// the result: the engine reopens the document with the new update.
+/// Runs `f` on `doc`'s session off the interface thread, locking only `doc`.
 pub(crate) async fn with_session<R: Send + 'static>(
     app: tauri::AppHandle,
     doc: DocId,
-    f: impl FnOnce(&Engine, &mut Session) -> Result<R, String> + Send + 'static,
-) -> Result<R, String> {
+    f: impl FnOnce(&Engine, &mut Session) -> Result<R, CmdError> + Send + 'static,
+) -> Result<R, CmdError> {
     use tauri::Manager;
     if app.try_state::<crate::docx::DocxState>().is_some_and(|d| d.is_docx(doc)) {
-        return Err(crate::docx::NOT_PDF.into());
+        return Err(CmdError::coded(crate::error::ErrorCode::NotPdf, crate::docx::NOT_PDF));
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<crate::AppState>();
-        let edit = app.state::<EditState>();
-        let mut all = edit.lock();
-        let slot = all.get_mut(&doc).ok_or_else(|| EngineError::UnknownDoc(doc).to_string())?;
-        let s = slot.as_mut().map_err(|e| e.clone())?;
-        let r = f(&state.engine, s);
-        // Any change closes the live block: its page map goes with it.
-        if s.live_page().is_none()
-            && let Some(a) = app.try_state::<crate::textedit::LiveAffine>()
-        {
-            a.forget(doc);
-        }
-        r
+        let slot = app.state::<EditState>().slot(doc).ok_or(EngineError::UnknownDoc(doc))?;
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let s = guard.as_mut().map_err(|e| CmdError::Msg(e.clone()))?;
+        f(&state.engine, s)
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await?
 }
 
-fn show(engine: &Engine, doc: DocId, s: &Session) -> Result<(), String> {
-    engine.set_overlay(doc, s.tail()).map_err(|e| e.to_string())
+fn merge_pages(mut pages: Vec<u32>, redraw: &[u32]) -> Vec<u32> {
+    pages.extend_from_slice(redraw);
+    pages.sort_unstable();
+    pages.dedup();
+    pages
 }
 
-pub(crate) fn changed(
-    engine: &Engine,
-    doc: DocId,
-    s: &mut Session,
-    pages: Vec<u32>,
-    id: Option<AnnotId>,
-) -> Result<Changed, String> {
-    let redraw = s.take_redraw();
-    let mut pages = pages;
-    let info = if s.take_layout_changed() {
-        Some(engine.set_overlay_pages(doc, s.tail()).map_err(|e| e.to_string())?)
-    } else if !redraw.is_empty() {
+/// Applies `effect` to the engine overlay, persists crash recovery, and builds
+/// the wire `Changed` answer.
+pub(crate) fn show_effect(engine: &Engine, doc: DocId, s: &Session, effect: Effect) -> Result<Changed, CmdError> {
+    let mut pages = effect.pages;
+    let info = if effect.layout {
+        Some(engine.set_overlay_pages(doc, s.tail())?)
+    } else if !effect.redraw.is_empty() {
         // Their text may have changed too (headers, recognised text, text boxes).
-        engine.set_overlay_text(doc, s.tail(), redraw.clone()).map_err(|e| e.to_string())?;
-        pages.extend(redraw);
-        pages.sort_unstable();
-        pages.dedup();
+        engine.set_overlay_text(doc, s.tail(), effect.redraw.clone())?;
+        pages = merge_pages(pages, &effect.redraw);
         None
     } else {
-        show(engine, doc, s)?;
+        engine.set_overlay(doc, s.tail())?;
         None
     };
     persist(s);
-    Ok(Changed { status: s.status(), pages, id, info, layout: None })
+    Ok(Changed {
+        status: s.status(),
+        pages,
+        info,
+        layout: None,
+        fields_changed: effect.fields,
+        outline_changed: effect.outline,
+    })
+}
+
+/// Runs one `Session` mutation on `doc`, then shows its [`Effect`] and persists recovery.
+pub(crate) async fn mutate(
+    app: tauri::AppHandle,
+    doc: DocId,
+    f: impl FnOnce(&mut Session) -> Result<Effect, CmdError> + Send + 'static,
+) -> Result<Changed, CmdError> {
+    with_session(app, doc, move |engine, s| {
+        let effect = f(s)?;
+        show_effect(engine, doc, s, effect)
+    })
+    .await
+}
+
+/// Like [`mutate`], for mutations that also need `&Engine` geometry
+/// conversion or return a `LayoutView`.
+pub(crate) async fn mutate_with_engine(
+    app: tauri::AppHandle,
+    doc: DocId,
+    f: impl FnOnce(&Engine, &mut Session) -> Result<(Effect, Option<LayoutView>), CmdError> + Send + 'static,
+) -> Result<Changed, CmdError> {
+    with_session(app, doc, move |engine, s| {
+        let (effect, layout) = f(engine, s)?;
+        let mut c = show_effect(engine, doc, s, effect)?;
+        c.layout = layout;
+        Ok(c)
+    })
+    .await
+}
+
+/// Like [`mutate_with_engine`], for a change to one annotation: the answer
+/// carries the annotation's id (a new one's too).
+pub(crate) async fn mutate_annot(
+    app: tauri::AppHandle,
+    doc: DocId,
+    f: impl FnOnce(&Engine, &mut Session) -> Result<(Effect, AnnotId, Option<LayoutView>), CmdError> + Send + 'static,
+) -> Result<WithId<AnnotId>, CmdError> {
+    with_session(app, doc, move |engine, s| {
+        let (effect, id, layout) = f(engine, s)?;
+        let mut changed = show_effect(engine, doc, s, effect)?;
+        changed.layout = layout;
+        Ok(WithId { changed, id })
+    })
+    .await
 }
 
 /// The annotations on `page` (comments, not links or form fields).
 #[tauri::command]
-pub async fn annots_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Result<Vec<View>, String> {
+pub async fn annots_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Result<Vec<View>, CmdError> {
     with_session(app, doc, move |engine, s| {
-        s.import(page).map_err(|e| e.to_string())?;
+        s.import(page)?;
         s.list(page).iter().map(|l| view(engine, doc, l.id, &l.annot)).collect()
     })
     .await
@@ -438,9 +514,9 @@ pub async fn annots_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Result
 
 /// The annotations of every page, for the Comments panel.
 #[tauri::command]
-pub async fn annots_all(app: tauri::AppHandle, doc: DocId) -> Result<Vec<View>, String> {
+pub async fn annots_all(app: tauri::AppHandle, doc: DocId) -> Result<Vec<View>, CmdError> {
     with_session(app, doc, move |engine, s| {
-        let pages = s.page_count().map_err(|e| e.to_string())?;
+        let pages = s.page_count()?;
         let mut out = Vec::new();
         for page in 0..pages {
             // A page that cannot be read lists nothing rather than failing the rest.
@@ -457,8 +533,8 @@ pub async fn annots_all(app: tauri::AppHandle, doc: DocId) -> Result<Vec<View>, 
 }
 
 #[tauri::command]
-pub async fn annot_add(app: tauri::AppHandle, doc: DocId, annot: NewAnnot) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
+pub async fn annot_add(app: tauri::AppHandle, doc: DocId, annot: NewAnnot) -> Result<WithId<AnnotId>, CmdError> {
+    mutate_annot(app, doc, move |engine, s| {
         let n = annot;
         let mut a = Annot::new(n.page, n.kind);
         a.color = n.color.map(|c| c.clamp(0.0, 1.0));
@@ -566,32 +642,42 @@ pub async fn annot_add(app: tauri::AppHandle, doc: DocId, annot: NewAnnot) -> Re
             _ => return Err("this kind of annotation cannot be added yet".into()),
         }
         a.fit_rect();
-        let (id, page) = s.add(a).map_err(|e| e.to_string())?;
-        let mut c = changed(engine, doc, s, vec![page], Some(id))?;
-        c.layout = layout.map(|r| layout_view(engine, doc, page, r)).transpose()?;
-        Ok(c)
+        let page = a.page;
+        let (id, eff) = s.add(a)?;
+        let lv = layout.map(|r| layout_view(engine, doc, page, r)).transpose()?;
+        Ok((eff, id, lv))
     })
     .await
 }
 
 /// Moves an annotation by `dx`, `dy` in page fractions.
 #[tauri::command]
-pub async fn annot_move(app: tauri::AppHandle, doc: DocId, id: AnnotId, dx: f32, dy: f32) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
+pub async fn annot_move(
+    app: tauri::AppHandle,
+    doc: DocId,
+    id: AnnotId,
+    dx: f32,
+    dy: f32,
+) -> Result<WithId<AnnotId>, CmdError> {
+    mutate_annot(app, doc, move |engine, s| {
         let mut a = s.get(id).ok_or("that annotation is gone")?;
         let u = user(engine, doc, a.page, vec![[0.0, 0.0], [dx, dy]])?;
         a.translate(u[1][0] - u[0][0], u[1][1] - u[0][1]);
         a.modified = edits_edit::pdf_date_now();
-        let pages = s.change(id, a).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, pages, Some(id))
+        Ok((s.change(id, a)?, id, None))
     })
     .await
 }
 
 /// Fits an annotation into `rect` (page fractions: left, top, right, bottom).
 #[tauri::command]
-pub async fn annot_resize(app: tauri::AppHandle, doc: DocId, id: AnnotId, rect: [f32; 4]) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
+pub async fn annot_resize(
+    app: tauri::AppHandle,
+    doc: DocId,
+    id: AnnotId,
+    rect: [f32; 4],
+) -> Result<WithId<AnnotId>, CmdError> {
+    mutate_annot(app, doc, move |engine, s| {
         let mut a = s.get(id).ok_or("that annotation is gone")?;
         let to = user_rect(engine, doc, a.page, rect)?;
         if to[2] - to[0] < 1.0 || to[3] - to[1] < 1.0 {
@@ -614,16 +700,20 @@ pub async fn annot_resize(app: tauri::AppHandle, doc: DocId, id: AnnotId, rect: 
             a.own_ap = true;
         }
         a.modified = edits_edit::pdf_date_now();
-        let pages = s.change(id, a).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, pages, Some(id))
+        Ok((s.change(id, a)?, id, None))
     })
     .await
 }
 
 /// Changes an annotation's look or note.
 #[tauri::command]
-pub async fn annot_style(app: tauri::AppHandle, doc: DocId, id: AnnotId, style: Style) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
+pub async fn annot_style(
+    app: tauri::AppHandle,
+    doc: DocId,
+    id: AnnotId,
+    style: Style,
+) -> Result<WithId<AnnotId>, CmdError> {
+    mutate_annot(app, doc, move |_, s| {
         let mut a = s.get(id).ok_or("that annotation is gone")?;
         let looks = style.color.is_some() || style.fill.is_some() || style.width.is_some() || style.opacity.is_some();
         if looks {
@@ -670,33 +760,24 @@ pub async fn annot_style(app: tauri::AppHandle, doc: DocId, id: AnnotId, style: 
             a.fit_text();
         }
         a.modified = edits_edit::pdf_date_now();
-        let pages = s.change(id, a).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, pages, Some(id))
+        Ok((s.change(id, a)?, id, None))
     })
     .await
 }
 
 #[tauri::command]
-pub async fn annot_remove(app: tauri::AppHandle, doc: DocId, id: AnnotId) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        let page = s.remove(id).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, vec![page], None)
-    })
-    .await
+pub async fn annot_remove(app: tauri::AppHandle, doc: DocId, id: AnnotId) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.remove(id)?)).await
 }
 
 #[tauri::command]
-pub async fn edit_undo(app: tauri::AppHandle, doc: DocId) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        let pages = s.undo().map_err(|e| e.to_string())?;
-        changed(engine, doc, s, pages, None)
-    })
-    .await
+pub async fn edit_undo(app: tauri::AppHandle, doc: DocId) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.undo()?)).await
 }
 
 /// Starts a group of changes that undo as one step (agents' batch, M14).
 #[tauri::command]
-pub async fn edit_group_begin(app: tauri::AppHandle, doc: DocId) -> Result<(), String> {
+pub async fn edit_group_begin(app: tauri::AppHandle, doc: DocId) -> Result<(), CmdError> {
     with_session(app, doc, move |_, s| {
         s.begin_group();
         Ok(())
@@ -706,21 +787,13 @@ pub async fn edit_group_begin(app: tauri::AppHandle, doc: DocId) -> Result<(), S
 
 /// Ends the group; with `keep` false its changes are taken back for good.
 #[tauri::command]
-pub async fn edit_group_end(app: tauri::AppHandle, doc: DocId, keep: bool) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        let pages = s.end_group(keep).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, pages, None)
-    })
-    .await
+pub async fn edit_group_end(app: tauri::AppHandle, doc: DocId, keep: bool) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.end_group(keep)?)).await
 }
 
 #[tauri::command]
-pub async fn edit_redo(app: tauri::AppHandle, doc: DocId) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        let pages = s.redo().map_err(|e| e.to_string())?;
-        changed(engine, doc, s, pages, None)
-    })
-    .await
+pub async fn edit_redo(app: tauri::AppHandle, doc: DocId) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.redo()?)).await
 }
 
 #[derive(Serialize)]
@@ -730,27 +803,50 @@ pub struct Saved {
     pub ms: f64,
 }
 
+/// Runs a save, whole-file rewrite, or sign closure on `s` targeting `path`
+/// (or `s.path()`), updates recovery files, reloads the engine (dropping the
+/// text index and updating the password when `rewrote` is true), and returns
+/// [`Saved`] together with the closure's payload.
+pub(crate) fn rewrite_save<T>(
+    engine: &Engine,
+    doc: DocId,
+    s: &mut Session,
+    path: Option<String>,
+    rewrote: bool,
+    f: impl FnOnce(&mut Session, &std::path::Path) -> Result<T, CmdError>,
+) -> Result<(Saved, T), CmdError> {
+    let t = std::time::Instant::now();
+    let target = path.map(PathBuf::from).unwrap_or_else(|| s.path().to_path_buf());
+    let before = s.path().to_path_buf();
+    let value = f(s, &target)?;
+    saved_elsewhere(&before, s);
+    if rewrote {
+        let password = Some(s.password().to_string()).filter(|p| !p.is_empty());
+        engine.reload_with_password(doc, Some(target.clone()), password)?;
+    } else {
+        engine.reload(doc, Some(target.clone()))?;
+    }
+    let saved =
+        Saved { status: s.status(), path: target.display().to_string(), ms: t.elapsed().as_secs_f64() * 1000.0 };
+    Ok((saved, value))
+}
+
 /// Saves the document, to its own file or with `path` to a new one (Save As).
 #[tauri::command]
-pub async fn save_doc(app: tauri::AppHandle, doc: DocId, path: Option<String>) -> Result<Saved, String> {
+pub async fn save_doc(app: tauri::AppHandle, doc: DocId, path: Option<String>) -> Result<Saved, CmdError> {
     with_session(app, doc, move |engine, s| {
-        let t = std::time::Instant::now();
-        let target = path.map(PathBuf::from).unwrap_or_else(|| s.path().to_path_buf());
-        let before = s.path().to_path_buf();
-        // A signed document is never rewritten by a plain Save, even when
-        // pages were deleted (M18): append the update so signed bytes stay.
-        let save_res = if s.save_rewrites() && edits_craft::sign::is_signed(s).unwrap_or(false) {
-            s.save_appending(&target)
-        } else {
-            s.save(&target)
-        };
-        save_res.map_err(|e| format!("could not save {}: {e}", target.display()))?;
-        // The saved file shows the pages as they were shown.
-        s.take_layout_changed();
-        s.take_redraw();
-        saved_elsewhere(&before, s);
-        engine.reload(doc, Some(target.clone())).map_err(|e| e.to_string())?;
-        Ok(Saved { status: s.status(), path: target.display().to_string(), ms: t.elapsed().as_secs_f64() * 1000.0 })
+        let (saved, ()) = rewrite_save(engine, doc, s, path, false, |s, target| {
+            // A signed document is never rewritten by a plain Save, even when
+            // pages were deleted (M18): append the update so signed bytes stay.
+            let save_res = if s.save_rewrites() && edits_craft::sign::is_signed(s).unwrap_or(false) {
+                s.save_appending(target)
+            } else {
+                s.save(target)
+            };
+            save_res.map_err(|e| format!("could not save {}: {e}", target.display()))?;
+            Ok(())
+        })?;
+        Ok(saved)
     })
     .await
 }
@@ -758,7 +854,7 @@ pub async fn save_doc(app: tauri::AppHandle, doc: DocId, path: Option<String>) -
 /// Writes the document as it is now to `path`, a new file, and stays on its
 /// own file with its changes unsaved (Save a copy, agents M14).
 #[tauri::command]
-pub async fn save_copy(app: tauri::AppHandle, doc: DocId, path: String) -> Result<Saved, String> {
+pub async fn save_copy(app: tauri::AppHandle, doc: DocId, path: String) -> Result<Saved, CmdError> {
     with_session(app, doc, move |_, s| {
         let t = std::time::Instant::now();
         let target = PathBuf::from(path);
@@ -776,7 +872,7 @@ pub(crate) fn saved_elsewhere(before: &std::path::Path, s: &Session) {
 }
 
 #[tauri::command]
-pub async fn edit_status(app: tauri::AppHandle, doc: DocId) -> Result<Status, String> {
+pub async fn edit_status(app: tauri::AppHandle, doc: DocId) -> Result<Status, CmdError> {
     with_session(app, doc, move |_, s| Ok(s.status())).await
 }
 
@@ -784,39 +880,32 @@ pub async fn edit_status(app: tauri::AppHandle, doc: DocId) -> Result<Status, St
 /// saving it (Unix ms), or null.
 #[tauri::command]
 pub fn recovery_offer(edits: tauri::State<'_, EditState>, doc: DocId) -> Option<u64> {
-    edits.1.lock().unwrap_or_else(|e| e.into_inner()).get(&doc).map(|r| r.written as u64)
+    edits.recovery().get(&doc).map(|r| r.written as u64)
 }
 
 /// Brings back the unsaved work offered by `recovery_offer`.
 #[tauri::command]
-pub async fn recovery_restore(app: tauri::AppHandle, doc: DocId) -> Result<Changed, String> {
+pub async fn recovery_restore(app: tauri::AppHandle, doc: DocId) -> Result<Changed, CmdError> {
     use tauri::Manager;
-    let r = app.state::<EditState>().1.lock().unwrap_or_else(|e| e.into_inner()).remove(&doc);
-    let r = r.ok_or("nothing to restore")?;
-    with_session(app, doc, move |engine, s| {
-        let pages = s.restore(r).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, pages, None)
-    })
-    .await
+    let r = app.state::<EditState>().recovery().remove(&doc).ok_or("nothing to restore")?;
+    mutate(app, doc, move |s| Ok(s.restore(r)?)).await
 }
 
 /// Gives up kept or current unsaved work for `doc` (the reader chose not to keep it).
 #[tauri::command]
 pub fn recovery_discard(edits: tauri::State<'_, EditState>, doc: DocId) {
-    edits.1.lock().unwrap_or_else(|e| e.into_inner()).remove(&doc);
-    if let Some(Ok(s)) = edits.lock().get(&doc) {
+    edits.recovery().remove(&doc);
+    if let Some(slot) = edits.slot(doc)
+        && let Ok(s) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+    {
         forget_recovery(s.path());
     }
 }
 
 /// Draws every annotation and form field into the pages (undoable until saved).
 #[tauri::command]
-pub async fn flatten_doc(app: tauri::AppHandle, doc: DocId) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.flatten().map_err(|e| e.to_string())?;
-        changed(engine, doc, s, Vec::new(), None)
-    })
-    .await
+pub async fn flatten_doc(app: tauri::AppHandle, doc: DocId) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.flatten()?)).await
 }
 
 /// The Windows user name, as the default author of annotations.
@@ -833,30 +922,30 @@ pub(crate) fn commit_ocr(
     keys: &[u32],
     run: u64,
     layers: Vec<(u32, edits_edit::OcrLayer)>,
-) -> Result<Status, String> {
+) -> Result<Status, CmdError> {
     use tauri::Manager;
     let state = app.state::<crate::AppState>();
-    let edit = app.state::<EditState>();
-    let mut all = edit.lock();
-    let s = all.get_mut(&doc).ok_or("the document was closed")?.as_mut().map_err(|e| e.clone())?;
+    let slot = app.state::<EditState>().slot(doc).ok_or("the document was closed")?;
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let s = guard.as_mut().map_err(|e| CmdError::Msg(e.clone()))?;
     if s.page_keys() != keys {
         return Err("the pages changed while their text was being read".into());
     }
-    let pages: Vec<u32> = layers.iter().map(|l| l.0).collect();
-    s.set_page_text(run, layers).map_err(|e| e.to_string())?;
-    // The layer is invisible: nothing to draw again, only text to read again.
-    s.take_redraw();
-    state.engine.set_overlay_text(doc, s.tail(), pages).map_err(|e| e.to_string())?;
+    let mut pages: Vec<u32> = layers.iter().map(|l| l.0).collect();
+    let eff = s.set_page_text(run, layers)?;
+    // The layer is invisible: only text is read again (plus any closed live hole).
+    pages = merge_pages(pages, &eff.redraw);
+    state.engine.set_overlay_text(doc, s.tail(), pages)?;
     persist(s);
     Ok(s.status())
 }
 
 /// The page keys of a document now, and whether it can be changed.
-pub(crate) fn page_keys(app: &tauri::AppHandle, doc: DocId) -> Result<Vec<u32>, String> {
+pub(crate) fn page_keys(app: &tauri::AppHandle, doc: DocId) -> Result<Vec<u32>, CmdError> {
     use tauri::Manager;
-    let edit = app.state::<EditState>();
-    let all = edit.lock();
-    let s = all.get(&doc).ok_or("the document was closed")?.as_ref().map_err(|e| e.clone())?;
+    let slot = app.state::<EditState>().slot(doc).ok_or("the document was closed")?;
+    let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let s = guard.as_ref().map_err(|e| CmdError::Msg(e.clone()))?;
     Ok(s.page_keys())
 }
 
@@ -869,7 +958,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("edits-silent-recovery-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        set_recovery_dir(dir.join("recovery"));
+        test_recovery_dir();
         let pdf = dir.join("Report.pdf");
         std::fs::write(&pdf, edits_edit::blank_pdf(612.0, 792.0, 1, None)).unwrap();
         // The reader's unsaved work from a session that crashed.
@@ -877,17 +966,142 @@ mod tests {
         std::fs::write(&file, b"the reader's work").unwrap();
 
         let st = EditState::default();
-        st.opened_silent(1, pdf.clone(), 1, "");
-        assert!(matches!(st.lock().get(&1), Some(Ok(_))));
-        assert!(st.1.lock().unwrap().is_empty());
-        st.closed_silent(1);
-        assert!(st.lock().is_empty());
+        st.open(1, pdf.clone(), 1, "", Mode::Silent);
+        assert!(st.slot(1).is_some_and(|s| s.lock().unwrap().is_ok()));
+        assert!(st.recovery().is_empty());
+        PerDoc::closed(&st, 1);
+        assert!(st.slots().is_empty());
         assert_eq!(std::fs::read(&file).unwrap(), b"the reader's work");
 
         // A tab's close does remove it (the test sees the right file).
-        st.opened(2, pdf, 1, "");
-        st.closed(2);
+        st.open(2, pdf, 1, "", Mode::Tab);
+        PerDoc::closed(&st, 2);
         assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slow_op_on_doc_a_does_not_block_doc_b() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!("edits-perdoc-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf1 = dir.join("a.pdf");
+        let pdf2 = dir.join("b.pdf");
+        std::fs::write(&pdf1, edits_edit::blank_pdf(612.0, 792.0, 1, None)).unwrap();
+        std::fs::write(&pdf2, edits_edit::blank_pdf(612.0, 792.0, 1, None)).unwrap();
+
+        let st = Arc::new(EditState::default());
+        st.open(1, pdf1, 1, "", Mode::Tab);
+        st.open(2, pdf2.clone(), 1, "", Mode::Tab);
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let slot1 = st.slot(1).unwrap();
+        let holder = std::thread::spawn(move || {
+            let _guard = slot1.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        locked_rx.recv().unwrap();
+
+        let t0 = Instant::now();
+        // Doc 2 snapshot, with_live, and opening/closing doc 3 all run without blocking on doc 1.
+        assert!(st.export_snapshot(2).is_ok());
+        assert_eq!(
+            st.with_live(2, |live| {
+                assert!(!live);
+                42
+            }),
+            42
+        );
+        assert!(!st.with_live(999, |live| live));
+        st.open(3, pdf2, 1, "", Mode::Tab);
+        st.closed(3);
+        assert!(t0.elapsed() < Duration::from_secs(2));
+
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn show_effect_merges_and_dedups_pages_and_redraw() {
+        assert_eq!(merge_pages(vec![2, 0], &[0, 1]), vec![0, 1, 2]);
+        assert_eq!(merge_pages(vec![], &[3, 1, 3]), vec![1, 3]);
+    }
+
+    #[test]
+    fn changed_flags_do_not_collide_with_flattened_structs() {
+        let status = edits_edit::Status { dirty: true, can_undo: true, can_redo: false };
+        let changed =
+            Changed { status, pages: vec![0], info: None, layout: None, fields_changed: true, outline_changed: true };
+        let sc = crate::scripts::ScriptChanged {
+            changed,
+            ok: true,
+            message: None,
+            fields: vec![],
+            effects: Default::default(),
+        };
+        let v = serde_json::to_value(&sc).unwrap();
+        assert_eq!(v["fields_changed"], serde_json::json!(true));
+        assert_eq!(v["outline_changed"], serde_json::json!(true));
+        assert_eq!(v["fields"], serde_json::json!([]));
+    }
+
+    fn some_changed() -> Changed {
+        let status = edits_edit::Status { dirty: true, can_undo: true, can_redo: false };
+        Changed { status, pages: vec![0], info: None, layout: None, fields_changed: false, outline_changed: false }
+    }
+
+    #[test]
+    fn changed_has_no_id_field() {
+        let v = serde_json::to_value(some_changed()).unwrap();
+        assert!(v.get("id").is_none(), "{v}");
+    }
+
+    #[test]
+    fn with_id_serialises_single_id_key() {
+        let link: crate::linkedit::LinkChanged = WithId { changed: some_changed(), id: "L7".to_string() };
+        let raw = serde_json::to_string(&link).unwrap();
+        assert_eq!(raw.matches("\"id\"").count(), 1, "{raw}");
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["id"], serde_json::json!("L7"));
+        assert_eq!(v["pages"], serde_json::json!([0]));
+        assert!(v["status"]["dirty"].as_bool().unwrap());
+        assert!(v.get("info").is_some());
+
+        let annot = WithId { changed: some_changed(), id: 12 as AnnotId };
+        let raw = serde_json::to_string(&annot).unwrap();
+        assert_eq!(raw.matches("\"id\"").count(), 1, "{raw}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&raw).unwrap()["id"], serde_json::json!(12));
+    }
+
+    #[test]
+    fn saved_elsewhere_removes_old_recovery_and_leaves_no_stale_file() {
+        let dir = std::env::temp_dir().join(format!("edits-saved-elsewhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        test_recovery_dir();
+        let orig = dir.join("orig.pdf");
+        let saved = dir.join("saved.pdf");
+        std::fs::write(&orig, edits_edit::blank_pdf(612.0, 792.0, 1, None)).unwrap();
+
+        let mut s = Session::open(&orig).unwrap();
+        let mut note = edits_edit::Annot::new(0, edits_edit::Kind::Note);
+        note.rect = [10.0, 10.0, 30.0, 30.0];
+        note.contents = "unsaved".into();
+        s.add(note).unwrap();
+        persist(&s);
+        let old_rec = recovery_file(&orig).unwrap();
+        assert!(old_rec.exists());
+
+        s.save(&saved).unwrap();
+        saved_elsewhere(&orig, &s);
+        assert!(!old_rec.exists(), "old path recovery file must be removed after Save As");
+        assert!(!recovery_file(&saved).unwrap().exists(), "clean saved session must not leave a recovery file");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

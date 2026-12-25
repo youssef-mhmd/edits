@@ -33,52 +33,7 @@ fn one_unit(u: u32) -> char {
     }
 }
 
-/// PDF user space to page fractions (top-left origin, /Rotate applied).
-pub(crate) struct PageMap {
-    // fx = a*x + b*y + c, fy = d*x + e*y + f
-    m: [f64; 6],
-}
-
-impl PageMap {
-    pub(crate) fn new(page: &PdfPage) -> Option<Self> {
-        const SIZE: f64 = 1_000_000.0;
-        let config = PdfRenderConfig::new().set_fixed_size(SIZE as Pixels, SIZE as Pixels);
-        // Probe far apart so whole-pixel results still give a precise mapping.
-        let probe = |x: f32, y: f32| -> Option<(f64, f64)> {
-            let (dx, dy) = page.points_to_pixels(PdfPoints::new(x), PdfPoints::new(y), &config).ok()?;
-            Some((dx as f64 / SIZE, dy as f64 / SIZE))
-        };
-        let (o, ox, oy) = (probe(0.0, 0.0)?, probe(1000.0, 0.0)?, probe(0.0, 1000.0)?);
-        Some(Self {
-            m: [(ox.0 - o.0) / 1000.0, (oy.0 - o.0) / 1000.0, o.0, (ox.1 - o.1) / 1000.0, (oy.1 - o.1) / 1000.0, o.1],
-        })
-    }
-
-    /// Page fractions back to PDF user space.
-    pub(crate) fn invert(&self, fx: f32, fy: f32) -> Option<(f32, f32)> {
-        let m = &self.m;
-        let det = m[0] * m[4] - m[1] * m[3];
-        if det.abs() < 1e-12 {
-            return None;
-        }
-        let (u, v) = (fx as f64 - m[2], fy as f64 - m[5]);
-        Some((((m[4] * u - m[1] * v) / det) as f32, ((m[0] * v - m[3] * u) / det) as f32))
-    }
-
-    pub(crate) fn apply_unclamped(&self, x: f32, y: f32) -> (f32, f32) {
-        let (x, y) = (x as f64, y as f64);
-        let m = &self.m;
-        ((m[0] * x + m[1] * y + m[2]) as f32, (m[3] * x + m[4] * y + m[5]) as f32)
-    }
-
-    fn apply(&self, x: f32, y: f32) -> (f32, f32) {
-        let (x, y) = (x as f64, y as f64);
-        let m = &self.m;
-        let fx = (m[0] * x + m[1] * y + m[2]).clamp(0.0, 1.0);
-        let fy = (m[3] * x + m[4] * y + m[5]).clamp(0.0, 1.0);
-        (fx as f32, fy as f32)
-    }
-}
+use crate::geom::PageMap;
 
 /// Characters of a page in reading order, with their boxes, for selection,
 /// highlighting and search.
@@ -89,8 +44,8 @@ pub fn page_text(page: &PdfPage) -> PageText {
     // /Rotate and crop offsets). The mapping is affine, so it is sampled at
     // three points once and then applied as arithmetic: one PDFium call per
     // character is the cost that matters when indexing thousands of pages.
-    let Some(map) = PageMap::new(page) else { return PageText { text: String::new(), boxes: Vec::new() } };
-    let to_frac = |x: f32, y: f32| -> Option<(f32, f32)> { Some(map.apply(x, y)) };
+    let Some(map) = PageMap::from_page(page) else { return PageText { text: String::new(), boxes: Vec::new() } };
+    let to_frac = |x: f32, y: f32| -> Option<(f32, f32)> { Some(map.to_frac_clamped(x, y)) };
     let (pw, ph) = (page.width().value.max(1.0), page.height().value.max(1.0));
     let mut fracs = Vec::with_capacity(chars.len());
     let mut glyphs = Vec::with_capacity(chars.len());
@@ -151,8 +106,8 @@ impl Default for SearchOptions {
 }
 
 fn is_arabic_mark(c: char) -> bool {
-    matches!(c as u32, 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E8 | 0x06EA..=0x06ED)
-        || c == '\u{0640}' // tatweel
+    (edits_text::script::is_mark(c, edits_text::script::MarkSet::NoIndic) && matches!(c as u32, 0x0600..=0x08FF))
+        || c == edits_text::script::TATWEEL
 }
 
 fn variant(c: char) -> char {
@@ -167,24 +122,32 @@ fn variant(c: char) -> char {
     }
 }
 
-fn is_presentation_form(c: char) -> bool {
-    matches!(c as u32, 0xFB50..=0xFDFF | 0xFE70..=0xFEFF | 0xFB00..=0xFB06)
-}
-
 /// Normalises text for matching. Returns the normalised characters and, for
 /// each, the index of the original character it came from.
 pub fn normalize(text: &str, o: &SearchOptions) -> (Vec<char>, Vec<u32>) {
     let mut out = Vec::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
+    let mut expanded = Vec::with_capacity(4);
+    let mut lower = Vec::with_capacity(4);
     let mut last_space = true; // drop leading whitespace
     for (i, c) in text.chars().enumerate() {
         let i = i as u32;
+        expanded.clear();
         // Presentation forms (and Latin ligatures) become their plain letters.
-        let mut expanded: Vec<char> = if is_presentation_form(c) { c.nfkc().collect() } else { vec![c] };
-        if !o.match_case {
-            expanded = expanded.into_iter().flat_map(char::to_lowercase).collect();
+        if matches!(c as u32, 0xFB00..=0xFB06) {
+            let mut buf = [0u8; 4];
+            expanded.extend(c.encode_utf8(&mut buf).nfkc());
+        } else {
+            edits_text::script::fold_presentation_into(c, &mut expanded);
         }
-        for c in expanded {
+        if !o.match_case {
+            lower.clear();
+            for ch in expanded.drain(..) {
+                lower.extend(ch.to_lowercase());
+            }
+            std::mem::swap(&mut expanded, &mut lower);
+        }
+        for &c in &expanded {
             if c.is_whitespace() || c == '\u{FFFE}' {
                 if !last_space {
                     out.push(' ');
@@ -284,5 +247,23 @@ mod tests {
         // A line break in the text matches a space in the query.
         assert_eq!(find(text, "cat scattered", &o(), 10), vec![[4, 18]]);
         assert!(find(text, "  ", &o(), 10).is_empty());
+    }
+
+    #[test]
+    fn search_folds_heh_doachashmee_and_latin_ligatures() {
+        assert_eq!(find("\u{FBFE}\u{FBAC}", "يه", &o(), 10), vec![[0, 2]]);
+        let strict = SearchOptions { letter_variants: false, ..o() };
+        assert_eq!(find("\u{FBFE}\u{FBAC}", "يه", &strict, 10), vec![[0, 2]]);
+        assert_eq!(find("of\u{FB01}ce", "office", &o(), 10), vec![[0, 5]]);
+    }
+
+    #[test]
+    fn search_diacritic_scope_is_arabic_and_tatweel() {
+        // Arabic Extended-A mark U+08E4 is ignored when ignore_diacritics is true.
+        assert_eq!(find("س\u{08E4}لام", "سلام", &o(), 10), vec![[0, 5]]);
+        // Arabic non-marks U+06E5/U+06E6 and Latin combining mark U+0301 are NOT stripped.
+        assert!(find("س\u{06E5}لام", "سلام", &o(), 10).is_empty());
+        assert!(find("س\u{06E6}لام", "سلام", &o(), 10).is_empty());
+        assert!(find("e\u{0301}clair", "eclair", &o(), 10).is_empty());
     }
 }

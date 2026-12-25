@@ -85,7 +85,7 @@
     "shot": "compare-4b-removed"
   },
   {
-    "eval": "document.querySelector('.cmp-panel button[title=\"End the comparison\"]').click()",
+    "eval": "document.querySelector('.sidebar .pclose[title=\"End the comparison\"]').click()",
     "wait": 400,
     "log": "[__marks().length, !!document.querySelector('.cmp-panel')]",
     "expect": [

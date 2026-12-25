@@ -1,42 +1,18 @@
 //! Corpus checks: every file opens and renders without a crash or hang, and
 //! lopdf can load, decrypt, clean and re-save it.
 
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::io::Write;
+use std::path::Path;
+use std::time::Instant;
 
 use edits_core::{Engine, EngineError, RenderSpec};
 
 use crate::Res;
+use crate::harness::{self, corpus_files, password_for, pdf_files};
 
-const TIMEOUT: Duration = Duration::from_secs(120);
 const THUMB_W: u32 = 200;
 /// Pages rendered per file in the crash check; very long files are sampled.
 const MAX_PAGES: u32 = 400;
-
-/// Password convention for corpus files: `...-user-<password>.pdf`.
-pub fn password_for(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
-    stem.rsplit_once("-user-").map(|(_, pw)| pw.to_string())
-}
-
-pub fn pdf_files(dir: &Path) -> Res<Vec<PathBuf>> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for entry in std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))? {
-            let p = entry?.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-                out.push(p);
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
-}
 
 /// Child process: open the file, render a thumbnail of each page, print one line.
 /// Expected failures (damaged file) are reported, not crashed on.
@@ -72,54 +48,10 @@ pub fn render_file(path: &Path) -> Res<bool> {
     Ok(true)
 }
 
-pub fn run_child(args: &[&str]) -> (String, String) {
-    let exe = std::env::current_exe().expect("current exe");
-    let mut child = match Command::new(exe).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
-        Ok(c) => c,
-        Err(e) => return ("ERROR".into(), e.to_string()),
-    };
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut out = String::new();
-                if let Some(mut s) = child.stdout.take() {
-                    let _ = s.read_to_string(&mut out);
-                }
-                let mut err = String::new();
-                if let Some(mut s) = child.stderr.take() {
-                    let _ = s.read_to_string(&mut err);
-                }
-                let line = out.lines().last().unwrap_or("").to_string();
-                if status.success() {
-                    let verdict = if line.starts_with("REFUSED") { "REFUSED" } else { "OK" };
-                    return (verdict.into(), line);
-                }
-                return ("CRASH".into(), format!("{status} {}", err.trim()));
-            }
-            Ok(None) if start.elapsed() > TIMEOUT => {
-                let _ = child.kill();
-                return ("HANG".into(), format!("killed after {}s", TIMEOUT.as_secs()));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return ("ERROR".into(), e.to_string()),
-        }
-    }
-}
-
 pub fn run_all(dir: &Path) -> Res<bool> {
-    let files = pdf_files(dir)?;
-    if files.is_empty() {
-        return Err(format!("no PDF files under {}", dir.display()).into());
-    }
-    let mut bad = 0;
-    for f in &files {
-        let (verdict, detail) = run_child(&["render-file", f.to_str().unwrap_or_default()]);
-        if verdict == "CRASH" || verdict == "HANG" || verdict == "ERROR" {
-            bad += 1;
-        }
-        println!("{verdict:<8} {}  {detail}", f.display());
-    }
+    let files = corpus_files(dir)?;
+    // Full paths in the listing, as before.
+    let bad = harness::each_isolated("render", Path::new(""), &files, |_, _| {});
     println!("\n{} files, {} crashed or hung", files.len(), bad);
     Ok(bad == 0)
 }

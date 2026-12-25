@@ -11,6 +11,8 @@
 //! Other fonts (the system's, see [`system`]) are loaded with [`load`]. A
 //! character a font does not have is drawn in Plex.
 
+pub mod script;
+mod subset;
 pub mod system;
 pub mod units;
 
@@ -23,6 +25,8 @@ use std::sync::{Mutex, OnceLock};
 
 use rustybuzz::{Direction, Face, UnicodeBuffer};
 use unicode_bidi::BidiInfo;
+
+use subset::subset_font;
 
 /// The bundled font: IBM Plex Sans Arabic (SIL Open Font License), which
 /// covers Arabic and Latin.
@@ -161,6 +165,16 @@ pub fn alef_height(id: FontId) -> Option<f32> {
     f.face.glyph_bounding_box(g).map(|b| b.y_max as f32 / f.units_per_em)
 }
 
+/// The font's underline: the middle of the rule from the baseline (below
+/// it is negative, as FreeType reads the post table) and its thickness, as
+/// shares of the em; None when the font gives no usable values.
+pub fn underline(id: FontId) -> Option<(f32, f32)> {
+    let f = get(id);
+    let m = f.face.underline_metrics()?;
+    let (pos, thick) = (m.position as f32 / f.units_per_em, m.thickness as f32 / f.units_per_em);
+    (pos < 0.0 && pos > -0.5 && thick > 0.0 && thick < 0.25).then_some((pos, thick))
+}
+
 /// A font by id (the bundled font for an id never handed out).
 pub fn get(id: FontId) -> &'static Font {
     let r = registry().lock().unwrap_or_else(|e| e.into_inner());
@@ -234,6 +248,9 @@ pub struct Line {
     /// In visual order, left to right.
     pub glyphs: Vec<Glyph>,
     pub width: f32,
+    /// The line's bytes in the text laid out (its trailing spaces
+    /// included, its line break not).
+    pub range: std::ops::Range<usize>,
     /// The paragraph reads right to left (the line is right-aligned).
     pub rtl: bool,
     /// The first line of a paragraph (it takes the indent).
@@ -333,11 +350,27 @@ impl Layout {
     }
 }
 
-/// Characters drawn with the letter before them (combining marks, joiners).
+/// Characters drawn with the letter before them (combining marks, joiners,
+/// spacing Indic vowel signs).
 fn follows(c: char) -> bool {
-    matches!(c as u32,
-        0x0300..=0x036F | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E4
-        | 0x06E7 | 0x06E8 | 0x06EA..=0x06ED | 0x08D3..=0x08FF | 0x200C | 0x200D | 0xFE00..=0xFE0F)
+    script::is_mark(c, script::MarkSet::All)
+        || matches!(
+            c as u32,
+            0x200C
+                | 0x200D
+                | 0xFE00..=0xFE0F
+                // Spacing Devanagari and Bengali vowel signs, visarga, length mark.
+                | 0x0903
+                | 0x093B
+                | 0x093E..=0x0940
+                | 0x0949..=0x094C
+                | 0x094E..=0x094F
+                | 0x0982..=0x0983
+                | 0x09BE..=0x09C0
+                | 0x09C7..=0x09C8
+                | 0x09CB..=0x09CC
+                | 0x09D7
+        )
 }
 
 /// A piece of text set in a font of its own, at the style's size times
@@ -625,7 +658,7 @@ fn set_line(info: &BidiInfo, para: &str, base: usize, s: usize, e: usize, rtl: b
     } else {
         x - setter.measure(&para[s + trimmed.len()..e], base + s + trimmed.len(), rtl)
     };
-    Line { glyphs, width: width.max(0.0), rtl, first: false, last: false }
+    Line { glyphs, width: width.max(0.0), range: base + s..base + e, rtl, first: false, last: false }
 }
 
 /// What a PDF needs to show laid-out text in one font.
@@ -693,12 +726,39 @@ pub fn font_res(res: &str, id: FontId) -> String {
 
 /// Text in any fonts for several content streams: the operators of each
 /// part, and each font used with its resource name ([`font_res`]).
+///
+/// A glyph's text in the ToUnicode map is the first it is given; a cluster
+/// whose glyphs do not read back as its text through that map (a vowel
+/// sign drawn before its consonant, a split vowel, a letter with its marks,
+/// a glyph mapped first for another cluster) is written inside /ActualText.
 pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String, PdfFont)>) {
+    let (each, fonts) = pdf_text_blocks(parts, res);
+    (each.into_iter().map(|b| b.concat()).collect(), fonts)
+}
+
+/// Like [`pdf_text_fonts`], with each block's operators (one text object)
+/// on their own, so a writer can put them among its own.
+pub fn pdf_text_blocks(parts: &[&Blocks], res: &str) -> (Vec<Vec<String>>, Vec<(String, PdfFont)>) {
     let mut used: BTreeMap<FontId, (subsetter::GlyphRemapper, BTreeMap<u16, String>)> = BTreeMap::new();
+    // Every glyph's text first, so a cluster knows how it reads back.
+    for blocks in parts {
+        for (layout, ..) in blocks.iter() {
+            for line in &layout.lines {
+                for (g, text) in line.glyphs.iter().zip(glyph_texts(&line.glyphs)) {
+                    let (remap, to_uni) = used.entry(g.font).or_default();
+                    let new = remap.remap(g.id);
+                    if !text.is_empty() {
+                        to_uni.entry(new).or_insert(text);
+                    }
+                }
+            }
+        }
+    }
     let mut all = Vec::with_capacity(parts.len());
     for blocks in parts {
-        let mut ops = String::new();
+        let mut each = Vec::with_capacity(blocks.len());
         for (layout, left, top, width, paints) in blocks.iter() {
+            let mut ops = String::new();
             debug_assert!(!paints.is_empty(), "a block has at least one paint");
             let paint_of = |look: u16| paints.get(look as usize).or(paints.first()).map(String::as_str).unwrap_or("");
             ops += &format!("BT\n{}\n", paint_of(0));
@@ -717,7 +777,28 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
                     left + layout.line_x(line, *width)
                 };
                 let mut spaces = 0.0;
-                for g in &line.glyphs {
+                let spans = actual_spans(&line.glyphs, &mut used);
+                let mut i = 0;
+                while i < line.glyphs.len() {
+                    let g = &line.glyphs[i];
+                    let span = spans.iter().find(|s| s.0 == i);
+                    if let Some((_, _, text)) = span {
+                        let units: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+                        ops += &format!("/Span <</ActualText <FEFF{units}>>> BDC\n");
+                    }
+                    // PDFium gives /ActualText the box of the span's first
+                    // text object and says it again for later ones out of
+                    // order: a span drawn alike on one baseline is one TJ.
+                    let one = span.map(|s| &line.glyphs[s.0..=s.1]).filter(|run| {
+                        run.len() > 1
+                            && run.iter().all(|h| {
+                                h.text != " "
+                                    && (h.font, h.look) == (g.font, g.look)
+                                    && (h.scale - g.scale).abs() < 1e-4
+                                    && (h.h_scale - g.h_scale).abs() < 1e-4
+                                    && (h.y - g.y).abs() < 1e-3
+                            })
+                    });
                     if g.text == " " {
                         // The space itself keeps its place; what follows moves on.
                         spaces += 1.0;
@@ -734,13 +815,33 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
                         ops += &format!("{} Tz\n", n(g.h_scale * 100.0));
                         h_scale = g.h_scale;
                     }
-                    let (remap, to_uni) = used.entry(g.font).or_default();
-                    let new = remap.remap(g.id);
-                    if !g.text.is_empty() {
-                        to_uni.entry(new).or_insert_with(|| g.text.clone());
-                    }
                     let shift = if g.text == " " { (spaces - 1.0) * stretch } else { spaces * stretch };
-                    ops += &format!("1 0 0 1 {} {} Tm <{new:04X}> Tj\n", n(x0 + g.x + shift), n(baseline + g.y));
+                    let at = |h: &Glyph| (n(x0 + h.x + shift), n(baseline + h.y));
+                    if let Some(run) = one {
+                        // Each number takes the pen from where the glyph
+                        // before leaves it to the next glyph's place.
+                        let em = layout.size * g.scale * g.h_scale;
+                        let mut tj = String::new();
+                        for (k, h) in run.iter().enumerate() {
+                            if k > 0 {
+                                let prev = &run[k - 1];
+                                let pen = prev.x + advance(prev.font, prev.id) * em;
+                                tj += &format!(" {} ", n(-(h.x - pen) * 1000.0 / em));
+                            }
+                            tj += &format!("<{:04X}>", used.entry(h.font).or_default().0.remap(h.id));
+                        }
+                        let (x, y) = at(g);
+                        ops += &format!("1 0 0 1 {x} {y} Tm [{tj}] TJ\n");
+                        i += run.len();
+                    } else {
+                        let new = used.entry(g.font).or_default().0.remap(g.id);
+                        let (x, y) = at(g);
+                        ops += &format!("1 0 0 1 {x} {y} Tm <{new:04X}> Tj\n");
+                        i += 1;
+                    }
+                    if spans.iter().any(|s| s.1 == i - 1) {
+                        ops += "EMC\n";
+                    }
                 }
                 baseline -= layout.leading;
             }
@@ -749,69 +850,106 @@ pub fn pdf_text_fonts(parts: &[&Blocks], res: &str) -> (Vec<String>, Vec<(String
                 ops += "100 Tz\n";
             }
             ops += "ET\n";
+            each.push(ops);
         }
-        all.push(ops);
+        all.push(each);
     }
     let fonts =
         used.iter().map(|(id, (remap, to_uni))| (font_res(res, *id), subset_font(*id, remap, to_uni))).collect();
     (all, fonts)
 }
 
-fn subset_font(id: FontId, remap: &subsetter::GlyphRemapper, to_uni: &BTreeMap<u16, String>) -> PdfFont {
-    let f = get(id);
-    // Glyph 0 (.notdef) is always kept by the subsetter.
-    let program = subsetter::subset(f.data, f.index, remap).unwrap_or_else(|_| f.data.to_vec());
-    let k = 1000.0 / f.units_per_em;
-    let widths = remap
-        .remapped_gids()
-        .enumerate()
-        .map(|(new, old)| {
-            let adv = f.face.glyph_hor_advance(ttf_parser::GlyphId(old)).unwrap_or(0) as f32;
-            (new as u16, adv * k)
-        })
-        .collect();
-    PdfFont {
-        program,
-        widths,
-        to_unicode: cmap(to_uni),
-        base_font: format!("{}+{}", tag(to_uni), f.name),
-        ascent: f.ascent * k,
-        descent: f.descent * k,
-        cap_height: f.cap_height * k,
-        bbox: f.bbox.map(|v| v * k),
+/// Each glyph's text for the ToUnicode map. A cluster of several glyphs
+/// shares its text out by the font's own map: a glyph takes the characters
+/// that map to it (a letter, a point, a vowel sign), and what is left goes
+/// to the first glyph that took nothing (a ligature, a reph), else to the
+/// one that took the cluster's first character. Right to left, a point
+/// drawn before its letter so maps to the point, not to the whole cluster.
+fn glyph_texts(glyphs: &[Glyph]) -> Vec<String> {
+    let mut out: Vec<String> = glyphs.iter().map(|g| g.text.clone()).collect();
+    let mut i = 0;
+    while i < glyphs.len() {
+        let mut j = i + 1;
+        while j < glyphs.len() && glyphs[j].cluster == glyphs[i].cluster {
+            j += 1;
+        }
+        let text: String = glyphs[i..j].iter().map(|g| g.text.as_str()).collect();
+        if j - i > 1 && text.chars().count() > 1 {
+            let mut took: Vec<Vec<usize>> = vec![Vec::new(); j - i];
+            let mut taken = vec![false; text.chars().count()];
+            for (k, g) in glyphs[i..j].iter().enumerate() {
+                let face = &get(g.font).face;
+                let hit = text
+                    .chars()
+                    .enumerate()
+                    .find(|&(c, ch)| !taken[c] && face.glyph_index(ch) == Some(ttf_parser::GlyphId(g.id)));
+                if let Some((c, _)) = hit {
+                    taken[c] = true;
+                    took[k].push(c);
+                }
+            }
+            if taken.iter().any(|&t| t) {
+                let home = took.iter().position(Vec::is_empty).or_else(|| took.iter().position(|t| t.contains(&0)));
+                let home = home.unwrap_or(0);
+                for (c, t) in taken.iter().enumerate() {
+                    if !t {
+                        took[home].push(c);
+                    }
+                }
+                let chars: Vec<char> = text.chars().collect();
+                for (k, t) in took.iter_mut().enumerate() {
+                    t.sort_unstable();
+                    out[i + k] = t.iter().map(|&c| chars[c]).collect();
+                }
+            }
+        }
+        i = j;
     }
+    out
 }
 
-/// A six-letter subset tag derived from the glyphs used.
-fn tag(m: &BTreeMap<u16, String>) -> String {
-    let mut h: u32 = 2_166_136_261;
-    for (k, v) in m {
-        for b in k.to_le_bytes().iter().chain(v.as_bytes()) {
-            h = (h ^ *b as u32).wrapping_mul(16_777_619);
+/// The clusters of a line (glyphs next to each other with one cluster
+/// offset) whose glyphs do not read back as their text (NFC) through the
+/// ToUnicode maps in `used`: first glyph, last glyph and the text. A reader
+/// takes a right-to-left cluster's glyphs from the right.
+fn actual_spans(
+    glyphs: &[Glyph],
+    used: &mut BTreeMap<FontId, (subsetter::GlyphRemapper, BTreeMap<u16, String>)>,
+) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < glyphs.len() {
+        let mut j = i + 1;
+        while j < glyphs.len() && glyphs[j].cluster == glyphs[i].cluster {
+            j += 1;
         }
-    }
-    (0..6).map(|i| (b'A' + ((h >> (i * 5)) % 26) as u8) as char).collect()
-}
-
-/// A ToUnicode CMap mapping each glyph to its text.
-fn cmap(m: &BTreeMap<u16, String>) -> Vec<u8> {
-    let mut s = String::from(
-        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
-         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
-         /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
-         1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
-    );
-    let entries: Vec<_> = m.iter().collect();
-    for chunk in entries.chunks(100) {
-        s += &format!("{} beginbfchar\n", chunk.len());
-        for (g, t) in chunk {
-            let hex: String = t.encode_utf16().map(|u| format!("{u:04X}")).collect();
-            s += &format!("<{g:04X}> <{hex}>\n");
+        let text: String = glyphs[i..j].iter().map(|g| g.text.as_str()).collect();
+        let mapped: Vec<String> = glyphs[i..j]
+            .iter()
+            .map(|g| {
+                let (remap, to_uni) = used.entry(g.font).or_default();
+                // A glyph with no entry reads as U+FFFD.
+                to_uni.get(&remap.remap(g.id)).cloned().unwrap_or_else(|| "\u{FFFD}".into())
+            })
+            .collect();
+        let rtl = text.chars().find_map(|c| match unicode_bidi::bidi_class(c) {
+            unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL => Some(true),
+            unicode_bidi::BidiClass::L => Some(false),
+            _ => None,
+        });
+        let reads: String = if rtl == Some(true) { mapped.iter().rev().cloned().collect() } else { mapped.concat() };
+        // Marks read back in another order are the same text (a letter
+        // with its point drawn as one glyph, another point after it).
+        let same = || {
+            use unicode_normalization::UnicodeNormalization;
+            reads.nfc().eq(text.nfc())
+        };
+        if !text.trim().is_empty() && reads != text && !same() {
+            out.push((i, j - 1, text));
         }
-        s += "endbfchar\n";
+        i = j;
     }
-    s += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
-    s.into_bytes()
+    out
 }
 
 fn n(v: f32) -> String {
@@ -823,6 +961,23 @@ fn n(v: f32) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn layout_lines_carry_byte_ranges() {
+        let style = Style { size: 10.0, ..Style::default() };
+        let ranges = |text: &str, width: f32| -> Vec<std::ops::Range<usize>> {
+            layout_with(text, &style, width).lines.into_iter().map(|l| l.range).collect()
+        };
+        // Paragraphs, an empty line and a trailing space: the break is no line's.
+        assert_eq!(ranges("a \n\nb", 0.0), vec![0..2, 3..3, 4..5]);
+        assert_eq!(ranges("a\r\nb", 0.0), vec![0..1, 3..4]);
+        // A wrapped line ends before the space it was broken at.
+        let wrapped = ranges("one two three four five six", 40.0);
+        assert!(wrapped.len() > 1, "{wrapped:?}");
+        assert_eq!(wrapped[0].start, 0);
+        assert!(wrapped.windows(2).all(|w| w[0].end + 1 == w[1].start), "{wrapped:?}");
+        assert_eq!(wrapped.last().unwrap().end, 27);
+    }
     #[test]
     fn indent_and_justify() {
         let style = Style { size: 10.0, align: Align::Justify, indent: 20.0, ..Style::default() };
@@ -1079,6 +1234,58 @@ mod tests {
         }
         // The bundled font keeps the name earlier versions wrote.
         assert_eq!(get(DEFAULT_FONT).name, FONT_NAME);
+    }
+
+    #[test]
+    fn a_clusters_text_is_shared_out_by_the_fonts_map() {
+        let face = &get(DEFAULT_FONT).face;
+        let id = |c: char| face.glyph_index(c).unwrap().0;
+        let glyph = |id: u16, text: &str, x: f32| Glyph {
+            id,
+            font: DEFAULT_FONT,
+            x,
+            y: 0.0,
+            text: text.into(),
+            scale: 1.0,
+            cluster: 0,
+            look: 0,
+            h_scale: 1.0,
+        };
+        // Right to left the mark is drawn first and the shaper gives it the
+        // whole cluster; the map gives each glyph its own letter.
+        let (beh, fatha) = ('\u{628}', '\u{64E}');
+        let cluster = [glyph(id(fatha), &format!("{beh}{fatha}"), 0.0), glyph(id(beh), "", 0.0)];
+        assert_eq!(glyph_texts(&cluster), [fatha.to_string(), beh.to_string()]);
+        // Through that map it reads back as its text: no /ActualText.
+        let mut used: BTreeMap<FontId, (subsetter::GlyphRemapper, BTreeMap<u16, String>)> = BTreeMap::new();
+        for (g, t) in cluster.iter().zip(glyph_texts(&cluster)) {
+            let (remap, to_uni) = used.entry(g.font).or_default();
+            let new = remap.remap(g.id);
+            to_uni.insert(new, t);
+        }
+        assert!(actual_spans(&cluster, &mut used).is_empty());
+        // A glyph that maps to none of the letters (a ligature) takes what is left.
+        let lig = [glyph(0, "abc", 0.0), glyph(id('c'), "", 5.0)];
+        assert_eq!(glyph_texts(&lig), ["ab".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn a_span_is_one_text_object() {
+        // A vowel sign drawn before its consonant (as Devanagari's i) reads
+        // back otherwise: one /ActualText span, written as one TJ so PDFium
+        // gives the text the whole cluster's box, once.
+        let face = &get(DEFAULT_FONT).face;
+        let id = |c: char| face.glyph_index(c).unwrap().0;
+        let mut l = layout_with("ab", &Style::default(), 0.0);
+        let g = l.lines[0].glyphs.clone();
+        l.lines[0].glyphs = vec![
+            Glyph { id: id('b'), text: "ab".into(), ..g[0].clone() },
+            Glyph { id: id('a'), text: String::new(), x: g[1].x, ..g[0].clone() },
+        ];
+        let (ops, _) = pdf_text_fonts(&[&[(&l, 0.0, 100.0, 100.0, &[paint([0.0; 3])])]], "F");
+        assert!(ops[0].contains("/Span <</ActualText <FEFF00610062>>> BDC\n"), "{}", ops[0]);
+        assert_eq!(ops[0].matches(" TJ\n").count(), 1, "{}", ops[0]);
+        assert_eq!(ops[0].matches(" Tj\n").count(), 0, "{}", ops[0]);
     }
 
     #[test]

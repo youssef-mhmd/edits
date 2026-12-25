@@ -344,7 +344,7 @@ impl OwnFont {
     /// glyphs that ride on it, put in reading order as the reader does,
     /// in a right-to-left run (the word's own, as it was shaped).
     fn reads_back(&self, s: &forms::Shaped, word: &str) -> bool {
-        use crate::content::layout::{letters, mirror};
+        use edits_text::script::{fold_presentation as letters, mirror};
         use unicode_bidi::{BidiInfo, Level};
         let mut units: Vec<String> = Vec::with_capacity(s.glyphs.len());
         for g in &s.glyphs {

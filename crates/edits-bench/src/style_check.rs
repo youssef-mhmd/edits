@@ -30,8 +30,8 @@ use edits_edit::Session;
 use edits_edit::session::{Paragraph, RunLook};
 
 use crate::Res;
-use crate::check::{password_for, pdf_files};
 use crate::content_check::{SMOOTHING, compare_at};
+use crate::harness::{password_for, pdf_files};
 
 const DEFAULT_DIRS: [&str; 3] = ["word", "latex", "real"];
 /// Pages read per file; long files are sampled evenly.
@@ -56,7 +56,7 @@ struct Row {
 
 pub fn run(dirs: &[PathBuf]) -> Res<bool> {
     let dirs: Vec<PathBuf> = if dirs.is_empty() {
-        DEFAULT_DIRS.iter().map(|d| Path::new(crate::DEFAULT_CORPUS).join(d)).collect()
+        DEFAULT_DIRS.iter().map(|d| Path::new(crate::harness::CORPUS).join(d)).collect()
     } else {
         dirs.to_vec()
     };
@@ -67,7 +67,7 @@ pub fn run(dirs: &[PathBuf]) -> Res<bool> {
     for dir in &dirs {
         for path in pdf_files(dir)? {
             let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
-            if name.starts_with("fuzzed") {
+            if crate::harness::is_fuzzed(&path) {
                 continue;
             }
             let pw = password_for(&path).unwrap_or_default();
@@ -218,14 +218,9 @@ fn saved_px(
     }
     let m = 2.0;
     let bb = p.bbox;
-    let fr = engine.to_fractions(info.doc, page, vec![[bb[0] - m, bb[1] - m], [bb[2] + m, bb[3] + m]])?;
+    let fr = engine.page_map(info.doc, page)?.rect_to_frac([bb[0] - m, bb[1] - m, bb[2] + m, bb[3] + m]);
     let px = |v: f32, side: u32| (v * side as f32) as i64;
-    let rect = [
-        px(fr[0][0].min(fr[1][0]), w),
-        px(fr[0][1].min(fr[1][1]), h),
-        px(fr[0][0].max(fr[1][0]), w),
-        px(fr[0][1].max(fr[1][1]), h),
-    ];
+    let rect = [px(fr[0], w), px(fr[1], h), px(fr[2], w), px(fr[3], h)];
     let n = retype_px(a, &b, w, h, rect);
     if std::env::var_os("EDITS_STYLE_PNG").is_some() && n > 0 {
         let dir = std::env::temp_dir().join("edits-style-check");
@@ -616,6 +611,7 @@ mod tests {
             paint: None,
             rise: 0.0,
             h_scale: 1.0,
+            underline: false,
             file: None,
         };
         let text = "plain words here bold tail";
@@ -660,6 +656,7 @@ mod tests {
             paint: None,
             rise: 0.0,
             h_scale: 1.0,
+            underline: false,
             file: None,
         };
         assert_eq!(same_look(&look("", "Times New Roman"), &look("EditsE+Arial", "Arial")), None);

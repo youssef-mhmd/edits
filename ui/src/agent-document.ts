@@ -1,23 +1,17 @@
-/** Agent tools for text recognition and the Document tab: redact, protect, properties, clean, compress, export (M12). */
+/** Agent tools for text recognition and the Document tab: redact, protect, properties, clean, compress (M12). Export, print layouts and comment export write files and run in Rust (`agent/files.rs`). */
 import { listen } from "@tauri-apps/api/event";
 import {
   annotAdd,
   cleanDoc,
-  commentsExport,
   compressDoc,
   dataImport,
   docProperties,
-  exportDoc,
-  formDataExport,
   loadSignatures,
   propsSet,
   protectDoc,
   redactApply,
   signCertificate,
   type CompressLevel,
-  type DataFormat,
-  type ExportFormat,
-  type ExportProgress,
   type OcrLanguage,
   type OcrOptions,
   type OcrProgress,
@@ -263,74 +257,8 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
         can_redo: r.status.can_redo,
       };
     },
-    export: async (a, ctx) => {
-      const { tab, v } = viewerOf(h, a);
-      const raw = a.format === "markdown" ? "md" : a.format;
-      const format = raw as ExportFormat;
-      if (!["png", "jpeg", "txt", "docx", "html", "rtf", "md"].includes(format))
-        throw new AgentError("`format` must be png, jpeg, txt, docx, html, rtf or md");
-      const pages = a.pages === undefined ? [] : pagesArg(v, a);
-      const stem = tab.name.replace(/\.pdf$/i, "");
-      const isPicture = format === "png" || format === "jpeg";
-      let to: string;
-      if (!isPicture) {
-        to = pathArg(a);
-        await checkOverwrite(a, to);
-      } else {
-        to = pathArg(a, "folder");
-        if (a.overwrite !== true) {
-          const n = v.pageCount;
-          const width = String(n).length;
-          const first = (pages[0] ?? 0) + 1;
-          const f = `${to}\\${stem}-${String(first).padStart(width, "0")}.${format === "jpeg" ? "jpg" : "png"}`;
-          await checkOverwrite(a, f);
-        }
-      }
-      const doc = v.info.doc;
-      const off = await listen<ExportProgress>("export-progress", (e) => {
-        if (e.payload.doc === doc) ctx.progress(e.payload.done, e.payload.total, `page ${e.payload.done}`);
-      });
-      try {
-        const dpi = typeof a.dpi === "number" ? a.dpi : 150;
-        if (dpi < 36 || dpi > 600) throw new AgentError("`dpi` must be 36 to 600");
-        const r = await exportDoc(doc, to, stem, {
-          format,
-          pages,
-          dpi,
-          quality: typeof a.quality === "number" ? a.quality : 90,
-        });
-        return { files: r.files, complete: r.complete };
-      } finally {
-        off();
-      }
-    },
-    comments_export: async (a) => {
-      const { v } = viewerOf(h, a);
-      const path = pathArg(a);
-      await checkOverwrite(a, path);
-      const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-      const fmtRaw =
-        typeof a.format === "string"
-          ? a.format
-          : ["xfdf", "fdf", "xml", "csv", "txt"].includes(ext)
-            ? ext
-            : "xfdf";
-      if (!["xfdf", "fdf", "xml", "csv", "txt"].includes(fmtRaw))
-        throw new AgentError("`format` must be xfdf, fdf, xml, csv or txt");
-      const format = fmtRaw as DataFormat;
-      const scope = typeof a.scope === "string" ? a.scope : format === "xfdf" ? "comments" : "forms";
-      if (!["comments", "forms", "both"].includes(scope))
-        throw new AgentError("`scope` must be comments, forms or both");
-      let saved: string;
-      if (scope === "comments" && format === "xfdf") {
-        saved = await commentsExport(v.info.doc, path);
-      } else {
-        saved = await formDataExport(v.info.doc, path, format, scope === "both");
-      }
-      return { path: saved, format, scope };
-    },
     comments_import: async (a) => {
-      const { tab, v } = viewerOf(h, a);
+      const { tab } = viewerOf(h, a);
       const path = pathArg(a);
       let imported = { comments: 0, fields: 0, rejected: [] as string[] };
       const c = await h.edit(tab.id, async (doc) => {
@@ -338,7 +266,6 @@ export function documentTabTools(h: AgentHost): Record<string, Handler> {
         imported = { comments: r.comments, fields: r.fields, rejected: r.rejected };
         return r;
       });
-      if (imported.fields > 0) v.reloadFields();
       return {
         comments: imported.comments,
         fields: imported.fields,

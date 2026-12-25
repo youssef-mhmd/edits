@@ -57,27 +57,6 @@ function handlersFor(h: AgentHost): Record<string, Handler> {
   };
 }
 
-/** Tools `batch` takes (M14): edits of one document's content, no saves or page changes. Keep in step with tools.rs. */
-export const BATCHABLE = [
-  "annotate",
-  "annotation_update",
-  "annotation_remove",
-  "paragraph_set",
-  "item_add",
-  "item_set",
-  "items_set",
-  "object_set",
-  "link_set",
-  "field_set",
-  "field_button",
-  "scan_set",
-  "bookmark_edit",
-  "properties_set",
-  "sign",
-  "measure",
-];
-const MAX_BATCH = 100;
-
 /**
  * Several edits of one tab in one call, as one undo step (M14). They run in
  * order in one turn of the edit queue, so nothing else comes between them;
@@ -85,20 +64,11 @@ const MAX_BATCH = 100;
  */
 async function batch(h: AgentHost, a: Args, ctx: Ctx) {
   const tab = a.tab as number;
-  const edits = a.edits;
-  if (!Array.isArray(edits) || !edits.length) throw new AgentError("`edits` must list {tool, args}");
-  if (edits.length > MAX_BATCH) throw new AgentError(`at most ${MAX_BATCH} edits in one batch`);
-  const list = edits.map((e, i) => {
-    const o = (e && typeof e === "object" ? e : {}) as { tool?: unknown; args?: unknown };
-    if (typeof o.tool !== "string" || !BATCHABLE.includes(o.tool))
-      throw new AgentError(`edits[${i}].tool must be one of ${BATCHABLE.join(", ")}`);
-    const args = (o.args ?? {}) as Args;
-    if (typeof args !== "object" || Array.isArray(args))
-      throw new AgentError(`edits[${i}].args must be an object`);
-    if (args.tab !== undefined && args.tab !== tab)
-      throw new AgentError(`edits[${i}]: a batch edits one tab; leave out \`tab\` or give ${tab}`);
-    return { tool: o.tool, args };
-  });
+  // tools.rs `check_args` has checked the list: its length, each tool and tab.
+  const list = (a.edits as { tool: string; args?: Args }[]).map((e) => ({
+    tool: e.tool,
+    args: e.args ?? {},
+  }));
   // The host's own keys (`_cwd`) go to every edit.
   const own = Object.fromEntries(Object.entries(a).filter(([k]) => k.startsWith("_")));
   const refuse = () => {
@@ -120,7 +90,9 @@ async function batch(h: AgentHost, a: Args, ctx: Ctx) {
     const out: unknown[] = [];
     for (const [i, e] of list.entries()) {
       try {
-        out.push(await hs[e.tool]({ ...e.args, ...own, tab }, ctx));
+        const run = hs[e.tool];
+        if (!run) throw new AgentError("no such tool");
+        out.push(await run({ ...e.args, ...own, tab }, ctx));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         throw new AgentError(`edits[${i}] (${e.tool}): ${msg}. Nothing in the batch was changed`);
@@ -163,7 +135,7 @@ function callHost(h: AgentHost, id: number): AgentHost {
   };
   // A Word tab's view is never changed as a PDF (M15): refused before it waits.
   const pdf = (tab: number) => {
-    if (h.tabs().find((t) => t.id === tab)?.docx) throw new AgentError(docxRefusal(tab));
+    if (h.tabs().find((t) => t.id === tab)?.kind === "docx") throw new AgentError(docxRefusal(tab));
   };
   return {
     ...h,

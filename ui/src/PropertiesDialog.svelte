@@ -7,8 +7,8 @@
 
   interface Props {
     info: DocProperties;
-    /** Applies the change; resolves with an error message, or null. */
-    onapply: (p: Properties) => Promise<string | null>;
+    /** Applies the change; rejects with what went wrong. */
+    onapply: (p: Properties) => Promise<void>;
     onclose: () => void;
   }
   let { info, onapply, onclose }: Props = $props();
@@ -19,8 +19,6 @@
   let author = $state(start.author);
   let subject = $state(start.subject);
   let keywords = $state(start.keywords);
-  let busy = $state(false);
-  let error = $state("");
 
   const facts = $derived(
     [
@@ -34,7 +32,7 @@
     ].filter(([, v]) => v),
   );
 
-  async function ok() {
+  function ok() {
     const p = { title, author, subject, keywords };
     if (
       p.title === start.title &&
@@ -45,24 +43,11 @@
       onclose();
       return;
     }
-    busy = true;
-    error = "";
-    const e = await onapply(p);
-    busy = false;
-    if (e) error = e;
-    else onclose();
+    return onapply(p);
   }
 </script>
 
-<Dialog
-  title={t("props.title")}
-  ok={t("props.ok")}
-  {busy}
-  {error}
-  onok={() => void ok()}
-  oncancel={onclose}
-  wide
->
+<Dialog title={t("props.title")} ok={t("props.ok")} onok={ok} oncancel={onclose} wide>
   <div class="fields">
     <label for="props-title">{t("props.docTitle")}</label>
     <input id="props-title" type="text" dir="auto" bind:value={title} />

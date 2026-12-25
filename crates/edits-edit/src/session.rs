@@ -20,21 +20,31 @@ use crate::pdf::{Dict, FileSource, Obj, PdfError, PdfFile, Ref, write};
 mod bookmarks;
 mod clean;
 mod compress;
+mod content_write;
 mod decor;
 mod fields;
 mod flatten;
 mod items;
+mod layers;
 mod links;
 mod live;
 mod objects;
 mod ocr;
+mod page_writer;
 mod pages;
+mod plan;
 mod protect;
 mod redact;
+mod rewrite;
 mod scales;
 mod scan;
 mod text;
+mod versioned;
 pub use crate::textedit::caret::{Caret, CaretLine};
+pub(crate) use crate::textedit::model::{OrigLine, span_views};
+pub use crate::textedit::model::{
+    ParaLine, ParaStyle, Paragraph, SpanFormat, SpanView, StylePatch, Substitution, TextEdit,
+};
 pub use crate::textedit::spans::{LookPaint, RunLook, Span};
 pub use bookmarks::{Bookmark, BookmarkOp};
 pub use clean::{Clean, Cleaned, DocProperties, HiddenData, Properties};
@@ -42,6 +52,8 @@ pub use compress::{CompressLevel, Compressed};
 pub use decor::Decor;
 pub use fields::{FieldSet, FieldView, WidgetView};
 pub use items::{Item, ItemKind, TableItem, TextItem, TextStyle, font_families, system_fonts};
+use layers::LayerStore;
+pub use layers::Layers;
 pub use links::{LinkChange, LinkEdit, PageLink, Target};
 pub use live::{LiveBlock, LiveSet, LiveStep};
 pub use objects::{ObjChange, ObjEdit, PageObject};
@@ -52,13 +64,14 @@ pub(crate) use pages::tests::temp;
 pub use pages::{PageSlot, PageSrc, blank_pdf, images_to_pdf};
 pub use protect::{Protection, SecurityInfo};
 pub use redact::Redacted;
+pub use rewrite::{Rewrite, Rewritten};
 pub use scales::Viewport;
 pub use scan::ScanLook;
-pub(crate) use scan::scan_style;
+pub(crate) use scan::{ScanCover, scan_style};
 #[cfg(test)]
 pub(crate) use text::tests::{ar, bayt, own_lines, page_words, para, plex_page};
-pub(crate) use text::{OrigLine, span_views};
-pub use text::{ParaLine, ParaStyle, Paragraph, SpanFormat, SpanView, StylePatch, Substitution, TextEdit};
+pub use versioned::Effect;
+use versioned::{KeyEffect, SlotKind, Versioned};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
@@ -93,6 +106,7 @@ impl Entry {
 type Planned = (Vec<(Ref, Obj)>, HashMap<AnnotId, Ref>);
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(from = "CommandWire")]
 enum Command {
     Add(AnnotId),
     Remove(AnnotId),
@@ -116,21 +130,45 @@ enum Command {
         from: usize,
         to: usize,
     },
-    /// The bookmarks changed (indexes into `Session::outlines`; None: the file's own).
-    Outline {
+    /// A document-wide versioned override changed (`outline`, `props`, `catalog_meta`).
+    Version {
+        kind: SlotKind,
         from: Option<usize>,
         to: Option<usize>,
     },
-    /// The document properties changed (indexes into `Session::props`; None: the file's own).
-    Props {
-        from: Option<usize>,
-        to: Option<usize>,
-    },
-    /// Plain catalog accessibility fields (`/Lang`, `/ViewerPreferences /DisplayDocTitle`, M20).
-    CatalogMeta {
-        from: Option<usize>,
-        to: Option<usize>,
-    },
+}
+
+/// Wire deserialiser keeping compatibility with recovery files that wrote
+/// `Outline`, `Props`, or `CatalogMeta` as distinct `Command` variants.
+#[derive(serde::Deserialize)]
+enum CommandWire {
+    Add(AnnotId),
+    Remove(AnnotId),
+    Change { id: AnnotId, from: usize, to: usize },
+    Field { obj: Ref, from: usize, to: usize },
+    Flatten { on: bool },
+    Pages { from: usize, to: usize },
+    Version { kind: SlotKind, from: Option<usize>, to: Option<usize> },
+    Outline { from: Option<usize>, to: Option<usize> },
+    Props { from: Option<usize>, to: Option<usize> },
+    CatalogMeta { from: Option<usize>, to: Option<usize> },
+}
+
+impl From<CommandWire> for Command {
+    fn from(w: CommandWire) -> Self {
+        match w {
+            CommandWire::Add(id) => Command::Add(id),
+            CommandWire::Remove(id) => Command::Remove(id),
+            CommandWire::Change { id, from, to } => Command::Change { id, from, to },
+            CommandWire::Field { obj, from, to } => Command::Field { obj, from, to },
+            CommandWire::Flatten { on } => Command::Flatten { on },
+            CommandWire::Pages { from, to } => Command::Pages { from, to },
+            CommandWire::Version { kind, from, to } => Command::Version { kind, from, to },
+            CommandWire::Outline { from, to } => Command::Version { kind: SlotKind::Outline, from, to },
+            CommandWire::Props { from, to } => Command::Version { kind: SlotKind::Props, from, to },
+            CommandWire::CatalogMeta { from, to } => Command::Version { kind: SlotKind::CatalogMeta, from, to },
+        }
+    }
 }
 
 /// Plain catalog accessibility overrides (M20): each `None` leaves the base
@@ -196,22 +234,8 @@ pub struct Recovery {
     /// Other files pages were taken from, and the pages copied, in order.
     #[serde(default)]
     foreign: Vec<(PathBuf, Vec<u32>)>,
-    #[serde(default)]
-    decors: Vec<Decor>,
-    #[serde(default)]
-    ocr: Vec<Arc<OcrLayer>>,
-    #[serde(default)]
-    item_lists: Vec<Arc<Vec<Item>>>,
-    #[serde(default)]
-    text_lists: Vec<Arc<Vec<TextEdit>>>,
-    #[serde(default)]
-    group_lists: Vec<Arc<Vec<crate::textedit::group::GroupOverride>>>,
-    #[serde(default)]
-    object_lists: Vec<Arc<Vec<ObjEdit>>>,
-    #[serde(default)]
-    link_lists: Vec<Arc<Vec<LinkEdit>>>,
-    #[serde(default)]
-    scale_lists: Vec<Arc<Vec<Viewport>>>,
+    #[serde(flatten)]
+    layers: LayerStore,
     #[serde(default)]
     outlines: Vec<Arc<Vec<Bookmark>>>,
     #[serde(default)]
@@ -272,38 +296,17 @@ pub struct Session {
     /// Pictures of inserted picture pages.
     images: Vec<Arc<crate::image::PdfImage>>,
     foreign: Vec<pages::Foreign>,
-    /// Headers, footers and watermarks added to pages.
-    decors: Vec<Decor>,
-    /// Text layers recognised on pages.
-    ocr: Vec<Arc<OcrLayer>>,
-    /// Page items lists (each change makes a new one).
-    item_lists: Vec<Arc<Vec<Item>>>,
-    /// Edited paragraphs' lists (each change makes a new one).
-    text_lists: Vec<Arc<Vec<TextEdit>>>,
-    /// Paragraph splits and joins the reader made (each change makes a new list).
-    group_lists: Vec<Arc<Vec<crate::textedit::group::GroupOverride>>>,
-    /// Lists of objects moved, resized, replaced or deleted.
-    object_lists: Vec<Arc<Vec<ObjEdit>>>,
-    /// Lists of links added, changed or deleted.
-    link_lists: Vec<Arc<Vec<LinkEdit>>>,
-    /// Lists of measurement viewports added to pages (M23).
-    scale_lists: Vec<Arc<Vec<Viewport>>>,
-    /// Bookmark trees, one per change; `outline_at` is the current one
-    /// (None: the file's own outline).
-    outlines: Vec<Arc<Vec<Bookmark>>>,
-    outline_at: Option<usize>,
-    /// Document properties, one per change; `props_at` is the current one
-    /// (None: the file's own).
-    props: Vec<Arc<Properties>>,
-    props_at: Option<usize>,
+    /// Everything page slots add to their pages.
+    layers: LayerStore,
+    /// Bookmark trees, one per change (None: the file's own outline).
+    outline: Versioned<Vec<Bookmark>>,
+    /// Document properties, one per change (None: the file's own).
+    props: Versioned<Properties>,
     /// Catalog accessibility metadata (`/Lang`, `/ViewerPreferences /DisplayDocTitle`, M20).
-    catalog_meta: Vec<Arc<CatalogMeta>>,
-    catalog_meta_at: Option<usize>,
+    catalog_meta: Versioned<CatalogMeta>,
     /// Items saved in the base file, by base page, read when first asked for.
     saved: HashMap<u32, Option<Vec<Item>>>,
     next_item: u32,
-    /// Page keys whose content changed (drawn again, not shown anew).
-    redraw: BTreeSet<u32>,
     /// The OCR run whose pages the last undo step holds, and that step.
     ocr_run: Option<(u64, u64)>,
     /// Form fields as read from the base file (read when first asked for).
@@ -318,9 +321,11 @@ pub struct Session {
     field_values: BTreeMap<Ref, fields::FieldEntry>,
     /// Annotations and form fields are drawn into the pages.
     flattened: bool,
-    layout_changed: bool,
     /// The block open for typing, outside the undo history and recovery.
     live: Option<live::Live>,
+    /// Test hook: forces the next `rebuild()` call to return an error.
+    #[cfg(test)]
+    fail_next_rebuild: bool,
 }
 
 /// Opens the base file; a protected one with `password` (empty for files
@@ -361,31 +366,21 @@ impl Session {
             next_key: n,
             images: Vec::new(),
             foreign: Vec::new(),
-            decors: Vec::new(),
-            ocr: Vec::new(),
-            item_lists: Vec::new(),
-            text_lists: Vec::new(),
-            group_lists: Vec::new(),
-            object_lists: Vec::new(),
-            link_lists: Vec::new(),
-            scale_lists: Vec::new(),
-            outlines: Vec::new(),
-            outline_at: None,
-            props: Vec::new(),
-            props_at: None,
-            catalog_meta: Vec::new(),
-            catalog_meta_at: None,
+            layers: LayerStore::default(),
+            outline: Versioned::default(),
+            props: Versioned::default(),
+            catalog_meta: Versioned::default(),
             saved: HashMap::new(),
             next_item: 0,
-            redraw: BTreeSet::new(),
             ocr_run: None,
             fields: None,
             field_boxes_cache: std::sync::OnceLock::new(),
             own_cache: Default::default(),
             field_values: BTreeMap::new(),
             flattened: false,
-            layout_changed: false,
             live: None,
+            #[cfg(test)]
+            fail_next_rebuild: false,
         };
         s.reindex();
         Ok(s)
@@ -440,23 +435,16 @@ impl Session {
             next_key: self.next_key,
             images: self.images.clone(),
             foreign: self.foreign.iter().map(|f| (f.path.clone(), f.copied.clone())).collect(),
-            decors: self.decors.clone(),
-            ocr: self.ocr.clone(),
-            item_lists: self.item_lists.clone(),
-            text_lists: self.text_lists.clone(),
-            group_lists: self.group_lists.clone(),
-            object_lists: self.object_lists.clone(),
-            link_lists: self.link_lists.clone(),
-            scale_lists: self.scale_lists.clone(),
-            outlines: self.outlines.clone(),
-            outline_at: self.outline_at,
+            layers: self.layers.clone(),
+            outlines: self.outline.all.clone(),
+            outline_at: self.outline.at,
             next_item: self.next_item,
             field_values: fields::to_list(&self.field_values),
             flattened: self.flattened,
-            props: self.props.clone(),
-            props_at: self.props_at,
-            catalog_meta: self.catalog_meta.clone(),
-            catalog_meta_at: self.catalog_meta_at,
+            props: self.props.all.clone(),
+            props_at: self.props.at,
+            catalog_meta: self.catalog_meta.all.clone(),
+            catalog_meta_at: self.catalog_meta.at,
         })
     }
 
@@ -465,13 +453,15 @@ impl Session {
         stamp_of(&self.path) == Some(r.stamp)
     }
 
-    /// Takes back unsaved work from a recovery file. Returns the pages it touches.
-    pub fn restore(&mut self, r: Recovery) -> Result<Vec<u32>, EditError> {
+    /// Takes back unsaved work from a recovery file. Returns what changed.
+    pub fn restore(&mut self, r: Recovery) -> Result<Effect, EditError> {
         if !self.can_restore(&r) {
             return Err(EditError::Io(std::io::Error::other("the file has changed since")));
         }
         // A block open for typing belongs to the work being replaced.
-        self.drop_live();
+        let live_key = self.drop_live_key();
+        self.group = None;
+        self.ocr_run = None;
         self.entries = r.entries;
         self.imported = r.imported;
         self.undo = r.undo;
@@ -481,13 +471,11 @@ impl Session {
         self.saved_at = r.saved_at;
         self.field_values = fields::from_list(r.field_values);
         self.flattened = r.flattened;
-        self.props = r.props;
-        self.props_at = r.props_at.filter(|&k| k < self.props.len());
-        self.catalog_meta = r.catalog_meta;
-        self.catalog_meta_at = r.catalog_meta_at.filter(|&k| k < self.catalog_meta.len());
-        if self.flattened {
-            self.layout_changed = true;
-        }
+        self.props = Versioned { all: r.props, at: r.props_at };
+        self.props.clamp();
+        self.catalog_meta = Versioned { all: r.catalog_meta, at: r.catalog_meta_at };
+        self.catalog_meta.clamp();
+        let mut layout = self.flattened;
         if !self.field_values.is_empty() {
             self.base_fields()?;
         }
@@ -507,24 +495,24 @@ impl Session {
             self.order_at = r.order_at.min(self.orders.len() - 1);
             self.next_key = r.next_key;
             self.images = r.images;
-            self.decors = r.decors;
-            self.ocr = r.ocr;
-            self.item_lists = r.item_lists;
-            self.text_lists = r.text_lists;
-            self.group_lists = r.group_lists;
-            self.object_lists = r.object_lists;
-            self.link_lists = r.link_lists;
-            self.scale_lists = r.scale_lists;
-            self.outlines = r.outlines;
-            self.outline_at = r.outline_at.filter(|&k| k < self.outlines.len());
+            self.layers = r.layers;
+            self.outline = Versioned { all: r.outlines, at: r.outline_at };
+            self.outline.clamp();
             self.next_item = r.next_item;
             self.reindex();
-            self.layout_changed = true;
+            layout = true;
         }
         self.rebuild()?;
         let pages: BTreeSet<u32> =
             self.entries.values().flat_map(|e| e.versions.iter().filter_map(|a| self.index_of(a.page))).collect();
-        Ok(pages.into_iter().collect())
+        let redraw = if layout { Vec::new() } else { live_key.and_then(|k| self.index_of(k)).into_iter().collect() };
+        Ok(Effect {
+            pages: pages.into_iter().collect(),
+            redraw,
+            layout,
+            fields: self.flattened || !self.field_values.is_empty(),
+            outline: self.outline.at.is_some(),
+        })
     }
 
     /// Reads the annotations of the page at `page` from the base file, once.
@@ -565,26 +553,18 @@ impl Session {
     }
 
     /// `a` with its page given as the index it is at now.
-    fn shown(&self, a: &Annot) -> Option<Annot> {
+    fn at_index(&self, a: &Annot) -> Option<Annot> {
         let mut a = a.clone();
         a.page = self.index_of(a.page)?;
         Some(a)
     }
 
     /// Draws every annotation and form field into its page (undoable until saved).
-    pub fn flatten(&mut self) -> Result<(), EditError> {
+    pub fn flatten(&mut self) -> Result<Effect, EditError> {
         if self.flattened {
-            return Ok(());
+            return Ok(Effect::none());
         }
-        self.flattened = true;
-        self.layout_changed = true;
-        self.push(Command::Flatten { on: true });
-        if let Err(e) = self.rebuild() {
-            self.flattened = false;
-            self.undo.pop();
-            return Err(e.into());
-        }
-        Ok(())
+        self.commit(Command::Flatten { on: true })
     }
 
     pub fn is_flattened(&self) -> bool {
@@ -600,18 +580,13 @@ impl Session {
         self.entries
             .iter()
             .filter(|(_, e)| e.alive && e.annot().page == key)
-            .filter_map(|(id, e)| Some(Listed { id: *id, annot: self.shown(e.annot())? }))
+            .filter_map(|(id, e)| Some(Listed { id: *id, annot: self.at_index(e.annot())? }))
             .collect()
     }
 
     /// An annotation, with its page as an index.
     pub fn get(&self, id: AnnotId) -> Option<Annot> {
-        self.entries.get(&id).filter(|e| e.alive).and_then(|e| self.shown(e.annot()))
-    }
-
-    /// Page keys to indexes, for pages still in the document.
-    fn indexes(&self, keys: &[u32]) -> Vec<u32> {
-        pages_of(&keys.iter().filter_map(|k| self.index_of(*k)).collect::<Vec<_>>())
+        self.entries.get(&id).filter(|e| e.alive).and_then(|e| self.at_index(e.annot()))
     }
 
     fn keyed(&self, mut a: Annot) -> Result<Annot, EditError> {
@@ -619,32 +594,90 @@ impl Session {
         Ok(a)
     }
 
-    /// After a change whose update could not be built was taken back:
-    /// drops its undo step and builds the update again (a block that was
-    /// open closed with the push, and its hole must not stay on the page).
-    fn rolled_back(&mut self, e: PdfError) -> EditError {
-        self.undo.pop();
-        // The first failure is the one reported. If this fails too, the
-        // last update stays (with a hole, if a block was open) until the
-        // next change builds it again.
-        let _ = self.rebuild();
-        e.into()
+    /// Applies `cmd` forward, rebuilds the incremental update, and records
+    /// the undo step only on success. On failure, reverts state and newly
+    /// appended arena entries so `undo`, `redo`, and `status()` are unchanged.
+    fn commit(&mut self, cmd: Command) -> Result<Effect, EditError> {
+        self.commit_batch(vec![cmd])
     }
 
-    fn push(&mut self, c: Command) {
-        self.drop_live();
-        match self.group {
-            // In an open group whose step is still the last: the same step.
-            Some(Some(seq)) if self.undo.last().is_some_and(|u| u.0 == seq) => self.undo.push((seq, c)),
+    /// Like [`Self::commit`], for an atomic multi-command step (e.g.
+    /// `set_fields`, `redraw_fields`, `set_display_doc_title`).
+    fn commit_batch(&mut self, cmds: Vec<Command>) -> Result<Effect, EditError> {
+        if cmds.is_empty() {
+            return Ok(Effect::none());
+        }
+        let live_key = self.drop_live_key();
+        let mut ke = KeyEffect::default();
+        for &cmd in &cmds {
+            ke.merge(self.apply(cmd, false));
+        }
+        if let Err(e) = self.rebuild() {
+            for &cmd in cmds.iter().rev() {
+                let _ = self.apply(cmd, true);
+                self.rollback_arena(cmd);
+            }
+            if live_key.is_some() {
+                // Rebuild without the dropped live hole so it never lingers.
+                let _ = self.rebuild();
+            }
+            return Err(e.into());
+        }
+        self.record_batch(&cmds);
+        if let Some(k) = live_key {
+            ke.redraw_keys.push(k);
+        }
+        Ok(ke.resolve(|k| self.index_of(k)))
+    }
+
+    /// Records `cmds` as one undo step (or appends them to the open group)
+    /// and clears the redo stack. Called only after `rebuild()` succeeds.
+    fn record_batch(&mut self, cmds: &[Command]) {
+        let seq = match self.group {
+            Some(Some(seq)) if self.undo.last().is_some_and(|u| u.0 == seq) => seq,
             _ => {
                 self.next_seq += 1;
-                self.undo.push((self.next_seq, c));
                 if let Some(g) = &mut self.group {
                     *g = Some(self.next_seq);
                 }
+                self.next_seq
             }
+        };
+        for &c in cmds {
+            self.undo.push((seq, c));
         }
         self.redo.clear();
+    }
+
+    /// Trims arena items appended for `c` before a failed `rebuild()`.
+    fn rollback_arena(&mut self, c: Command) {
+        match c {
+            Command::Add(id) => {
+                self.entries.remove(&id);
+            }
+            Command::Change { id, from, .. } => {
+                if let Some(e) = self.entries.get_mut(&id) {
+                    e.versions.pop();
+                    e.cur = from;
+                }
+            }
+            Command::Field { obj, from, .. } => {
+                if let Some(e) = self.field_values.get_mut(&obj) {
+                    e.versions.pop();
+                    e.shown.truncate(e.versions.len());
+                    e.cur = from;
+                }
+            }
+            Command::Pages { .. } => {
+                self.orders.pop();
+            }
+            Command::Version { kind, from, .. } => match kind {
+                SlotKind::Outline => self.outline.pop_last(from),
+                SlotKind::Props => self.props.pop_last(from),
+                SlotKind::CatalogMeta => self.catalog_meta.pop_last(from),
+            },
+            Command::Remove(_) | Command::Flatten { .. } => {}
+        }
     }
 
     /// Starts a group: the changes until `end_group` are one undo step
@@ -660,222 +693,195 @@ impl Session {
 
     /// Ends the group `begin_group` started. With `keep` false its changes
     /// are taken back and cannot be redone (a batch that failed part way);
-    /// returns the pages to draw again.
-    pub fn end_group(&mut self, keep: bool) -> Result<Vec<u32>, EditError> {
-        let Some(Some(seq)) = self.group.take() else { return Ok(Vec::new()) };
+    /// returns what changed.
+    pub fn end_group(&mut self, keep: bool) -> Result<Effect, EditError> {
+        let Some(Some(seq)) = self.group.take() else { return Ok(Effect::none()) };
         if keep || self.undo.last().is_none_or(|u| u.0 != seq) {
-            return Ok(Vec::new());
+            return Ok(Effect::none());
         }
-        let pages = self.undo()?;
+        let effect = self.undo()?;
         self.redo.retain(|r| r.0 != seq);
-        Ok(pages)
+        Ok(effect)
     }
 
-    /// Adds an annotation; returns its id and the page to draw again.
-    pub fn add(&mut self, a: Annot) -> Result<(AnnotId, u32), EditError> {
-        let page = a.page;
+    /// Adds an annotation; returns its id and what changed.
+    pub fn add(&mut self, a: Annot) -> Result<(AnnotId, Effect), EditError> {
         let a = self.keyed(a)?;
         self.next_id += 1;
         let id = self.next_id;
-        self.entries.insert(id, Entry { versions: vec![a], cur: 0, alive: true, base: None, template: None });
-        self.push(Command::Add(id));
-        if let Err(e) = self.rebuild() {
-            self.entries.remove(&id);
-            return Err(self.rolled_back(e));
-        }
-        Ok((id, page))
+        self.entries.insert(id, Entry { versions: vec![a], cur: 0, alive: false, base: None, template: None });
+        let effect = self.commit(Command::Add(id))?;
+        Ok((id, effect))
     }
 
-    /// Deletes an annotation; returns the page to draw again.
-    pub fn remove(&mut self, id: AnnotId) -> Result<u32, EditError> {
-        let e = self.entries.get_mut(&id).filter(|e| e.alive).ok_or(EditError::Unknown(id))?;
-        e.alive = false;
-        let key = e.annot().page;
-        self.push(Command::Remove(id));
-        if let Err(err) = self.rebuild() {
-            if let Some(e) = self.entries.get_mut(&id) {
-                e.alive = true;
-            }
-            return Err(self.rolled_back(err));
-        }
-        Ok(self.index_of(key).unwrap_or(0))
+    /// Deletes an annotation; returns what changed.
+    pub fn remove(&mut self, id: AnnotId) -> Result<Effect, EditError> {
+        self.entries.get(&id).filter(|e| e.alive).ok_or(EditError::Unknown(id))?;
+        self.commit(Command::Remove(id))
     }
 
-    /// Replaces an annotation with a changed version; returns the pages to
-    /// draw again (it may have moved between pages).
-    pub fn change(&mut self, id: AnnotId, a: Annot) -> Result<Vec<u32>, EditError> {
+    /// Replaces an annotation with a changed version; returns what changed
+    /// (it may have moved between pages).
+    pub fn change(&mut self, id: AnnotId, a: Annot) -> Result<Effect, EditError> {
         let a = self.keyed(a)?;
         let e = self.entries.get_mut(&id).filter(|e| e.alive).ok_or(EditError::Unknown(id))?;
         if *e.annot() == a {
-            return Ok(Vec::new());
+            return Ok(Effect::none());
         }
-        let keys = [e.annot().page, a.page];
         let from = e.cur;
+        let to = e.versions.len();
         e.versions.push(a);
-        e.cur = e.versions.len() - 1;
-        let to = e.cur;
-        self.push(Command::Change { id, from, to });
-        if let Err(err) = self.rebuild() {
-            if let Some(e) = self.entries.get_mut(&id) {
-                e.versions.pop();
-                e.cur = from;
-            }
-            return Err(self.rolled_back(err));
-        }
-        Ok(self.indexes(&keys))
+        self.commit(Command::Change { id, from, to })
     }
 
-    /// Undoes the last command; returns the pages to draw again.
+    /// Undoes the last command; returns what changed.
     /// A step is every command with the same number (a group's are many).
-    pub fn undo(&mut self) -> Result<Vec<u32>, EditError> {
+    pub fn undo(&mut self) -> Result<Effect, EditError> {
         let Some(&(seq, _)) = self.undo.last() else { return self.closed_live() };
-        self.drop_live();
-        let mut keys = Vec::new();
+        let live_key = self.drop_live_key();
+        let mut ke = KeyEffect::default();
         while let Some(&(s, c)) = self.undo.last()
             && s == seq
         {
             self.undo.pop();
             self.redo.push((s, c));
-            keys.extend(self.apply(c, true));
+            ke.merge(self.apply(c, true));
         }
         self.rebuild()?;
-        Ok(self.indexes(&keys))
+        if let Some(k) = live_key {
+            ke.redraw_keys.push(k);
+        }
+        Ok(ke.resolve(|k| self.index_of(k)))
     }
 
-    pub fn redo(&mut self) -> Result<Vec<u32>, EditError> {
+    pub fn redo(&mut self) -> Result<Effect, EditError> {
         let Some(&(seq, _)) = self.redo.last() else { return self.closed_live() };
-        self.drop_live();
-        let mut keys = Vec::new();
+        let live_key = self.drop_live_key();
+        let mut ke = KeyEffect::default();
         while let Some(&(s, c)) = self.redo.last()
             && s == seq
         {
             self.redo.pop();
             self.undo.push((s, c));
-            keys.extend(self.apply(c, false));
+            ke.merge(self.apply(c, false));
         }
         self.rebuild()?;
-        Ok(self.indexes(&keys))
+        if let Some(k) = live_key {
+            ke.redraw_keys.push(k);
+        }
+        Ok(ke.resolve(|k| self.index_of(k)))
     }
 
-    /// Applies or reverts `c`; returns the page keys to draw again.
-    fn apply(&mut self, c: Command, backwards: bool) -> Vec<u32> {
+    /// Applies or reverts `c`; returns page-keyed effects (resolved to
+    /// indexes after every command in the step has run and reindexed).
+    fn apply(&mut self, c: Command, backwards: bool) -> KeyEffect {
         match c {
             Command::Field { obj, from, to } => {
-                let Some(e) = self.field_values.get_mut(&obj) else { return Vec::new() };
+                let Some(e) = self.field_values.get_mut(&obj) else { return KeyEffect::default() };
                 e.cur = if backwards { from } else { to };
                 // Keys of base pages are their indexes in the base file.
-                self.fields
+                let page_keys = self
+                    .fields
                     .iter()
                     .flatten()
                     .filter(|f| f.obj == obj)
                     .flat_map(|f| f.widgets.iter().map(|w| w.page))
-                    .collect()
+                    .collect();
+                KeyEffect { page_keys, fields: true, ..KeyEffect::default() }
             }
-            Command::Outline { from, to } => {
-                self.outline_at = if backwards { from } else { to };
-                Vec::new()
-            }
-            Command::Props { from, to } => {
-                self.props_at = if backwards { from } else { to };
-                Vec::new()
-            }
-            Command::CatalogMeta { from, to } => {
-                self.catalog_meta_at = if backwards { from } else { to };
-                Vec::new()
+            Command::Version { kind, from, to } => {
+                let at = if backwards { from } else { to };
+                match kind {
+                    SlotKind::Outline => {
+                        self.outline.set(at);
+                        KeyEffect { outline: true, ..KeyEffect::default() }
+                    }
+                    SlotKind::Props => {
+                        self.props.set(at);
+                        KeyEffect::default()
+                    }
+                    SlotKind::CatalogMeta => {
+                        self.catalog_meta.set(at);
+                        KeyEffect::default()
+                    }
+                }
             }
             Command::Flatten { on } => {
                 self.flattened = on != backwards;
-                self.layout_changed = true;
-                Vec::new()
+                KeyEffect { layout: true, fields: true, ..KeyEffect::default() }
             }
             Command::Pages { from, to } => {
                 let (a, b) = if backwards { (to, from) } else { (from, to) };
-                let (old, new) = (self.orders[a].clone(), self.orders[b].clone());
-                self.note_change(&old, &new);
+                let ke = pages::diff_order_keys(&self.orders[a], &self.orders[b]);
                 self.order_at = b;
                 self.reindex();
-                // Pages split or joined differently: nothing to draw, but
-                // their paragraphs are read again.
-                pages::regrouped_keys(&old, &new)
+                ke
             }
             Command::Add(id) | Command::Remove(id) => {
                 let adding = matches!(c, Command::Add(_)) != backwards;
-                let Some(e) = self.entries.get_mut(&id) else { return Vec::new() };
+                let Some(e) = self.entries.get_mut(&id) else { return KeyEffect::default() };
                 e.alive = adding;
-                vec![e.annot().page]
+                KeyEffect { page_keys: vec![e.annot().page], ..KeyEffect::default() }
             }
             Command::Change { id, from, to } => {
-                let Some(e) = self.entries.get_mut(&id) else { return Vec::new() };
+                let Some(e) = self.entries.get_mut(&id) else { return KeyEffect::default() };
                 let before = e.annot().page;
                 e.cur = if backwards { from } else { to };
-                pages_of(&[before, e.annot().page])
+                KeyEffect { page_keys: pages_of(&[before, e.annot().page]), ..KeyEffect::default() }
             }
         }
     }
 
     /// Sets the document's primary language (catalog `/Lang`, BCP 47 tag such
     /// as `"en"` or `"ar"`), as one undoable step (M20). Nothing else changes.
-    pub fn set_document_language(&mut self, lang: &str) -> Result<(), EditError> {
+    pub fn set_document_language(&mut self, lang: &str) -> Result<Effect, EditError> {
         let lang = lang.trim();
         if lang.is_empty() {
             return Err(EditError::Pages("document language cannot be empty".into()));
         }
-        let mut next =
-            self.catalog_meta_at.and_then(|k| self.catalog_meta.get(k)).map(|m| (**m).clone()).unwrap_or_default();
+        let mut next = self.catalog_meta.current().map(|m| (**m).clone()).unwrap_or_default();
         if next.lang.as_deref() == Some(lang) {
-            return Ok(());
+            return Ok(Effect::none());
         }
         next.lang = Some(lang.to_string());
-        let from = self.catalog_meta_at;
-        self.catalog_meta.push(Arc::new(next));
-        self.catalog_meta_at = Some(self.catalog_meta.len() - 1);
-        self.push(Command::CatalogMeta { from, to: self.catalog_meta_at });
-        self.rebuild()?;
-        Ok(())
+        let (from, to) = self.catalog_meta.push(next);
+        self.commit(Command::Version { kind: SlotKind::CatalogMeta, from, to })
     }
 
     /// Shows the document title in the window title bar (catalog
     /// `/ViewerPreferences /DisplayDocTitle true`) and optionally sets the
     /// document's title when given, all as one undoable step (M20).
-    pub fn set_display_doc_title(&mut self, title: Option<&str>) -> Result<(), EditError> {
+    pub fn set_display_doc_title(&mut self, title: Option<&str>) -> Result<Effect, EditError> {
         let new_title = title.map(str::trim).filter(|s| !s.is_empty());
         let need_title = new_title.is_some_and(|t| t != self.properties().props.title);
-        let mut next =
-            self.catalog_meta_at.and_then(|k| self.catalog_meta.get(k)).map(|m| (**m).clone()).unwrap_or_default();
+        let mut next = self.catalog_meta.current().map(|m| (**m).clone()).unwrap_or_default();
         let need_vp = next.display_doc_title != Some(true);
         if !need_title && !need_vp {
-            return Ok(());
+            return Ok(Effect::none());
         }
-        let grouped = need_title && need_vp && self.group.is_none();
-        if grouped {
-            self.begin_group();
+        let mut cmds = Vec::new();
+        if let Some(t) = new_title
+            && need_title
+        {
+            let mut p = self.properties().props;
+            p.title = t.to_string();
+            let (from, to) = self.props.push(p);
+            cmds.push(Command::Version { kind: SlotKind::Props, from, to });
         }
-        let res = (|| -> Result<(), EditError> {
-            if let Some(t) = new_title
-                && need_title
-            {
-                let mut p = self.properties().props;
-                p.title = t.to_string();
-                self.set_properties(p)?;
-            }
-            if need_vp {
-                next.display_doc_title = Some(true);
-                let from = self.catalog_meta_at;
-                self.catalog_meta.push(Arc::new(next));
-                self.catalog_meta_at = Some(self.catalog_meta.len() - 1);
-                self.push(Command::CatalogMeta { from, to: self.catalog_meta_at });
-                self.rebuild()?;
-            }
-            Ok(())
-        })();
-        if grouped {
-            let _ = self.end_group(res.is_ok());
+        if need_vp {
+            next.display_doc_title = Some(true);
+            let (from, to) = self.catalog_meta.push(next);
+            cmds.push(Command::Version { kind: SlotKind::CatalogMeta, from, to });
         }
-        res
+        self.commit_batch(cmds)
     }
 
     /// Rebuilds the update from the current state.
     fn rebuild(&mut self) -> Result<(), PdfError> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_rebuild) {
+            return Err(PdfError::Damaged("injected rebuild failure".into()));
+        }
         let (mut objects, assigned) = self.objects()?;
         let info = self.info_objects(&mut objects);
         self.assigned = assigned;
@@ -943,21 +949,10 @@ impl Session {
             data.extend_from_slice(t);
         }
         let out = finish(data).map_err(|e| EditError::Pages(e.to_string()))?;
-        let tmp = temp_path_for(target);
-        let written = (|| -> Result<u64, EditError> {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(&out)?;
-            f.sync_all()?;
-            drop(f);
-            std::fs::rename(&tmp, target)?;
-            Ok(out.len() as u64)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        let len = written?;
-        *self = Session::open_with_password(target, &self.password)?;
-        self.layout_changed = true;
+        crate::atomic::write_atomic(target, &out)?;
+        let len = out.len() as u64;
+        let pw = self.password.clone();
+        self.reopen(target, &pw)?;
         Ok(len)
     }
 
@@ -979,8 +974,8 @@ impl Session {
             };
             // Page keys, objects and history all refer to the old file:
             // start again from the saved one.
-            *self = Session::open_with_password(target, &self.password)?;
-            self.layout_changed = true;
+            let pw = self.password.clone();
+            self.reopen(target, &pw)?;
             return Ok(len);
         }
         let len = self.append_to(target)?;
@@ -1035,23 +1030,14 @@ impl Session {
 
     /// Writes base plus `tail` to `target` through a temporary file.
     fn append_tail(&self, tail: Option<&[u8]>, target: &Path) -> Result<u64, EditError> {
-        let tmp = temp_path_for(target);
-        let result = (|| -> Result<u64, EditError> {
-            std::fs::copy(&self.path, &tmp)?;
-            let mut f = std::fs::OpenOptions::new().append(true).open(&tmp)?;
+        crate::atomic::write_atomic_with(target, |f| -> Result<u64, EditError> {
+            let mut src = std::fs::File::open(&self.path)?;
+            std::io::copy(&mut src, f)?;
             if let Some(t) = tail {
                 f.write_all(t)?;
             }
-            f.sync_all()?;
-            let len = f.metadata()?.len();
-            drop(f);
-            std::fs::rename(&tmp, target)?;
-            Ok(len)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        result
+            Ok(f.metadata()?.len())
+        })
     }
 }
 
@@ -1070,12 +1056,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Where a save of `path` is written before it replaces `path`, so a crash
-/// leaves either the old file or the new one, never half of one.
-pub fn temp_path_for(path: &Path) -> PathBuf {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document.pdf".into());
-    path.with_file_name(format!(".{name}.edits-saving"))
-}
+pub use crate::atomic::temp_path_for;
 
 fn reals(v: &[f32]) -> Obj {
     Obj::Array(v.iter().map(|x| Obj::Real(*x as f64)).collect())
@@ -1446,8 +1427,8 @@ mod tests {
         assert!(!listed[0].annot.own_ap);
         assert!(s.tail().is_none() && !s.status().dirty);
 
-        let (hl, page) = s.add(highlight()).unwrap();
-        assert_eq!(page, 0);
+        let (hl, eff) = s.add(highlight()).unwrap();
+        assert_eq!(eff.pages, vec![0]);
         assert_eq!(seen(&s).len(), 2);
 
         // Move the square from the file: same object, new place.
@@ -1644,7 +1625,7 @@ Hello"
 
         let mut s2 = Session::open(&path).unwrap();
         let r: Recovery = serde_json::from_str(&json).unwrap();
-        assert_eq!(s2.restore(r).unwrap(), vec![0]);
+        assert_eq!(s2.restore(r).unwrap().pages, vec![0]);
         assert_eq!(s2.tail().unwrap(), tail);
         assert!(s2.status().dirty && s2.status().can_undo);
         s2.undo().unwrap();
@@ -1743,9 +1724,10 @@ Hello"
                 .collect()
         };
         assert!(vps(&s).is_empty());
-        s.add_page_scale(0, vp("Plan")).unwrap();
+        let eff = s.add_page_scale(0, vp("Plan")).unwrap();
         assert_eq!(vps(&s), ["Plan"]);
-        assert!(!s.take_layout_changed(), "a scale changes no page layout");
+        assert!(!eff.layout, "a scale changes no page layout");
+        assert_eq!(eff.redraw, vec![0]);
         s.add_page_scale(0, vp("Detail")).unwrap();
         assert_eq!(vps(&s), ["Plan", "Detail"]);
         assert_eq!(s.page_scales(0).len(), 2);
@@ -1760,5 +1742,150 @@ Hello"
         let bad = Viewport { measure: b"(not a dict)".to_vec(), ..vp("x") };
         assert!(s.add_page_scale(0, bad).is_err());
         assert!(s.add_page_scale(9, vp("x")).is_err());
+    }
+
+    #[test]
+    fn commit_rolls_back_on_rebuild_failure() {
+        let path = temp("rollback-all.pdf", &crate::forms::tests::form_pdf());
+        let mut s = Session::open(&path).unwrap();
+        let field_id = s.fields().unwrap()[0].field.obj;
+        let before_props = s.properties().props;
+
+        // add
+        s.fail_next_rebuild = true;
+        assert!(s.add(Annot::new(0, crate::model::Kind::Note)).is_err());
+        assert_eq!(s.status(), Status { dirty: false, can_undo: false, can_redo: false });
+        assert!(s.list(0).is_empty());
+
+        // set_properties
+        s.fail_next_rebuild = true;
+        assert!(s.set_properties(Properties { title: "Bad".into(), ..Default::default() }).is_err());
+        assert_eq!(s.status(), Status { dirty: false, can_undo: false, can_redo: false });
+        assert_eq!(s.properties().props, before_props);
+
+        // set_document_language
+        s.fail_next_rebuild = true;
+        assert!(s.set_document_language("ar").is_err());
+        assert_eq!(s.status(), Status { dirty: false, can_undo: false, can_redo: false });
+        assert!(s.catalog_meta.current().is_none());
+
+        // set_display_doc_title (two-command atomic batch)
+        s.fail_next_rebuild = true;
+        assert!(s.set_display_doc_title(Some("Title")).is_err());
+        assert_eq!(s.status(), Status { dirty: false, can_undo: false, can_redo: false });
+        assert_eq!(s.properties().props, before_props);
+        assert!(s.catalog_meta.current().is_none());
+
+        // edit_bookmarks
+        s.fail_next_rebuild = true;
+        assert!(s.edit_bookmarks(BookmarkOp::Add { at: vec![0], title: "Ch 1".into(), page: 0, top: None }).is_err());
+        assert_eq!(s.status(), Status { dirty: false, can_undo: false, can_redo: false });
+        assert!(s.outline.current().is_none());
+
+        // flatten
+        s.fail_next_rebuild = true;
+        assert!(s.flatten().is_err());
+        assert!(!s.is_flattened());
+        assert_eq!(s.status(), Status { dirty: false, can_undo: false, can_redo: false });
+
+        // set_fields (verifies both versions and shown truncate cleanly)
+        s.fail_next_rebuild = true;
+        assert!(
+            s.set_fields(vec![FieldSet {
+                id: field_id,
+                value: crate::forms::FieldValue::Text("hello".into()),
+                shown: Some("HELLO".into()),
+            }])
+            .is_err()
+        );
+        assert_eq!(s.status(), Status { dirty: false, can_undo: false, can_redo: false });
+        if let Some(entry) = s.field_values.get(&field_id) {
+            assert_eq!(entry.versions.len(), 1);
+            assert!(entry.shown.len() <= entry.versions.len());
+            assert_eq!(entry.cur, 0);
+        }
+
+        // rotate_pages (set_order)
+        s.fail_next_rebuild = true;
+        assert!(s.rotate_pages(&[0], 1).is_err());
+        assert_eq!(s.status(), Status { dirty: false, can_undo: false, can_redo: false });
+        assert_eq!(s.orders.len(), 1);
+        assert_eq!(s.order_at, 0);
+    }
+
+    #[test]
+    fn commit_preserves_redo_stack_on_failure() {
+        let path = temp("redo-keep.pdf", &blank_pdf(595.0, 842.0, 1, None));
+        let mut s = Session::open(&path).unwrap();
+        s.set_properties(Properties { title: "One".into(), ..Default::default() }).unwrap();
+        s.set_properties(Properties { title: "Two".into(), ..Default::default() }).unwrap();
+        s.undo().unwrap();
+        assert_eq!(s.properties().props.title, "One");
+        assert!(s.status().can_redo);
+
+        s.fail_next_rebuild = true;
+        assert!(s.set_properties(Properties { title: "Fail".into(), ..Default::default() }).is_err());
+        assert_eq!(s.properties().props.title, "One");
+        assert!(s.status().can_redo, "failed rebuild must not clear redo stack");
+        s.redo().unwrap();
+        assert_eq!(s.properties().props.title, "Two");
+    }
+
+    #[test]
+    fn legacy_versioned_recovery_json_loads() {
+        let path = temp("legacy-ver.pdf", &blank_pdf(595.0, 842.0, 1, None));
+        let mut s = Session::open(&path).unwrap();
+        s.set_properties(Properties { title: "Legacy".into(), ..Default::default() }).unwrap();
+        s.set_document_language("en").unwrap();
+        s.edit_bookmarks(BookmarkOp::Add { at: vec![0], title: "Start".into(), page: 0, top: None }).unwrap();
+        let rec = s.recovery().unwrap();
+        let mut v = serde_json::to_value(&rec).unwrap();
+        // Rewrite the new `Version` wire shape back to legacy `Props`/`CatalogMeta`/`Outline`.
+        v["undo"] = serde_json::json!([
+            [1, {"Props": {"from": null, "to": 0}}],
+            [2, {"CatalogMeta": {"from": null, "to": 0}}],
+            [3, {"Outline": {"from": null, "to": 0}}]
+        ]);
+        let legacy: Recovery = serde_json::from_value(v).unwrap();
+        let mut s2 = Session::open(&path).unwrap();
+        let eff = s2.restore(legacy).unwrap();
+        assert!(eff.outline);
+        assert_eq!(s2.properties().props.title, "Legacy");
+        assert_eq!(s2.catalog_meta.current().and_then(|m| m.lang.as_deref()), Some("en"));
+        assert!(s2.outline.current().is_some());
+        let u1 = s2.undo().unwrap();
+        assert!(u1.outline);
+        assert!(s2.outline.current().is_none());
+        s2.undo().unwrap();
+        assert!(s2.catalog_meta.current().is_none());
+        s2.undo().unwrap();
+        assert_eq!(s2.properties().props.title, "");
+    }
+
+    #[test]
+    fn display_doc_title_and_scale_group_merge_effects() {
+        let path = temp("merge-eff.pdf", &blank_pdf(595.0, 842.0, 2, None));
+        let mut s = Session::open(&path).unwrap();
+        s.set_display_doc_title(Some("Annual Report")).unwrap();
+        assert_eq!(s.properties().props.title, "Annual Report");
+        assert_eq!(s.catalog_meta.current().and_then(|m| m.display_doc_title), Some(true));
+        // Undoing once reverts both title and DisplayDocTitle together.
+        s.undo().unwrap();
+        assert_eq!(s.properties().props.title, "");
+        assert!(s.catalog_meta.current().is_none());
+
+        let vp = Viewport {
+            bbox: [0.0, 0.0, 100.0, 100.0],
+            name: "1:50".into(),
+            measure: b"<< /Type /Measure /Subtype /RL /R (1:50) >>".to_vec(),
+        };
+        s.begin_group();
+        let mut eff = Effect::none();
+        eff.merge(s.add_page_scale(0, vp.clone()).unwrap());
+        eff.merge(s.add_page_scale(1, vp).unwrap());
+        assert_eq!(eff.redraw, vec![0, 1]);
+        let rolled = s.end_group(false).unwrap();
+        assert_eq!(rolled.redraw, vec![0, 1]);
+        assert!(s.page_scales(0).is_empty() && s.page_scales(1).is_empty());
     }
 }

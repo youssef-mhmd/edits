@@ -34,8 +34,8 @@ export interface AgentTab {
   name: string;
   viewer: Viewer | null;
   writer: Writer | null;
-  /** A Word document (M15): its view is a PDF, changed only by the docx_* tools. */
-  docx: boolean;
+  /** A Word document (M15) is shown through a PDF, changed only by the docx_* tools. */
+  kind: "pdf" | "docx" | "writer";
   dirty: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -64,7 +64,7 @@ export interface AgentHost {
    * comes, `gate` runs first (it throws when the call is no longer wanted),
    * and the edit is refused while the reader is editing text on that tab.
    */
-  edit(id: number, fn: (doc: number) => Promise<Changed>, gate?: Gate): Promise<Changed>;
+  edit<C extends Changed>(id: number, fn: (doc: number) => Promise<C>, gate?: Gate): Promise<C>;
   /**
    * Runs `run` as one turn of the edit queue (agents' batch, M14): the edits
    * it makes with the `edit` it is given are one undo step, and when it
@@ -72,13 +72,11 @@ export interface AgentHost {
    */
   batch<T>(
     id: number,
-    run: (edit: (fn: (doc: number) => Promise<Changed>) => Promise<Changed>) => Promise<T>,
+    run: (edit: <C extends Changed>(fn: (doc: number) => Promise<C>) => Promise<C>) => Promise<T>,
     gate?: Gate,
   ): Promise<T>;
   /** Once the tab's form scripts are allowed or refused (M24; a file from the internet may still be asking). */
   scriptsReady(id: number): Promise<void>;
-  /** After undo or redo: fields and bookmarks read again. */
-  afterHistory(id: number): void;
   /** The author name for new comments. */
   author(): string;
   /** The ribbon's current colours (0 to 1). */
@@ -234,3 +232,30 @@ export function fitArg(a: Args, key = "fit"): Fit | undefined {
   if (f !== "grow" && f !== "shrink") throw new AgentError(`\`${key}\` must be grow or shrink`);
   return f;
 }
+
+/**
+ * The entry of `list` whose text is `find` (agents, M14), picked by
+ * `agent/find.rs` `pick_by_text`: an exact match (spaces and case aside)
+ * wins, else the only one that contains it; with `occurrence` (from 1),
+ * that one of all that contain it. Fails with why when none or several fit.
+ */
+export async function pickByText<T>(
+  list: T[],
+  textOf: (t: T) => string,
+  idOf: (t: T) => string | number,
+  find: string,
+  what: string,
+  occurrence?: number,
+): Promise<T> {
+  const candidates = list.map((t) => ({ id: idOf(t), text: textOf(t) }));
+  const i = await invoke<number>("agent_pick_text", {
+    list: candidates,
+    find,
+    what,
+    occurrence: occurrence ?? null,
+  });
+  return list[i];
+}
+
+/** A failure's message: commands reject with a string, code with an Error. */
+export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));

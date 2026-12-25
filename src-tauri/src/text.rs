@@ -79,6 +79,32 @@ impl Searches {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, (DocId, Arc<AtomicBool>)>> {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// Stops every search running on `doc`.
+    pub fn cancel_doc(&self, doc: DocId) {
+        for (d, flag) in self.lock().values() {
+            if *d == doc {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Searches {
+    /// A search running on `doc`: its stop flag.
+    pub fn track(&self, doc: DocId) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        self.lock().insert(id, (doc, stop.clone()));
+        stop
+    }
+}
+
+impl crate::docs::PerDoc for Searches {
+    fn closed(&self, doc: DocId) {
+        self.cancel_doc(doc);
+    }
 }
 
 /// Searches the whole document starting at `start_page` and wrapping round,
@@ -151,5 +177,23 @@ pub fn search(
 pub fn cancel_search(searches: tauri::State<'_, Arc<Searches>>, id: u64) {
     if let Some((_, flag)) = searches.lock().remove(&id) {
         flag.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::docs::PerDoc;
+
+    #[test]
+    fn searches_per_doc_closed_cancels_only_target_doc() {
+        let s = Searches::default();
+        let flags: Vec<_> = (0..3).map(|_| Arc::new(AtomicBool::new(false))).collect();
+        s.lock().insert(1, (1, flags[0].clone()));
+        s.lock().insert(2, (1, flags[1].clone()));
+        s.lock().insert(3, (2, flags[2].clone()));
+        PerDoc::closed(&s, 1);
+        assert!(flags[0].load(Ordering::Relaxed) && flags[1].load(Ordering::Relaxed));
+        assert!(!flags[2].load(Ordering::Relaxed));
     }
 }

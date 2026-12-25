@@ -124,15 +124,21 @@
   onok={() => void run()}
   oncancel={cancel}
 >
-  <fieldset>
+  <fieldset class="formats">
     <legend>{t("export.as")}</legend>
-    <label><input type="radio" bind:group={format} value="png" />{t("export.png")}</label>
-    <label><input type="radio" bind:group={format} value="jpeg" />{t("export.jpeg")}</label>
-    <label><input type="radio" bind:group={format} value="docx" />{t("export.docx")}</label>
-    <label><input type="radio" bind:group={format} value="html" />{t("export.html")}</label>
-    <label><input type="radio" bind:group={format} value="rtf" />{t("export.rtf")}</label>
-    <label><input type="radio" bind:group={format} value="md" />{t("export.md")}</label>
-    <label><input type="radio" bind:group={format} value="txt" />{t("export.txt")}</label>
+    <div class="col" role="group" aria-labelledby="exp-pics">
+      <span class="sub" id="exp-pics">{t("export.pictures")}</span>
+      <label><input type="radio" bind:group={format} value="png" />{t("export.png")}</label>
+      <label><input type="radio" bind:group={format} value="jpeg" />{t("export.jpeg")}</label>
+    </div>
+    <div class="col" role="group" aria-labelledby="exp-docs">
+      <span class="sub" id="exp-docs">{t("export.documents")}</span>
+      <label><input type="radio" bind:group={format} value="docx" />{t("export.docx")}</label>
+      <label><input type="radio" bind:group={format} value="html" />{t("export.html")}</label>
+      <label><input type="radio" bind:group={format} value="rtf" />{t("export.rtf")}</label>
+      <label><input type="radio" bind:group={format} value="md" />{t("export.md")}</label>
+      <label><input type="radio" bind:group={format} value="txt" />{t("export.txt")}</label>
+    </div>
   </fieldset>
   <fieldset>
     <legend>{t("print.pages")}</legend>
@@ -177,6 +183,27 @@
 </Dialog>
 
 <style>
+  /* Beats the dialog's own fieldset rule. */
+  :global(.dlg) fieldset.formats {
+    display: grid;
+    grid-template-columns: max-content max-content;
+    align-items: start;
+    gap: 4px 40px;
+  }
+  /* The question leads; its two columns are quieter subheads. */
+  :global(.dlg) .formats legend {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .col {
+    display: grid;
+    gap: 4px;
+  }
+  .sub {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
   .range input[type="text"] {
     flex: 1;
     min-width: 0;

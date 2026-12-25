@@ -21,9 +21,11 @@ use pdfcraft_cos::{CosError, Document, ObjRef, Object};
 
 pub mod a11y;
 pub mod audit;
+mod child;
 pub mod export;
 pub mod measure;
 pub mod pdfa;
+pub mod print;
 pub mod script;
 pub mod script_worker;
 pub mod sign;
@@ -53,6 +55,8 @@ pub enum Error {
     Measure(String),
     #[error("{0}")]
     Xfa(String),
+    #[error("{0}")]
+    Print(String),
     #[error("PdfCraft's reader failed on this file")]
     Panicked,
 }
@@ -83,11 +87,7 @@ pub fn open_bytes(data: Arc<Vec<u8>>, password: &str) -> Result<Shown, Error> {
 /// The session's document as on screen: its file with the update appended,
 /// opened with its password.
 pub fn open_session(session: &Session) -> Result<Shown, Error> {
-    let mut data = std::fs::read(session.path())?;
-    if let Some(tail) = session.tail() {
-        data.extend_from_slice(&tail);
-    }
-    open_bytes(Arc::new(data), session.password())
+    open_bytes(Arc::new(session.shown_bytes()?), session.password())
 }
 
 /// Deepest page tree read; real files nest a few levels.

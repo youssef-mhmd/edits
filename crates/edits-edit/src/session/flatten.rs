@@ -17,9 +17,13 @@ use crate::pdf::{Dict, Obj, PdfError, Ref};
 const NOT_SHOWN: i64 = 2 | 32;
 
 impl Session {
-    /// Draws the annotations of the pages `pages` (written in `out`) into
-    /// their content and keeps only links.
-    pub(super) fn flatten_pages(&self, out: &mut Out, pages: &[Ref]) -> Result<(), PdfError> {
+    /// Draws the annotations of the pages in `writers` into their content
+    /// through [`PageWriter`] and keeps only links.
+    pub(super) fn flatten_pages(
+        &self,
+        out: &mut Out,
+        writers: &mut [(Ref, super::page_writer::PageWriter)],
+    ) -> Result<(), PdfError> {
         let written: HashMap<Ref, usize> = out.objects.iter().enumerate().map(|(i, (r, _))| (*r, i)).collect();
         // An object as this update has it, or as the file has it.
         let get = |out: &Out, r: Ref| -> Result<Obj, PdfError> {
@@ -34,12 +38,9 @@ impl Session {
                 other => Ok(other.clone()),
             }
         };
-        let open = out.add(Obj::Stream(Dict::default(), b"q\n".to_vec()));
-        for page in pages {
-            let Some(&at) = written.get(page) else { continue };
-            let Obj::Dict(dict) = out.objects[at].1.clone() else { continue };
-            let annots = match dict.get(b"Annots") {
-                Some(a) => resolve(out, a)?.as_array().map(<[Obj]>::to_vec).unwrap_or_default(),
+        for (_, pw) in writers.iter_mut() {
+            let annots = match pw.dict().get(b"Annots").cloned() {
+                Some(a) => resolve(out, &a)?.as_array().map(<[Obj]>::to_vec).unwrap_or_default(),
                 None => continue,
             };
             let mut kept = Vec::new();
@@ -75,36 +76,19 @@ impl Session {
                     &format!("q {} cm /{name} Do Q\n", m.iter().map(|v| real(*v as f64)).collect::<Vec<_>>().join(" "));
                 xobjects.push((name, ap));
             }
-            let Obj::Dict(d) = &mut out.objects[at].1 else { continue };
             if kept.is_empty() {
-                d.remove(b"Annots");
+                pw.dict_mut().remove(b"Annots");
             } else {
-                d.set(b"Annots", Obj::Array(kept));
+                pw.dict_mut().set(b"Annots", Obj::Array(kept));
             }
             if xobjects.is_empty() {
                 continue;
             }
-            let content = out.add(Obj::Stream(Dict::default(), format!("Q\n{ops}").into_bytes()));
-            let Obj::Dict(d) = &mut out.objects[at].1 else { continue };
-            let mut contents = vec![Obj::Ref(open)];
-            match d.get(b"Contents") {
-                Some(Obj::Array(a)) => contents.extend(a.iter().cloned()),
-                Some(c @ Obj::Ref(_)) => contents.push(c.clone()),
-                _ => {}
-            }
-            contents.push(Obj::Ref(content));
-            d.set(b"Contents", Obj::Array(contents));
-            let mut res = d.get(b"Resources").and_then(Obj::as_dict).cloned().unwrap_or_default();
-            let mut xo = match res.get(b"XObject") {
-                Some(Obj::Dict(x)) => x.clone(),
-                Some(Obj::Ref(r)) => self.base.get(*r)?.as_dict().cloned().unwrap_or_default(),
-                _ => Dict::default(),
-            };
+            let content = out.add(Obj::Stream(Dict::default(), ops.into_bytes()));
+            pw.append_overlay(content);
             for (name, r) in xobjects {
-                xo.set(name.as_bytes(), Obj::Ref(r));
+                pw.add_xobject(name.into_bytes(), r);
             }
-            res.set(b"XObject", Obj::Dict(xo));
-            d.set(b"Resources", Obj::Dict(res));
         }
         Ok(())
     }

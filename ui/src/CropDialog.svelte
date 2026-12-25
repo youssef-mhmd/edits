@@ -18,34 +18,17 @@
   let bottom = $state(10);
   let left = $state(10);
   let right = $state(10);
-  let busy = $state(false);
-  let error = $state("");
 
   const pages = $derived(which === "all" ? [...Array(count).keys()] : chosen);
   const valid = $derived([top, bottom, left, right].every((v) => Number.isFinite(v) && v >= 0 && v <= 500));
   const pt = (mm: number) => (mm * 72) / 25.4;
-
-  async function go(margins: number[] | null) {
-    busy = true;
-    error = "";
-    try {
-      await oncrop(pages, margins);
-      onclose();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
-  }
 </script>
 
 <Dialog
   title={t("crop.title")}
   ok={t("crop.ok")}
   canOk={valid && pages.length > 0}
-  {busy}
-  {error}
-  onok={() => go([pt(left), pt(top), pt(right), pt(bottom)])}
+  onok={() => oncrop(pages, [pt(left), pt(top), pt(right), pt(bottom)])}
   oncancel={onclose}
 >
   <fieldset>
@@ -66,8 +49,12 @@
     <label>{t("crop.right")} <input type="number" min="0" max="500" step="1" bind:value={right} /> mm</label>
   </fieldset>
   <p class="note">{t("crop.note")}</p>
-  {#snippet extra()}
-    <button type="button" disabled={busy || !pages.length} onclick={() => go(null)}>
+  {#snippet extra({ busy, run })}
+    <button
+      type="button"
+      disabled={busy || !pages.length}
+      onclick={() => void run(() => oncrop(pages, null))}
+    >
       {t("crop.remove")}
     </button>
   {/snippet}

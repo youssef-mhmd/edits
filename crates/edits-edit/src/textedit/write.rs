@@ -38,14 +38,69 @@ pub(crate) fn block_refs(blocks: &[Block]) -> Vec<edits_text::BlockRef<'_>> {
     blocks.iter().map(|(l, x, t, w, p)| (l, *x, *t, *w, &p[..])).collect()
 }
 
+/// A piece of a page's edited text, in the order it is written: own-font
+/// operators, or a block set in installed faces (a whole installed line, or
+/// a fallback piece among own text) that [`write_text`] writes where it is.
+pub(crate) enum Chunk {
+    Ops(String),
+    Piece(Block),
+}
+
+/// Each page's chunks as content: the blocks set as text objects (fonts
+/// subset once for all pages, named from `prefix`) where they are among the
+/// operators. With no block at all, no font is made.
+pub(crate) fn write_text(pages: &[&[Chunk]], prefix: &str) -> (Vec<String>, Vec<(String, edits_text::PdfFont)>) {
+    let ops_only = |p: &[Chunk]| -> String {
+        p.iter()
+            .map(|c| match c {
+                Chunk::Ops(s) => s.as_str(),
+                Chunk::Piece(_) => "",
+            })
+            .collect()
+    };
+    if !pages.iter().any(|p| p.iter().any(|c| matches!(c, Chunk::Piece(_)))) {
+        return (pages.iter().map(|p| ops_only(p)).collect(), Vec::new());
+    }
+    let refs: Vec<Vec<edits_text::BlockRef>> = pages
+        .iter()
+        .map(|p| {
+            p.iter()
+                .filter_map(|c| match c {
+                    Chunk::Piece((l, x, t, w, paints)) => Some((l, *x, *t, *w, &paints[..])),
+                    Chunk::Ops(_) => None,
+                })
+                .collect()
+        })
+        .collect();
+    let parts: Vec<&edits_text::Blocks> = refs.iter().map(Vec::as_slice).collect();
+    let (each, fonts) = edits_text::pdf_text_blocks(&parts, prefix);
+    let out = pages
+        .iter()
+        .zip(each)
+        .map(|(p, blocks)| {
+            let mut blocks = blocks.into_iter();
+            let mut s = String::new();
+            for c in p.iter() {
+                match c {
+                    Chunk::Ops(ops) => s.push_str(ops),
+                    Chunk::Piece(_) => s.push_str(&blocks.next().unwrap_or_default()),
+                }
+            }
+            s
+        })
+        .collect();
+    (out, fonts)
+}
+
 /// The paints of a block in one RGB colour.
 pub(crate) fn rgb(color: [f32; 3]) -> Vec<String> {
     vec![edits_text::paint(color)]
 }
 
-/// A block's lines as set: in the file's own font, or in installed faces.
+/// A block's lines as set: in the file's own font (`main`, the block's main
+/// own font), or in installed faces.
 pub(crate) enum SetLines {
-    Own(Vec<OwnLine>),
+    Own { main: Arc<OwnFont>, lines: Vec<OwnLine> },
     Installed(edits_text::Layout),
 }
 
@@ -55,14 +110,14 @@ pub(crate) struct SetBlock {
     /// Each line's text, in reading order.
     #[allow(dead_code)] // read by the live editor (M11 stage 3)
     pub(crate) texts: Vec<String>,
+    /// The edit's text, which line ranges and spans index.
+    pub(crate) text: String,
     pub(crate) baselines: Vec<f32>,
     /// Line k is left as the file has it.
     pub(crate) kept: Vec<bool>,
     /// The installed path's box: left and width.
     pub(crate) x: f32,
     pub(crate) width: f32,
-    /// The block's main own font: set, the block is on the own path.
-    pub(crate) own: Option<Arc<OwnFont>>,
     /// The text's spans, and their looks each once: a `FontSpan::look`
     /// or a `Piece`'s look is an index into `looks`.
     pub(crate) spans: Vec<Span>,
@@ -74,35 +129,74 @@ pub(crate) struct SetBlock {
 }
 
 impl SetBlock {
+    /// The block is on the own path.
+    #[cfg(test)]
+    pub(crate) fn is_own(&self) -> bool {
+        matches!(self.lines, SetLines::Own { .. })
+    }
+
     fn set(&self) -> Looks<'_> {
         Looks { looks: &self.looks, fonts: &self.fonts[..self.looks.len()], rtl: self.rtl }
     }
 }
 
-/// Content for lines `only` of `set`: own-font operators, and blocks for
-/// `edits_text::pdf_text_fonts` (installed lines and fallback pieces).
-/// `has_space` says which /ColorSpace resources the page has.
-pub(crate) fn block_ops(set: &SetBlock, only: &[usize], has_space: &dyn Fn(&str) -> bool) -> (String, Vec<Block>) {
-    match (&set.own, &set.lines) {
-        (Some(o), SetLines::Own(lines)) => {
-            let chosen: Vec<(&OwnLine, f32)> = only.iter().map(|&k| (&lines[k], set.baselines[k])).collect();
-            if chosen.is_empty() {
-                return (String::new(), Vec::new());
-            }
-            own_ops(&chosen, o, &set.set(), has_space)
-        }
-        (None, SetLines::Installed(lay)) => {
-            let paints: Vec<String> = set.looks.iter().map(|l| paint_ops(l, has_space)).collect();
-            let mut blocks = Vec::new();
-            for &k in only {
-                let one = edits_text::Layout { lines: vec![lay.lines[k].clone()], ..lay.clone() };
-                let top = set.baselines[k] + one.first_baseline();
-                blocks.push((one, set.x, top, set.width, paints.clone()));
-            }
-            (String::new(), blocks)
-        }
-        _ => (String::new(), Vec::new()),
+/// Content for lines `only` of `set`: own-font operators with their
+/// fallback pieces, or one block per installed line. `has_space` says which
+/// /ColorSpace resources the page has.
+pub(crate) fn block_ops(set: &SetBlock, only: &[usize], has_space: &dyn Fn(&str) -> bool) -> Vec<Chunk> {
+    if only.is_empty() {
+        return Vec::new();
     }
+    let mut chunks = match &set.lines {
+        SetLines::Own { main, lines } => {
+            let chosen: Vec<(&OwnLine, f32)> = only.iter().map(|&k| (&lines[k], set.baselines[k])).collect();
+            own_ops(&chosen, main, &set.set(), has_space)
+        }
+        SetLines::Installed(lay) => {
+            let paints: Vec<String> = set.looks.iter().map(|l| paint_ops(l, has_space)).collect();
+            only.iter()
+                .map(|&k| {
+                    let one = edits_text::Layout { lines: vec![lay.lines[k].clone()], ..lay.clone() };
+                    let top = set.baselines[k] + one.first_baseline();
+                    Chunk::Piece((one, set.x, top, set.width, paints.clone()))
+                })
+                .collect()
+        }
+    };
+    let rules = underline_ops(set, only, has_space);
+    if !rules.is_empty() {
+        chunks.push(Chunk::Ops(rules));
+    }
+    chunks
+}
+
+/// The rules under the underlined pieces of lines `only` of `set`
+/// (`caret::underlines`): each a filled rectangle in its look's paint, at
+/// its look's size and its first face's underline (`FontResolver::underline`),
+/// at least 0.3 pt thick. A raised or lowered piece keeps the line's rule:
+/// its rise is left out. Empty when nothing is underlined.
+pub(crate) fn underline_ops(set: &SetBlock, only: &[usize], has_space: &dyn Fn(&str) -> bool) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for &k in only {
+        let Some(&base) = set.baselines.get(k) else { continue };
+        for (l, x0, x1) in super::caret::underlines(set, k) {
+            let (Some(look), Some(chain)) = (set.looks.get(l), set.fonts.get(l)) else { continue };
+            let (pos, thick) = chain.underline();
+            let t = (thick * look.size).max(0.3);
+            let y = base + pos * look.size - t / 2.0;
+            let _ = writeln!(
+                out,
+                "q {} {} {} {} {} re f Q",
+                paint_ops(look, has_space),
+                num(x0 as f64, 3),
+                num(y as f64, 3),
+                num((x1 - x0) as f64, 3),
+                num(t as f64, 3)
+            );
+        }
+    }
+    out
 }
 
 /// A PDF name, with the characters names cannot hold written as #xx.
@@ -196,8 +290,8 @@ fn own_paint(look: &RunLook, has_space: &dyn Fn(&str) -> bool) -> String {
 }
 
 /// Content operators for lines set in the file's own fonts, each with its
-/// baseline, and the pieces in other faces as one-line blocks (embedded as
-/// subsets by `edits_text::pdf_text_fonts`). `own` is the block's main own
+/// baseline, with the pieces in other faces as one-line blocks where they
+/// are read (embedded as subsets by [`write_text`]). `own` is the block's main own
 /// font. The text object opens in the look of its first piece in an own
 /// font (else in `own` and look 0); each piece is set in its look (font,
 /// size, paint, horizontal scale, rise), and operators are written only
@@ -207,7 +301,7 @@ pub(crate) fn own_ops(
     own: &OwnFont,
     set: &Looks,
     has_space: &dyn Fn(&str) -> bool,
-) -> (String, Vec<Block>) {
+) -> Vec<Chunk> {
     use std::fmt::Write;
     let look = |l: u16| &set.looks[(l as usize).min(set.looks.len() - 1)];
     let mut ops = String::from("BT\n");
@@ -228,14 +322,14 @@ pub(crate) fn own_ops(
     };
     state.to(opening, &mut ops);
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
-    let mut blocks = Vec::new();
+    let mut chunks = Vec::new();
     for (line, baseline) in lines {
         // A line put in visual order places its spaces itself.
         let bidi = !line.spaces.is_empty();
         for (k, (x, word)) in line.words.iter().enumerate() {
             // A space after the word (the next word is placed by itself), so
             // other readers find the words when they read the text.
-            let spaced = k + 1 < line.words.len();
+            let spaced = k + 1 < line.words.len() && !word.glued;
             // The space is in the look the text gives it; it ends the
             // word's last piece when that is in its look and own font and
             // the line runs left to right.
@@ -266,9 +360,17 @@ pub(crate) fn own_ops(
                         for (i, g) in glyphs.iter().enumerate() {
                             bytes.extend(o.font.code_bytes(g.code));
                             let next = glyphs.get(i + 1);
-                            let on = next.is_some_and(|n| follows(g, n));
-                            if on && g.kern.abs() > 1e-5 {
-                                let _ = write!(parts, "<{}> {} ", hex(&bytes), -g.kern * 1000.0 / look(l).h_scale);
+                            // PDFium gives /ActualText the box of the span's
+                            // first text object: a word that says its text
+                            // stays one TJ on its baseline, its glyphs (marks
+                            // among them) placed by TJ numbers.
+                            let gap = next
+                                .filter(|n| actual.is_some() && (n.y - g.y).abs() < 1e-3 && !follows(g, n))
+                                .map(|n| (n.x - (g.x + set.advance(l, o, g.code))) / size);
+                            let on = gap.is_some() || next.is_some_and(|n| follows(g, n));
+                            let kern = gap.unwrap_or(g.kern);
+                            if on && kern.abs() > 1e-5 {
+                                let _ = write!(parts, "<{}> {} ", hex(&bytes), -kern * 1000.0 / look(l).h_scale);
                                 bytes.clear();
                             }
                             if let (Some(n), false) = (next, on) {
@@ -319,6 +421,7 @@ pub(crate) fn own_ops(
                         let line = edits_text::Line {
                             glyphs: glyphs.clone(),
                             width: *width,
+                            range: 0..0,
                             rtl: *rtl,
                             first: true,
                             last: true,
@@ -333,7 +436,13 @@ pub(crate) fn own_ops(
                             indent: 0.0,
                         };
                         let top = baseline + rise + layout.first_baseline();
-                        blocks.push((layout, x + dx, top, *width, vec![paint_ops(look(l), has_space)]));
+                        // The piece is written where it is read, as its own text
+                        // object, and the own text takes up again after it with
+                        // every setting written anew.
+                        ops.push_str("ET\n");
+                        chunks.push(Chunk::Ops(std::mem::replace(&mut ops, String::from("BT\n"))));
+                        chunks.push(Chunk::Piece((layout, x + dx, top, *width, vec![paint_ops(look(l), has_space)])));
+                        state = TextState { font: Vec::new(), size: f32::NAN, paint: String::new(), h_scale: 1.0 };
                     }
                 }
             }
@@ -368,12 +477,52 @@ pub(crate) fn own_ops(
         ops.push_str("100 Tz\n");
     }
     ops.push_str("ET\n");
-    (ops, blocks)
+    chunks.push(Chunk::Ops(ops));
+    chunks
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{font_prefix, is_edit_font};
+    use super::{Block, Chunk, font_prefix, is_edit_font, write_text};
+
+    fn block(text: &str, x: f32) -> Block {
+        (edits_text::layout(text, 10.0, 0.0), x, 700.0, 100.0, vec![edits_text::paint([0.0; 3])])
+    }
+
+    fn ops(s: &str) -> Chunk {
+        Chunk::Ops(s.to_string())
+    }
+
+    #[test]
+    fn write_text_puts_each_block_where_it_is_read() {
+        // Own operators only: written as they are, and no font is made.
+        let own = [ops("BT\n/F1 10 Tf\n"), ops("ET\n")];
+        let (pages, fonts) = write_text(&[&own], "EditsE");
+        assert_eq!(pages, vec!["BT\n/F1 10 Tf\nET\n".to_string()]);
+        assert!(fonts.is_empty());
+
+        // Pieces at the start, in the middle and at the end of own text,
+        // across two pages and an empty one: each block's text object where
+        // its piece is, the fonts shared by every page.
+        let one = [Chunk::Piece(block("a", 72.0)), ops("BT\nET\n"), Chunk::Piece(block("b", 90.0)), ops("BT\nET\n")];
+        let two = [ops("BT\nET\n"), Chunk::Piece(block("c", 72.0))];
+        let (pages, fonts) = write_text(&[&one, &[], &two], "EditsE");
+        let blocks = [block("a", 72.0), block("b", 90.0)];
+        let last = [block("c", 72.0)];
+        let refs = [super::block_refs(&blocks), super::block_refs(&last)];
+        let (each, want_fonts) = edits_text::pdf_text_blocks(&[&refs[0][..], &[], &refs[1][..]], "EditsE");
+        assert_eq!(pages[0], format!("{}BT\nET\n{}BT\nET\n", each[0][0], each[0][1]));
+        assert_eq!(pages[1], "");
+        assert_eq!(pages[2], format!("BT\nET\n{}", each[2][0]));
+        assert!(!pages.concat().contains('%'), "no marks are left in the content");
+        assert_eq!(fonts.len(), want_fonts.len());
+        assert!(fonts.iter().all(|(n, _)| n.starts_with("EditsE")));
+
+        // No chunks: nothing.
+        let (pages, fonts) = write_text(&[&[]], "EditsE");
+        assert_eq!(pages, vec![String::new()]);
+        assert!(fonts.is_empty());
+    }
 
     #[test]
     fn font_names_skip_the_pages_own() {

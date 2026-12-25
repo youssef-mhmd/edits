@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{EngineError, MAX_PAGE_SIDE, MAX_TILE_SIDE};
+use crate::geom::PageMap;
 use crate::queue::Priority;
 
 /// Snippets go before tiles and previews, after opening and closing.
@@ -55,32 +56,20 @@ pub struct Snippet {
     pub queued_us: u64,
 }
 
-/// An affine map: `fx = a x + c y + e`, `fy = b x + d y + f`.
-pub type Affine = [f32; 6];
-
-/// The affine map that sends (0, 0), (1, 0) and (0, 1) to `o`, `x1` and `y1`.
-pub fn affine_from(o: [f32; 2], x1: [f32; 2], y1: [f32; 2]) -> Affine {
-    [x1[0] - o[0], x1[1] - o[1], y1[0] - o[0], y1[1] - o[1], o[0], o[1]]
-}
-
-pub fn apply(a: &Affine, p: [f32; 2]) -> [f32; 2] {
-    [a[0] * p[0] + a[2] * p[1] + a[4], a[1] * p[0] + a[3] * p[1] + a[5]]
-}
-
 /// Slack in device pixels for float error, so an edge on a whole pixel
 /// stays on it. An f32 affine built from page fractions is off by up to
 /// about 0.06 px on a 1600 px page; the crop's padding covers the rest.
 const EPS: f32 = 0.1;
 
 /// The device-pixel crop of user-space `area` on a page of `page_w` x `page_h` px, grown by `pad` px, clamped to the page and to MAX_TILE_SIDE; None when empty.
-pub fn crop(a: &Affine, area: [f32; 4], page_w: u32, page_h: u32, pad: u32) -> Option<SnippetSpec> {
+pub fn crop(map: &PageMap, area: [f32; 4], page_w: u32, page_h: u32, pad: u32) -> Option<SnippetSpec> {
     let [x0, y0, x1, y1] = area;
     if !(x1 > x0 && y1 > y0) || page_w == 0 || page_h == 0 {
         return None;
     }
     let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
     for p in [[x0, y0], [x1, y0], [x0, y1], [x1, y1]] {
-        let f = apply(a, p);
+        let f = map.to_frac(p);
         let d = [f[0] * page_w as f32, f[1] * page_h as f32];
         for i in 0..2 {
             lo[i] = lo[i].min(d[i]);
@@ -112,14 +101,14 @@ pub const MAX_SNIPPET_SCALE: f32 = 3.0;
 /// [`crop`] on the page drawn no finer than [`MAX_SNIPPET_SCALE`] and small
 /// enough that the crop fits in MAX_TILE_SIDE. The page may be drawn smaller
 /// than `page_w` x `page_h`; the spec's `page_w` and `page_h` say how large.
-pub fn crop_fit(a: &Affine, area: [f32; 4], page_w: u32, page_h: u32, pad: u32) -> Option<SnippetSpec> {
+pub fn crop_fit(map: &PageMap, area: [f32; 4], page_w: u32, page_h: u32, pad: u32) -> Option<SnippetSpec> {
     let [x0, y0, x1, y1] = area;
     if !(x1 > x0 && y1 > y0) || page_w == 0 || page_h == 0 {
         return None;
     }
     let (pw, ph) = (page_w as f32, page_h as f32);
     // Device pixels per point along user x and user y.
-    let scale = (a[0] * pw).hypot(a[1] * ph).max((a[2] * pw).hypot(a[3] * ph));
+    let scale = map.scale_px_per_pt(pw, ph);
     let mut k: f32 = 1.0;
     if scale.is_finite() && scale > MAX_SNIPPET_SCALE {
         k = MAX_SNIPPET_SCALE / scale;
@@ -127,7 +116,7 @@ pub fn crop_fit(a: &Affine, area: [f32; 4], page_w: u32, page_h: u32, pad: u32) 
     // The area's extent on the page, as fractions clamped to it.
     let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
     for p in [[x0, y0], [x1, y0], [x0, y1], [x1, y1]] {
-        let f = apply(a, p);
+        let f = map.to_frac(p);
         for i in 0..2 {
             lo[i] = lo[i].min(f[i].clamp(0.0, 1.0));
             hi[i] = hi[i].max(f[i].clamp(0.0, 1.0));
@@ -140,7 +129,7 @@ pub fn crop_fit(a: &Affine, area: [f32; 4], page_w: u32, page_h: u32, pad: u32) 
         k = room / ext;
     }
     let side = |v: f32| ((v * k).round() as u32).clamp(1, MAX_PAGE_SIDE);
-    crop(a, area, side(pw), side(ph), pad)
+    crop(map, area, side(pw), side(ph), pad)
 }
 
 #[cfg(test)]
@@ -150,7 +139,7 @@ mod tests {
     #[test]
     fn crop_follows_the_affine() {
         // 600 x 800 pt at 1200 x 1600 px; user space up, fractions down.
-        let id = affine_from([0.0, 1.0], [1.0 / 600.0, 1.0], [0.0, 1.0 - 1.0 / 800.0]);
+        let id = PageMap::from_points([0.0, 1.0], [1.0 / 600.0, 1.0], [0.0, 1.0 - 1.0 / 800.0]).unwrap();
         let area = [100.0, 700.0, 200.0, 750.0];
         assert_eq!(
             crop(&id, area, 1200, 1600, 0),
@@ -162,7 +151,7 @@ mod tests {
         );
 
         // /Rotate 90: shown 800 x 600 pt, at 1600 x 1200 px; x goes down, y goes right.
-        let r90 = affine_from([0.0, 0.0], [0.0, 1.0 / 600.0], [1.0 / 800.0, 0.0]);
+        let r90 = PageMap::from_points([0.0, 0.0], [0.0, 1.0 / 600.0], [1.0 / 800.0, 0.0]).unwrap();
         assert_eq!(
             crop(&r90, area, 1600, 1200, 0),
             Some(SnippetSpec { page_w: 1600, page_h: 1200, x: 1400, y: 200, w: 100, h: 200 })
@@ -177,12 +166,12 @@ mod tests {
         // Larger than a tile: clamped to MAX_TILE_SIDE.
         let big = crop(&id, [0.0, 0.0, 600.0, 800.0], 12000, 16000, 0).unwrap();
         assert_eq!((big.w, big.h), (MAX_TILE_SIDE, MAX_TILE_SIDE));
-        assert_eq!(apply(&r90, [600.0, 800.0]), [1.0, 1.0]);
+        assert_eq!(r90.to_frac([600.0, 800.0]), [1.0, 1.0]);
     }
 
     #[test]
     fn crop_fit_caps_the_scale_and_the_side() {
-        let id = affine_from([0.0, 1.0], [1.0 / 600.0, 1.0], [0.0, 1.0 - 1.0 / 800.0]);
+        let id = PageMap::from_points([0.0, 1.0], [1.0 / 600.0, 1.0], [0.0, 1.0 - 1.0 / 800.0]).unwrap();
         let area = [100.0, 700.0, 200.0, 750.0];
         // 2 px/pt: as `crop`.
         assert_eq!(crop_fit(&id, area, 1200, 1600, 2), crop(&id, area, 1200, 1600, 2));
@@ -196,7 +185,7 @@ mod tests {
         assert!(s.w <= MAX_TILE_SIDE && s.h <= MAX_TILE_SIDE, "{s:?}");
         assert_eq!((s.w, s.h), (s.page_w, s.page_h));
         // A large page at 3 px/pt still fits a tile.
-        let big = affine_from([0.0, 1.0], [1.0 / 3000.0, 1.0], [0.0, 1.0 - 1.0 / 3000.0]);
+        let big = PageMap::from_points([0.0, 1.0], [1.0 / 3000.0, 1.0], [0.0, 1.0 - 1.0 / 3000.0]).unwrap();
         let s = crop_fit(&big, [0.0, 0.0, 3000.0, 3000.0], 9000, 9000, 2).unwrap();
         assert!(s.w <= MAX_TILE_SIDE && s.h <= MAX_TILE_SIDE, "{s:?}");
         assert_eq!(crop_fit(&id, [100.0, 700.0, 100.0, 750.0], 1200, 1600, 2), None);
@@ -204,7 +193,7 @@ mod tests {
 
     #[test]
     fn an_empty_area_has_no_crop() {
-        let id = affine_from([0.0, 1.0], [1.0 / 600.0, 1.0], [0.0, 1.0 - 1.0 / 800.0]);
+        let id = PageMap::from_points([0.0, 1.0], [1.0 / 600.0, 1.0], [0.0, 1.0 - 1.0 / 800.0]).unwrap();
         assert_eq!(crop(&id, [100.0, 700.0, 100.0, 750.0], 1200, 1600, 4), None);
         assert_eq!(crop(&id, [100.0, 700.0, 200.0, 700.0], 1200, 1600, 4), None);
     }

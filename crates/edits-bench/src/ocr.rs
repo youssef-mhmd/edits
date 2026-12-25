@@ -710,7 +710,8 @@ pub fn to_pdf(src: &Path, out: &Path, range: Option<(u32, u32)>) -> Res<bool> {
         let words = page.layer_words();
         let points: Vec<[f32; 2]> =
             words.iter().flat_map(|(q, _)| q.iter().map(|c| [c[0] / tile.w as f32, c[1] / tile.h as f32])).collect();
-        let user = pdf.to_user_space(info.doc, p, points)?;
+        let map = pdf.page_map(info.doc, p)?;
+        let user: Vec<[f32; 2]> = points.into_iter().map(|pt| map.to_user(pt)).collect();
         let layer = edits_edit::OcrLayer {
             words: words
                 .into_iter()

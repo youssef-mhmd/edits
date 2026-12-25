@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use edits_core::DocId;
@@ -18,9 +18,6 @@ use serde::Serialize;
 const KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
-
-/// Copies open as documents.
-static OPEN: Mutex<Option<HashMap<DocId, PathBuf>>> = Mutex::new(None);
 
 /// One conversion at a time: a tab and an agent opening the same form
 /// would otherwise write the same copy together.
@@ -33,7 +30,7 @@ pub fn set_dir(dir: PathBuf) {
     let _ = DIR.set(dir);
 }
 
-fn dir() -> PathBuf {
+pub(crate) fn dir() -> PathBuf {
     DIR.get().cloned().unwrap_or_else(|| std::env::temp_dir().join("edits-xfa"))
 }
 
@@ -111,25 +108,41 @@ pub async fn prepare_here(original: PathBuf, password: String) -> Result<Option<
         .map_err(|e| e.to_string())?
 }
 
-/// A document was opened from `path`: if it is a copy, it is removed when
-/// the document closes.
-pub fn opened(doc: DocId, path: &Path) {
-    if path.parent() == Some(dir().as_path()) {
-        OPEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(doc, path.to_path_buf());
+/// Copies open as documents, by document.
+#[derive(Clone, Default)]
+pub struct XfaState(Arc<Mutex<HashMap<DocId, PathBuf>>>);
+
+impl XfaState {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, PathBuf>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A document was opened from `path`: if it is a copy, it is removed
+    /// when the document closes.
+    pub fn opened(&self, doc: DocId, path: &Path) {
+        if path.parent() == Some(dir().as_path()) {
+            self.lock().insert(doc, path.to_path_buf());
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_tracking(&self, doc: DocId) -> bool {
+        self.lock().contains_key(&doc)
     }
 }
 
-/// A document closed (after the engine let go of its file): its copy goes,
-/// unless another document (a tab and an agent's silent open) still has it.
-pub fn closed(doc: DocId) {
-    let copy = {
-        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-        let m = open.get_or_insert_with(HashMap::new);
-        m.remove(&doc).filter(|c| !m.values().any(|o| o == c))
-    };
-    if let Some(c) = copy {
-        let _ = std::fs::remove_file(&c);
-        let _ = std::fs::remove_file(report_path(&c));
+impl crate::docs::PerDoc for XfaState {
+    /// After the engine let go of the file: the copy goes, unless another
+    /// document (a tab and an agent's silent open) still has it.
+    fn closed(&self, doc: DocId) {
+        let copy = {
+            let mut m = self.lock();
+            m.remove(&doc).filter(|c| !m.values().any(|o| o == c))
+        };
+        if let Some(c) = copy {
+            let _ = std::fs::remove_file(&c);
+            let _ = std::fs::remove_file(report_path(&c));
+        }
     }
 }
 
@@ -147,6 +160,7 @@ pub async fn xfa_open(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docs::PerDoc;
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("edits-app-xfa-{name}-{}", std::process::id()));
@@ -199,11 +213,12 @@ mod tests {
         let _ = std::fs::create_dir_all(dir());
         let copy = dir().join("shared-test.pdf");
         std::fs::write(&copy, b"x").unwrap();
-        opened(9001, &copy);
-        opened(9002, &copy);
-        closed(9001);
+        let st = XfaState::default();
+        st.opened(9001, &copy);
+        st.opened(9002, &copy);
+        PerDoc::closed(&st, 9001);
         assert!(copy.exists(), "the other document still reads it");
-        closed(9002);
+        PerDoc::closed(&st, 9002);
         assert!(!copy.exists());
     }
 

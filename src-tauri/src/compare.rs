@@ -18,8 +18,8 @@ const PRIORITY: edits_core::Priority = 2500;
 
 /// Comparisons running, by the newer document (more than one may run on a
 /// document); cancelling a document stops all of its runs.
-#[derive(Default)]
-pub struct CompareState(Mutex<HashMap<DocId, Vec<Arc<AtomicBool>>>>);
+#[derive(Clone, Default)]
+pub struct CompareState(Arc<Mutex<HashMap<DocId, Vec<Arc<AtomicBool>>>>>);
 
 impl CompareState {
     /// A new run on `doc`: its stop flag.
@@ -45,6 +45,12 @@ impl CompareState {
         for s in self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&doc).into_iter().flatten() {
             s.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+impl crate::docs::PerDoc for CompareState {
+    fn closed(&self, doc: DocId) {
+        self.cancel(doc);
     }
 }
 

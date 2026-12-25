@@ -8,6 +8,7 @@
   import { onDestroy, tick, untrack } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { t } from "./i18n.svelte";
+  import { fitRibbon } from "./ribbonfit";
   import type { Viewer } from "./viewer";
 
   export type InsertKind = "blank" | "images" | "pdf";
@@ -26,6 +27,7 @@
     onheader: (pages: number[]) => void;
     /** Leaves the grid, showing page `page`. */
     ondone: (page: number) => void;
+    onprint: () => void;
     /** The page to start at. */
     start: number;
   }
@@ -41,6 +43,7 @@
     onsplit,
     onheader,
     ondone,
+    onprint,
     start,
   }: Props = $props();
 
@@ -351,68 +354,130 @@
 </script>
 
 <div class="organize">
-  <div class="obar" role="toolbar" aria-label={t("org.label")}>
-    <button class="primary" onclick={() => ondone(focus)} title={t("org.doneTitle")}>{t("org.done")}</button>
-    <span class="sep"></span>
-    <button
-      onclick={() => rotate(-1)}
-      disabled={working}
-      title={t("org.rotateLeft")}
-      aria-label={t("org.rotateLeft")}
-    >
-      ⟲
-    </button>
-    <button
-      onclick={() => rotate(1)}
-      disabled={working}
-      title={t("org.rotateRight")}
-      aria-label={t("org.rotateRight")}
-    >
-      ⟳
-    </button>
-    <button onclick={duplicate} disabled={working} title={t("org.duplicateTitle")}>
-      {t("org.duplicate")}
-    </button>
-    <button onclick={remove} disabled={working || targets().length >= count} title={t("org.deleteTitle")}>
-      {t("org.delete")}
-    </button>
-    <span class="sep"></span>
-    <span class="menu">
-      <button
-        onclick={() => (insertOpen = !insertOpen)}
-        aria-expanded={insertOpen}
-        aria-haspopup="menu"
-        disabled={working}
-        title={t("org.insertTitle")}
-      >
-        {t("org.insert")}
-        <Icon name="chevron" size={14} />
-      </button>
-      {#if insertOpen}
-        <div class="menu-list" role="menu">
-          <button role="menuitem" onclick={() => insert("blank")}>{t("org.insertBlank")}</button>
-          <button role="menuitem" onclick={() => insert("images")}>{t("org.insertImages")}</button>
-          <button role="menuitem" onclick={() => insert("pdf")}>{t("org.insertPdf")}</button>
+  <!-- Laid out as the ribbon's command bar, which this view takes the place of. -->
+  <div class="oribbon">
+    <div class="obar ctxbar" use:fitRibbon role="toolbar" aria-label={t("org.label")}>
+      <div class="panel">
+        <div class="grp">
+          <div class="cmds">
+            <button class="primary" onclick={() => ondone(focus)} title={t("org.doneTitle")}>
+              {t("org.done")}
+            </button>
+          </div>
+          <span class="gname" aria-hidden="true">&nbsp;</span>
         </div>
-      {/if}
-    </span>
-    <button onclick={() => oncrop(targets())} disabled={working} title={t("org.cropTitle")}>
-      {t("org.crop")}
-    </button>
-    <button onclick={() => onheader(targets())} disabled={working} title={t("org.headerTitle")}>
-      {t("org.header")}
-    </button>
-    <span class="sep"></span>
-    <button onclick={() => onextract(targets())} disabled={working} title={t("org.extractTitle")}>
-      {t("org.extract")}
-    </button>
-    <button onclick={onsplit} disabled={working} title={t("org.splitTitle")}>{t("org.split")}</button>
-    <span class="grow"></span>
-    <span class="count" role="status">
-      {chosen.length
-        ? t("org.selected", { n: chosen.length, total: count })
-        : t("org.pages", { total: count })}
-    </span>
+        <span class="sep"></span>
+        <div class="grp" role="group" aria-label={t("grp.orgPages")}>
+          <div class="cmds">
+            <div class="stack">
+              <button
+                class="sm ic"
+                onclick={() => rotate(-1)}
+                disabled={working}
+                title={t("org.rotateLeft")}
+                aria-label={t("org.rotateLeft")}
+              >
+                <Icon name="rotateLeft" size={16} />
+              </button>
+              <button
+                class="sm ic"
+                onclick={() => rotate(1)}
+                disabled={working}
+                title={t("org.rotateRight")}
+                aria-label={t("org.rotateRight")}
+              >
+                <Icon name="rotateRight" size={16} />
+              </button>
+            </div>
+            <button class="big" onclick={duplicate} disabled={working} title={t("org.duplicateTitle")}>
+              <Icon name="copy" />{t("org.duplicate")}
+            </button>
+            <span class="sep"></span>
+            <button
+              class="big"
+              onclick={remove}
+              disabled={working || targets().length >= count}
+              title={t("org.deleteTitle")}
+            >
+              <Icon name="delete" />{t("org.delete")}
+            </button>
+          </div>
+          <span class="gname" aria-hidden="true">{t("grp.orgPages")}</span>
+        </div>
+        <span class="sep"></span>
+        <div class="grp" role="group" aria-label={t("grp.orgChange")}>
+          <div class="cmds">
+            <span class="menu">
+              <button
+                class="big"
+                onclick={() => (insertOpen = !insertOpen)}
+                aria-expanded={insertOpen}
+                aria-haspopup="menu"
+                disabled={working}
+                title={t("org.insertTitle")}
+              >
+                <Icon name="plus" />{t("org.insert")}
+                <Icon name="chevron" size={14} />
+              </button>
+              {#if insertOpen}
+                <div class="menu-list" role="menu">
+                  <button role="menuitem" onclick={() => insert("blank")}>{t("org.insertBlank")}</button>
+                  <button role="menuitem" onclick={() => insert("images")}>{t("org.insertImages")}</button>
+                  <button role="menuitem" onclick={() => insert("pdf")}>{t("org.insertPdf")}</button>
+                </div>
+              {/if}
+            </span>
+            <div class="stack">
+              <button
+                class="sm"
+                onclick={() => oncrop(targets())}
+                disabled={working}
+                title={t("org.cropTitle")}
+              >
+                <Icon name="fitPage" size={16} />{t("org.crop")}
+              </button>
+              <button
+                class="sm"
+                onclick={() => onheader(targets())}
+                disabled={working}
+                title={t("org.headerTitle")}
+              >
+                <Icon name="header" size={16} />{t("org.header")}
+              </button>
+            </div>
+          </div>
+          <span class="gname" aria-hidden="true">{t("grp.orgChange")}</span>
+        </div>
+        <span class="sep"></span>
+        <div class="grp" role="group" aria-label={t("grp.output")}>
+          <div class="cmds">
+            <div class="stack">
+              <button
+                class="sm"
+                onclick={() => onextract(targets())}
+                disabled={working}
+                title={t("org.extractTitle")}
+              >
+                <Icon name="exportPdf" size={16} />{t("org.extract")}
+              </button>
+              <button class="sm" onclick={onsplit} disabled={working} title={t("org.splitTitle")}>
+                <Icon name="twoPage" size={16} />{t("org.split")}
+              </button>
+            </div>
+            <button class="big" onclick={onprint} title={t("bar.printTitle")}>
+              <Icon name="print" />{t("bar.print")}
+            </button>
+          </div>
+          <span class="gname" aria-hidden="true">{t("grp.output")}</span>
+        </div>
+      </div>
+      <span class="grow"></span>
+      <span class="count" role="status">
+        {chosen.length
+          ? t("org.selected", { n: chosen.length, total: count })
+          : t("org.pages", { total: count })}
+      </span>
+    </div>
   </div>
   <div
     class="grid"
@@ -447,6 +512,7 @@
       >
         <div class="thumb" style:width="{b.w}px" style:height="{b.h}px">
           {#if urls.get(i)}<img src={urls.get(i)} alt="" draggable="false" />{/if}
+          {#if selected.has(i)}<span class="check"><Icon name="tick" size={14} /></span>{/if}
         </div>
         <span class="num">{i + 1}</span>
       </div>
@@ -463,20 +529,17 @@
     background: var(--canvas);
     z-index: 5;
   }
-  .obar {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 8px 8px;
+  .oribbon {
+    padding: 0 14px;
     background: var(--bar);
-    border-bottom: 1px solid var(--border);
-    flex-wrap: wrap;
+    border-bottom: 1px solid var(--edge);
   }
-  .sep {
-    width: 1px;
-    height: 20px;
-    background: var(--border);
-    margin: 0 4px;
+  .obar {
+    border-top: 0;
+  }
+  .obar .primary {
+    min-width: 72px;
+    min-height: 34px;
   }
   .grow {
     flex: 1;
@@ -510,18 +573,18 @@
   .menu-list button:hover {
     background: var(--control-hover);
   }
+  /* Columns share the width, so no strip is left empty on the right. */
   .grid {
     flex: 1;
     overflow: auto;
-    display: flex;
-    flex-wrap: wrap;
-    align-content: flex-start;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    align-content: start;
     gap: 8px;
     padding: 16px;
     outline: none;
   }
   .cell {
-    width: 170px;
     height: 190px;
     display: flex;
     flex-direction: column;
@@ -533,6 +596,9 @@
     border: 2px solid transparent;
     position: relative;
     cursor: default;
+  }
+  .cell:hover {
+    background: var(--hover);
   }
   .cell.selected {
     background: var(--selected);
@@ -557,9 +623,24 @@
     inset-inline-end: -7px;
   }
   .thumb {
+    position: relative;
     background: var(--paper);
     box-shadow: var(--page-elev);
     flex: none;
+  }
+  /* A chosen page's mark, on the thumbnail's top corner. */
+  .check {
+    position: absolute;
+    top: -8px;
+    inset-inline-end: -8px;
+    display: grid;
+    place-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--primary);
+    color: var(--primary-text);
+    box-shadow: 0 0 0 2px var(--canvas);
   }
   .thumb img {
     width: 100%;

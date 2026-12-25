@@ -23,7 +23,7 @@
     "shot": "look-2-settings-paper"
   },
   {
-    "eval": "[...document.querySelectorAll('.dialog button')].find(b => b.classList.contains('primary')).click()",
+    "eval": "document.querySelector('.dialog .actions button').click()",
     "wait": 300,
     "shot": "look-3-paper",
     "log": "[document.documentElement.dataset.theme, getComputedStyle(document.querySelector('.titlebar')).backgroundColor]"
@@ -40,7 +40,7 @@
     "wait": 200
   },
   {
-    "eval": "[...document.querySelectorAll('.dialog button')].find(b => b.classList.contains('primary')).click()",
+    "eval": "document.querySelector('.dialog .actions button').click()",
     "wait": 300,
     "shot": "look-4-paper-arabic",
     "log": "[document.documentElement.dir, getComputedStyle(document.querySelector('.tab.active'), '::before').insetInlineStart]"
@@ -57,7 +57,7 @@
     "wait": 200
   },
   {
-    "eval": "[...document.querySelectorAll('.dialog button')].find(b => b.classList.contains('primary')).click()",
+    "eval": "document.querySelector('.dialog .actions button').click()",
     "wait": 300,
     "shot": "look-5-graphite-arabic",
     "log": "document.documentElement.dataset.theme"

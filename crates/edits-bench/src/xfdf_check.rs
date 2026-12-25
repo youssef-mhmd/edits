@@ -10,34 +10,26 @@ use edits_edit::forms::{FieldKind, FieldValue};
 use edits_edit::{Annot, Kind, Session, blank_pdf};
 
 use crate::Res;
-use crate::check::{password_for, pdf_files, run_child};
+use crate::harness::{self, Verdict, corpus_files, password_for, pdf_files};
 
 pub fn run(dir: &Path) -> Res<bool> {
-    let files = pdf_files(dir)?;
-    if files.is_empty() {
-        return Err(format!("no PDF files under {}", dir.display()).into());
-    }
+    let files = corpus_files(dir)?;
 
     let synth_ok = check_comment_kinds_round_trip()? && check_forms_round_trip(dir)?;
 
-    let (mut bad, mut refused, mut with_comments, mut with_forms) = (0, 0, 0, 0);
-    for f in &files {
-        let (verdict, detail) = run_child(&["xfdf-file", f.to_str().unwrap_or_default()]);
-        match verdict.as_str() {
-            "REFUSED" => refused += 1,
-            "OK" => {
-                if detail.contains("comments=") && !detail.contains("comments=0 ") {
-                    with_comments += 1;
-                }
-                if detail.contains("fields=") && !detail.contains("fields=0") {
-                    with_forms += 1;
-                }
+    let (mut refused, mut with_comments, mut with_forms) = (0, 0, 0);
+    let bad = harness::each_isolated("xfdf", dir, &files, |verdict, r| match verdict {
+        Verdict::Refused => refused += 1,
+        Verdict::Ok => {
+            if r.get_usize("comments").is_some_and(|n| n > 0) {
+                with_comments += 1;
             }
-            _ => bad += 1,
+            if r.get_usize("fields").is_some_and(|n| n > 0) {
+                with_forms += 1;
+            }
         }
-        let name = f.strip_prefix(dir).unwrap_or(f).display();
-        println!("{verdict:<8} {name}  {detail}");
-    }
+        _ => {}
+    });
     println!(
         "\n{} files: {} with comments, {} with form fields, {} refused cleanly, {} failed/crashed/hung; round-trip gates: {}",
         files.len(),

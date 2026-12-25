@@ -24,7 +24,7 @@
     "log": "document.querySelector('.audit-panel .verdict')?.textContent?.trim()"
   },
   {
-    "eval": "document.querySelector('.audit-panel .bar button[title=\"Close redaction audit\"]')?.click()",
+    "eval": "document.querySelector('.sidebar .pclose[title=\"Close redaction audit\"]')?.click()",
     "wait": 200
   },
   {

@@ -19,7 +19,7 @@
 //! Glyph boxes are not line-height: in Arabic fonts a meem can be a quarter
 //! of the height of a tah. Baselines are what lines share.
 
-use unicode_bidi::{BidiInfo, Level};
+use edits_text::script::{MarkSet, is_mark, is_rtl, reading_permutation};
 
 /// A glyph from PDFium, in points from the page's top-left. `rect` is
 /// [left, top, right, bottom]; `None` for characters PDFium generated.
@@ -38,17 +38,6 @@ pub struct Glyph {
 pub struct Rebuilt {
     pub text: Vec<char>,
     pub source: Vec<Option<usize>>,
-}
-
-fn is_mark(c: char) -> bool {
-    // Combining marks used by Arabic, Persian, Urdu and Latin.
-    matches!(c as u32,
-        0x0300..=0x036F | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E4
-        | 0x06E7 | 0x06E8 | 0x06EA..=0x06ED | 0x08D3..=0x08FF | 0xFE20..=0xFE2F)
-}
-
-fn is_rtl(c: char) -> bool {
-    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
 }
 
 struct Cluster {
@@ -83,7 +72,9 @@ fn clusters(glyphs: &[Glyph]) -> Vec<Cluster> {
     let mut marks: Vec<usize> = Vec::new();
     for (i, g) in glyphs.iter().enumerate() {
         let Some(r) = g.rect else { continue }; // generated: spaces come back from gaps
-        if is_mark(g.c) {
+        // Not Indic signs: PDFium spreads /ActualText (a reph, a vowel sign
+        // drawn first) evenly over its box, so a virama's slot is not its ink.
+        if is_mark(g.c, MarkSet::NoIndic) {
             marks.push(i);
             continue;
         }
@@ -139,7 +130,7 @@ fn clusters(glyphs: &[Glyph]) -> Vec<Cluster> {
     // to, as a ligature's: put them back where the run around shows that.
     // With no neighbour to tell, a lam-alef reads lam first (alef then lam is
     // never one glyph).
-    let letters = |c: &Cluster| c.glyphs.iter().take_while(|&&g| !is_mark(glyphs[g].c)).count();
+    let letters = |c: &Cluster| c.glyphs.iter().take_while(|&&g| !is_mark(glyphs[g].c, MarkSet::NoIndic)).count();
     let mut flip = vec![false; out.len()];
     for k in 0..out.len() {
         let c = &out[k];
@@ -273,7 +264,7 @@ fn space_between(glyphs: &[Glyph], a: &Cluster, b: &Cluster) -> bool {
             }
             return gap > 0.1 * size;
         }
-        if between.iter().all(|c| is_mark(*c)) {
+        if between.iter().all(|c| is_mark(*c, MarkSet::NoIndic)) {
             return false;
         }
     }
@@ -326,38 +317,7 @@ fn logical_line(glyphs: &[Glyph], mut line: Vec<Cluster>, text: &mut Vec<char>, 
         }
         return;
     }
-    // The paragraph direction is the majority of strong characters, so an
-    // Arabic line with English words in it is right to left.
-    let rtl = joined.chars().filter(|c| is_rtl(*c) && c.is_alphabetic()).count();
-    let ltr = joined.chars().filter(|c| c.is_alphabetic() && !is_rtl(*c)).count();
-    let para = if rtl > ltr { Level::rtl() } else { Level::ltr() };
-    let info = BidiInfo::new(&joined, Some(para));
-    let mut levels = Vec::with_capacity(units.len());
-    let mut byte = 0;
-    for t in &unit_text {
-        levels.push(info.levels.get(byte).map(Level::number).unwrap_or(para.number()));
-        byte += t.len();
-    }
-    // Reverse runs from the highest level down to the lowest odd level (rule L2).
-    let mut order: Vec<usize> = (0..units.len()).collect();
-    let max = levels.iter().copied().max().unwrap_or(0);
-    let min_odd = levels.iter().copied().filter(|l| l % 2 == 1).min().unwrap_or(max + 1);
-    let mut level = max;
-    while level >= min_odd && level > 0 {
-        let mut i = 0;
-        while i < order.len() {
-            if levels[order[i]] >= level {
-                let start = i;
-                while i < order.len() && levels[order[i]] >= level {
-                    i += 1;
-                }
-                order[start..i].reverse();
-            } else {
-                i += 1;
-            }
-        }
-        level -= 1;
-    }
+    let (order, _) = reading_permutation(&unit_text);
     for u in order {
         push_unit(glyphs, &line, units[u], text, source);
     }

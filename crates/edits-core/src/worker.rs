@@ -17,9 +17,11 @@
 
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::{Arc, Mutex};
 
+use edits_edit::wire::{self, send_json, write_frame};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::docs::{Docs, Stamp, file_stamp, load_library};
@@ -63,31 +65,12 @@ pub(crate) fn stamp_wire(s: Option<Stamp>) -> Option<(u64, u64, u32)> {
     Some((len, d.as_secs(), d.subsec_nanos()))
 }
 
-fn write_frame(w: &mut impl Write, body: &[u8]) -> std::io::Result<()> {
-    w.write_all(&(body.len() as u32).to_le_bytes())?;
-    w.write_all(body)
-}
-
 fn read_frame(r: &mut impl Read) -> std::io::Result<Vec<u8>> {
-    let mut len = [0u8; 4];
-    r.read_exact(&mut len)?;
-    let len = u32::from_le_bytes(len) as usize;
-    if len > MAX_FRAME {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "frame too large"));
-    }
-    let mut body = vec![0u8; len];
-    r.read_exact(&mut body)?;
-    Ok(body)
+    wire::read_frame(r, MAX_FRAME)
 }
 
-fn send_json(w: &mut impl Write, v: &impl Serialize) -> std::io::Result<()> {
-    let body = serde_json::to_vec(v).map_err(std::io::Error::other)?;
-    write_frame(w, &body)
-}
-
-fn read_json<T: for<'de> Deserialize<'de>>(r: &mut impl Read) -> std::io::Result<T> {
-    let body = read_frame(r)?;
-    serde_json::from_slice(&body).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+fn read_json<T: DeserializeOwned>(r: &mut impl Read) -> std::io::Result<T> {
+    wire::read_json(r, MAX_FRAME)
 }
 
 /// If this process was started as a render worker, serves requests until
@@ -200,18 +183,9 @@ pub(crate) struct Worker {
 
 impl Worker {
     pub fn spawn(cmd: &WorkerCommand, pdfium_dir: Option<&Path>) -> std::io::Result<Self> {
-        let mut c = Command::new(&cmd.exe);
-        c.args(&cmd.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        if let Some(d) = pdfium_dir {
-            c.env(crate::library::PDFIUM_DIR_ENV, d);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            c.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = c.spawn()?;
+        let env: Vec<(&str, &std::ffi::OsStr)> =
+            pdfium_dir.map(|d| (crate::library::PDFIUM_DIR_ENV, d.as_os_str())).into_iter().collect();
+        let mut child = wire::spawn_piped(&cmd.exe, &cmd.args, &env)?;
         let input = BufWriter::new(child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?);
         let output = BufReader::new(child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?);
         Ok(Self { child: Arc::new(Mutex::new(child)), input, output, open: Default::default() })

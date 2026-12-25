@@ -59,7 +59,7 @@
     "log": "__viewer.currentPage()"
   },
   {
-    "eval": "window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'open-files', payload: ['D:/projects/edits/corpus/files/generated/arabic-mixed.pdf'] })",
+    "eval": "window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'open-files', payload: [window.__file.replace(/synthetic[\\\\/]navigation-60p\\.pdf$/, 'generated/arabic-mixed.pdf')] })",
     "wait": 1500,
     "log": "[...document.querySelectorAll('.tab .tab-name')].map(t => t.textContent + (t.parentElement.classList.contains('active') ? ' *' : ''))",
     "shot": "nav-5-two-tabs"

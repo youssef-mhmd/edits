@@ -3,6 +3,7 @@
 // Needs a release build (npx tauri build --no-bundle). The viewer is on window.__viewer.
 // steps: [{eval: "js"}, {key: "PageDown", ctrl?, shift?, code?, text?}, {click: "css selector"},
 //         {select: ["css", "value"]}, {wait: ms}, {shot: "name"}, {log: "js expr", expect?: value}]
+//        {relaunch: true}: ends the app as a crash would and starts it again on the same file and state folder.
 //        {mcp: [requests]}: an agent (`edits.exe --mcp`, started on first use) sends JSON-RPC requests;
 //        {mcpClose: true} ends it; {mcpLog: true, expect?: "text"} prints its replies (and checks one holds the text).
 // A failed `expect` ends the run with exit code 1.
@@ -20,43 +21,48 @@ const exe = fileURLToPath(new URL("../target/release/edits.exe", import.meta.url
 const stateDir = process.env.EDITS_STATE_DIR ?? mkdtempSync(`${tmpdir()}/edits-ui-test-`);
 // Its own agent pipe: never the user's app's.
 const agentPipe = `edits-agent-ui-${process.pid}`;
-const app = spawn(exe, pdf ? pdf.split("|") : [], {
-  env: {
-    ...process.env,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-    // Never hand off to, or save into, the user's own running app.
-    // UI_SINGLE_INSTANCE=1 keeps it on, to test second launches ({"launch": FILE} steps).
-    ...(process.env.UI_SINGLE_INSTANCE ? {} : { EDITS_NO_SINGLE_INSTANCE: "1" }),
-    EDITS_STATE_DIR: stateDir,
-    EDITS_AGENT_PIPE: agentPipe,
-    // Its own WebView2 browser: with the user's edits open, a shared one
-    // would ignore the debugging port.
-    WEBVIEW2_USER_DATA_FOLDER: `${stateDir}/webview`,
-  },
-  stdio: "ignore",
-});
+const appEnv = {
+  ...process.env,
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+  // Never hand off to, or save into, the user's own running app.
+  // UI_SINGLE_INSTANCE=1 keeps it on, to test second launches ({"launch": FILE} steps).
+  ...(process.env.UI_SINGLE_INSTANCE ? {} : { EDITS_NO_SINGLE_INSTANCE: "1" }),
+  EDITS_STATE_DIR: stateDir,
+  EDITS_AGENT_PIPE: agentPipe,
+  // Its own WebView2 browser: with the user's edits open, a shared one
+  // would ignore the debugging port.
+  WEBVIEW2_USER_DATA_FOLDER: `${stateDir}/webview`,
+};
+const launchApp = () => spawn(exe, pdf ? pdf.split("|") : [], { env: appEnv, stdio: "ignore" });
+let app = launchApp();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-let target;
-for (let i = 0; i < 100 && !target; i++) {
-  await sleep(100);
-  try {
-    const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-    target = list.find((t) => t.type === "page");
-  } catch {}
-}
-if (!target) throw new Error("no debug target");
-const ws = new WebSocket(target.webSocketDebuggerUrl);
-await new Promise((r) => (ws.onopen = r));
+let ws;
 let id = 0;
 const pending = new Map();
-ws.onmessage = (m) => {
-  const msg = JSON.parse(m.data);
-  if (msg.id && pending.has(msg.id)) {
-    pending.get(msg.id)(msg);
-    pending.delete(msg.id);
+/** Connects to the app's page, skipping `stale` (a page of an app ended before). */
+const connect = async (stale) => {
+  let target;
+  for (let i = 0; i < 100 && !target; i++) {
+    await sleep(100);
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+      target = list.find((t) => t.type === "page" && t.id !== stale);
+    } catch {}
   }
+  if (!target) throw new Error("no debug target");
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((r) => (ws.onopen = r));
+  ws.onmessage = (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg.id && pending.has(msg.id)) {
+      pending.get(msg.id)(msg);
+      pending.delete(msg.id);
+    }
+  };
+  return target.id;
 };
+let pageId = await connect();
 const send = (method, params = {}) =>
   new Promise((r) => {
     const n = ++id;
@@ -69,11 +75,19 @@ const evaluate = async (expression) => {
   return r.result?.result?.value;
 };
 
-await sleep(1500);
-// Scenarios that write files put them in the output folder.
-await evaluate(`window.__out = ${JSON.stringify(resolve(outDir).replaceAll("\\", "/"))}`);
-// The file opened, for scenarios that open a file beside it.
-if (pdf) await evaluate(`window.__file = ${JSON.stringify(resolve(pdf))}`);
+const repoDir = fileURLToPath(new URL("..", import.meta.url))
+  .replace(/[\\/]$/, "")
+  .replaceAll("\\", "/");
+const started = async () => {
+  await sleep(1500);
+  // Scenarios that write files put them in the output folder.
+  await evaluate(`window.__out = ${JSON.stringify(resolve(outDir).replaceAll("\\", "/"))}`);
+  // The file opened, for scenarios that open a file beside it.
+  if (pdf) await evaluate(`window.__file = ${JSON.stringify(resolve(pdf))}`);
+  // The repository, for scenarios that read tracked fixtures (brand pictures, tests/).
+  await evaluate(`window.__repo = ${JSON.stringify(repoDir)}`);
+};
+await started();
 let mcp = null;
 const mcpOut = [];
 let failed = false;
@@ -83,6 +97,25 @@ const check = (what, ok, got) => {
   failed = true;
 };
 for (const s of steps) {
+  if (s.relaunch) {
+    // As a crash: no close handler runs, so unsaved work stays in its recovery file.
+    ws.close();
+    const gone = new Promise((r) => app.once("exit", r));
+    app.kill();
+    await gone;
+    // Until its WebView2 browser has gone too (it holds the debugging port).
+    for (let i = 0; i < 100; i++) {
+      try {
+        await fetch(`http://127.0.0.1:${port}/json`);
+        await sleep(100);
+      } catch {
+        break;
+      }
+    }
+    app = launchApp();
+    pageId = await connect(pageId);
+    await started();
+  }
   if (s.mcp) {
     if (!mcp) {
       mcp = spawn(exe, ["--mcp"], { env: { ...process.env, EDITS_AGENT_PIPE: agentPipe } });

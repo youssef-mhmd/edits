@@ -24,20 +24,19 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 
 use serde::Serialize;
 
+use super::page_writer::{PageWriter, WrapStreams};
 use super::pages::{Out, page_dict};
-use super::{EditError, Session, deflate};
+use super::{EditError, Rewrite, Rewritten, Session, deflate};
 use crate::content::interp::{Matrix, apply, invert};
 use crate::content::lex;
 use crate::content::rewrite::rewrite_op;
 use crate::content::{Element, Glyph, StreamId, TextRun, page_content};
-use crate::pdf::copy::Security;
 use crate::pdf::file::decode;
 use crate::pdf::object::real;
-use crate::pdf::{Dict, Obj, PdfFile, Ref, Source, write};
+use crate::pdf::{Dict, Obj, PdfFile, Ref, Source};
 
 /// What applying the marks took out.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -66,22 +65,10 @@ impl Session {
     /// lies under the marks is gone from the file. The session starts again
     /// from the saved file (this cannot be undone).
     pub fn apply_redactions(&mut self, target: &Path) -> Result<Redacted, EditError> {
-        // A block open for typing is never written with its hole.
-        self.drop_live();
-        self.rebuild()?;
-        if self.status().dirty || self.pages_changed() {
-            self.save(target)?;
+        match self.rewrite_to(target, Rewrite::Redact)? {
+            Rewritten::Redacted(report) => Ok(report),
+            _ => unreachable!(),
         }
-        let (objects, report) = redact_objects(&self.base)?;
-        if report.marks == 0 {
-            return Err(EditError::Pages("there are no redaction marks to apply".into()));
-        }
-        let tail = Arc::new(write::update(&self.base, &objects));
-        self.write_whole_as(tail, target, &Security::Keep)?;
-        let password = self.password.clone();
-        *self = Session::open_with_password(target, &password)?;
-        self.layout_changed = true;
-        Ok(report)
     }
 }
 
@@ -194,7 +181,7 @@ struct StreamEdit {
 }
 
 /// The objects that apply every mark of `f`, and what they take out.
-fn redact_objects<S: Source>(f: &PdfFile<S>) -> Result<(Vec<(Ref, Obj)>, Redacted), EditError> {
+pub(super) fn redact_objects<S: Source>(f: &PdfFile<S>) -> Result<(Vec<(Ref, Obj)>, Redacted), EditError> {
     let pages = f.pages()?;
     let marks = marks_of(f, pages.len());
     let mut rep = Redacted {
@@ -203,18 +190,15 @@ fn redact_objects<S: Source>(f: &PdfFile<S>) -> Result<(Vec<(Ref, Obj)>, Redacte
         ..Default::default()
     };
     let mut out = Out { objects: Vec::new(), next: f.size };
+    let mut wrap = WrapStreams::default();
     let mut page_dicts: BTreeMap<u32, Dict> = BTreeMap::new();
     let mut widgets: HashSet<Ref> = HashSet::new();
-    let open = (!marks.is_empty()).then(|| {
-        let mut d = Dict::default();
-        d.set(b"EditsOpen", Obj::Bool(true));
-        out.add(Obj::Stream(d, b"q\n".to_vec()))
-    });
     for (&n, ms) in &marks {
-        let mut d = page_dict(f, pages[n as usize])?;
-        redact_page(f, n, &mut d, ms, &mut out, &mut rep)?;
+        let mut pw = PageWriter::from_base(f, pages[n as usize])?;
+        redact_page(f, n, &mut pw, ms, &mut out, &mut rep)?;
         // Annotations under the marks, and the marks themselves.
-        let annots: Vec<Obj> = d
+        let annots: Vec<Obj> = pw
+            .dict()
             .get(b"Annots")
             .and_then(|a| f.resolve(a).ok())
             .and_then(|a| a.as_array().map(<[Obj]>::to_vec))
@@ -249,16 +233,16 @@ fn redact_objects<S: Source>(f: &PdfFile<S>) -> Result<(Vec<(Ref, Obj)>, Redacte
             !a.as_ref().is_some_and(|r| gone.contains(&r)) && !parent.is_some_and(|p| gone.contains(&p))
         });
         if keep.is_empty() {
-            d.remove(b"Annots");
+            pw.dict_mut().remove(b"Annots");
         } else {
-            d.set(b"Annots", Obj::Array(keep));
+            pw.dict_mut().set(b"Annots", Obj::Array(keep));
         }
         // Page items as data, and a picture of the page as it was.
-        d.remove(b"PieceInfo");
-        d.remove(b"Thumb");
+        pw.dict_mut().remove(b"PieceInfo");
+        pw.dict_mut().remove(b"Thumb");
         // The marks filled, over everything.
         use std::fmt::Write as _;
-        let mut s = String::from("Q\nq\n");
+        let mut s = String::from("q\n");
         for m in ms {
             let [r, g, b] = m.fill;
             let _ = writeln!(
@@ -277,15 +261,8 @@ fn redact_objects<S: Source>(f: &PdfFile<S>) -> Result<(Vec<(Ref, Obj)>, Redacte
         let mut sd = Dict::default();
         sd.set(b"Filter", Obj::name("FlateDecode"));
         let cover = out.add(Obj::Stream(sd, deflate(s.as_bytes())));
-        let mut contents = vec![Obj::Ref(open.expect("marks"))];
-        match d.get(b"Contents") {
-            Some(Obj::Array(a)) => contents.extend(a.iter().cloned()),
-            Some(c @ Obj::Ref(_)) => contents.push(c.clone()),
-            _ => {}
-        }
-        contents.push(Obj::Ref(cover));
-        d.set(b"Contents", Obj::Array(contents));
-        page_dicts.insert(n, d);
+        pw.append_overlay(cover);
+        page_dicts.insert(n, pw.finish(&mut out, &mut wrap));
     }
     if !widgets.is_empty() {
         rep.fields = remove_fields(f, &pages, &widgets, &mut page_dicts, &mut out)?;
@@ -296,17 +273,17 @@ fn redact_objects<S: Source>(f: &PdfFile<S>) -> Result<(Vec<(Ref, Obj)>, Redacte
     Ok((out.objects, rep))
 }
 
-/// Takes what lies under `marks` out of page `n`'s content (dictionary `d`).
+/// Takes what lies under `marks` out of page `n`'s content.
 fn redact_page<S: Source>(
     f: &PdfFile<S>,
     n: u32,
-    d: &mut Dict,
+    pw: &mut PageWriter,
     marks: &[Mark],
     out: &mut Out,
     rep: &mut Redacted,
 ) -> Result<(), EditError> {
     let c = page_content(f, n)?;
-    let mut page_res = d.get(b"Resources").and_then(Obj::as_dict).cloned().unwrap_or_default();
+    let page_res = pw.dict().get(b"Resources").and_then(Obj::as_dict).cloned().unwrap_or_default();
     // Forms: their own resources (None: they use those of what draws them)
     // and what draws them, by name.
     let mut own_res: HashMap<Ref, Option<Dict>> = HashMap::new();
@@ -497,24 +474,14 @@ fn redact_page<S: Source>(
         sd.set(b"Filter", Obj::name("FlateDecode"));
         replaced.insert(*old, out.add(Obj::Stream(sd, deflate(&bytes))));
     }
-    if !replaced.is_empty() {
-        let mut contents: Vec<Obj> = match d.get(b"Contents") {
-            Some(Obj::Array(a)) => a.clone(),
-            Some(o @ Obj::Ref(_)) => vec![o.clone()],
-            _ => Vec::new(),
-        };
-        for o in &mut contents {
-            if let Some(r) = o.as_ref()
-                && let Some(new) = replaced.get(&r)
-            {
-                *o = Obj::Ref(*new);
+    pw.replace_streams(&replaced);
+    if let Some(names) = repl.get(&Owner::Page) {
+        for (name, r) in names {
+            match r {
+                Some(r) => pw.add_xobject(name.clone(), *r),
+                None => pw.remove_xobject(name.clone()),
             }
         }
-        d.set(b"Contents", Obj::Array(contents));
-    }
-    if let Some(names) = repl.get(&Owner::Page) {
-        page_res = with_names(&page_res, Some(names));
-        d.set(b"Resources", Obj::Dict(page_res));
     }
     Ok(())
 }
@@ -990,5 +957,47 @@ mod tests {
         let after = crate::forms::read_fields(&s.base).unwrap();
         assert!(after.iter().all(|f| f.name != first.name), "the field is gone");
         assert!(after.len() < n && !after.is_empty(), "the others stay");
+    }
+
+    #[test]
+    fn apply_redactions_does_not_write_unredacted_copy_on_no_marks() {
+        let src = b"BT /F1 12 Tf 72 700 Td (Secret) Tj ET";
+        let path = temp("redact-nomarks.pdf", &pdf_with(src, HELV));
+        let mut s = Session::open(&path).unwrap();
+        s.set_document_language("en").unwrap();
+        assert!(s.status().dirty);
+        let out = path.with_file_name("redact-nomarks-out.pdf");
+        assert!(!out.exists());
+        assert!(s.apply_redactions(&out).is_err());
+        assert!(!out.exists(), "unredacted file must never be created on failure");
+        assert!(s.status().dirty, "session state stays intact on failure");
+    }
+
+    #[test]
+    fn apply_redactions_preserves_existing_target_on_failure() {
+        let src = b"BT /F1 12 Tf 72 700 Td (Secret) Tj ET";
+        let path = temp("redact-sentinel.pdf", &pdf_with(src, HELV));
+        let mut s = Session::open(&path).unwrap();
+        s.set_document_language("en").unwrap();
+        let existing = path.with_file_name("redact-existing.pdf");
+        std::fs::write(&existing, b"sentinel").unwrap();
+        assert!(s.apply_redactions(&existing).is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"sentinel");
+    }
+
+    #[test]
+    fn apply_redactions_with_dirty_session_redacts_unsaved_marks_and_edits() {
+        let src = b"BT /F1 12 Tf 72 700 Td (Secret) Tj 228 0 Td (Public) Tj ET";
+        let path = temp("redact-dirty.pdf", &pdf_with(src, HELV));
+        let mut s = Session::open(&path).unwrap();
+        s.set_document_language("en").unwrap();
+        s.add(mark(0, [70.0, 690.0, 120.0, 715.0])).unwrap();
+        let out = path.with_file_name("redact-dirty-out.pdf");
+        let r = s.apply_redactions(&out).unwrap();
+        assert_eq!(r.marks, 1);
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(!bytes.windows(6).any(|w| w == b"Secret"));
+        assert!(text_of(&out).contains("Public"));
+        assert!(!s.status().dirty);
     }
 }

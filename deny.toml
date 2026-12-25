@@ -37,4 +37,11 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 # WordCraft, PdfCraft and craft-libs (M15–M18), pinned by rev in Cargo.toml.
-allow-git = ["https://github.com/storytold/wordcraft", "https://github.com/storytold/pdfcraft", "https://github.com/storytold/craft-libs"]
+# storytold's fork of winprint.rs (M26; winprint BSD-3-Clause, craft-winprint-gdi MIT OR Apache-2.0)
+# comes in through pdfcraft-print and craft-print, which pin it by rev.
+allow-git = [
+  "https://github.com/storytold/wordcraft",
+  "https://github.com/storytold/pdfcraft",
+  "https://github.com/storytold/craft-libs",
+  "https://github.com/storytold/winprint.rs",
+]

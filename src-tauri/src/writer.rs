@@ -244,12 +244,7 @@ pub async fn writer_picture_data(
 }
 
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
-    let tmp = edits_edit::temp_path_for(path);
-    std::fs::write(&tmp, data).map_err(|e| format!("could not write {}: {e}", path.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("could not write {}: {e}", path.display())
-    })
+    edits_edit::write_atomic(path, data).map_err(|e| format!("could not write {}: {e}", path.display()))
 }
 
 /// Saves the document (`.edoc`) to `path`.

@@ -7,9 +7,9 @@
 //! are slow to draw are rendered in parallel by worker processes
 //! ([`worker`]).
 
-mod annots;
 mod docs;
 mod engine;
+mod geom;
 mod library;
 mod nav;
 mod queue;
@@ -21,8 +21,9 @@ pub mod worker;
 
 pub use engine::{
     DEFAULT_MEMORY_LIMIT_MB, DocId, DocInfo, Engine, EngineError, HEAVY_RENDER_US, MAX_TILE_SIDE, PageHits, PageSize,
-    RenderSpec, Ticket, Tile, default_worker_count,
+    RenderSpec, Show, TextIndex, Ticket, Tile, default_worker_count,
 };
+pub use geom::PageMap;
 pub use library::{PDFIUM_DIR_ENV, find_pdfium_dir};
 pub use nav::{Link, OutlineItem, Target};
 pub use queue::Priority;

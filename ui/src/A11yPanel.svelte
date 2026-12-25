@@ -29,7 +29,6 @@
     onfixlang,
     onfixtitle,
     ongoto,
-    onclose,
   }: Props = $props();
 
   let langDraft = $state(lang() === "ar" ? "ar" : "en");
@@ -76,9 +75,6 @@
       {t("a11y.report")}
     </button>
     <span class="grow"></span>
-    <button type="button" onclick={onclose} title={t("a11y.closeTitle")}>
-      {t("a11y.close")}
-    </button>
   </div>
 
   {#if checking && !report}
@@ -215,7 +211,7 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 4px 8px;
+    padding: 4px 6px;
     border-bottom: 1px solid var(--border);
   }
   .bar button {
@@ -257,7 +253,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px 10px;
-    padding: 8px 10px;
+    padding: 8px 12px;
     border-bottom: 1px solid var(--line-soft);
     font-size: 12px;
   }
@@ -295,7 +291,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    padding: 7px 10px;
+    padding: 7px 12px;
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;

@@ -95,9 +95,8 @@ export function formTools(h: AgentHost): Record<string, Handler> {
       if (f.read_only) throw new AgentError(`${f.name} is read-only`);
       const value = valueFor(f, a.value);
       await h.scriptsReady(tab.id);
-      const c = (await h.edit(tab.id, (doc) => fieldCommit(doc, f.id, value))) as ScriptChanged;
+      const c = await h.edit(tab.id, (doc) => fieldCommit(doc, f.id, value));
       if (!c.ok) throw new AgentError(`${f.name}: ${c.message ?? "the form refused that value"}`);
-      h.afterHistory(tab.id);
       const mine = c.fields.find((x) => x.id[0] === f.id[0] && x.id[1] === f.id[1]);
       return {
         field: f.name,
@@ -113,14 +112,12 @@ export function formTools(h: AgentHost): Record<string, Handler> {
       const f = findField(all, a.field);
       if (f.kind !== "button") throw new AgentError(`${f.name} is not a push button with a script`);
       await h.scriptsReady(tab.id);
-      const c = (await h.edit(tab.id, (doc) => fieldButton(doc, f.id))) as ScriptChanged;
-      h.afterHistory(tab.id);
+      const c = await h.edit(tab.id, (doc) => fieldButton(doc, f.id));
       return { field: f.name, ...scriptAnswer(all, c, null), ...status(tab.id, c) };
     },
     flatten: async (a) => {
       const { tab } = viewerOf(h, a);
       const c = await h.edit(tab.id, (doc) => flattenDoc(doc));
-      h.afterHistory(tab.id);
       return status(tab.id, c);
     },
     sign: async (a) => {

@@ -12,6 +12,7 @@
 //! M8's.
 
 use super::{Element, PageContent, PathEl};
+use edits_text::script::{fold_presentation as letters, is_rtl};
 
 /// A glyph: its element (a text run) and its index in the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,17 +170,6 @@ fn median(v: &mut [f32]) -> f32 {
     v[v.len() / 2]
 }
 
-pub fn is_rtl(c: char) -> bool {
-    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
-}
-
-/// Combining marks used by Arabic, Persian, Urdu and Latin.
-pub fn is_mark(c: char) -> bool {
-    matches!(c as u32,
-        0x0300..=0x036F | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E4
-        | 0x06E7 | 0x06E8 | 0x06EA..=0x06ED | 0x08D3..=0x08FF | 0xFE20..=0xFE2F)
-}
-
 /// Letters drawn as several glyphs (a dotless body and its dots, as Noto
 /// Naskh draws them) take their text from the font program: the body gets
 /// the letter, the dots become parts of it. A letter's glyphs are drawn one
@@ -226,36 +216,6 @@ fn join_parts(glyphs: &mut [G]) {
     }
 }
 
-/// Arabic presentation forms as the letters they show: "ﻻ" is "لا", "ﺑ" is
-/// "ب". Other characters stay as they are.
-pub fn letters(s: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        // The initial and medial forms of Persian yeh and of heh
-        // doachashmee look just like Arabic yeh and heh; fonts give one glyph
-        // both codes, and a file's map may name either. Arabic is meant far
-        // more often (PDFium reads them so too).
-        match c as u32 {
-            0xFBFE | 0xFBFF => {
-                out.push('\u{064A}');
-                continue;
-            }
-            0xFBAC | 0xFBAD => {
-                out.push('\u{0647}');
-                continue;
-            }
-            _ => {}
-        }
-        if matches!(c as u32, 0xFB50..=0xFDFF | 0xFE70..=0xFEFF) {
-            out.extend(c.to_string().nfkc());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// A line's units in visual order (left to right) as reading order. Each
 /// unit keeps its own characters as they are (a ligature's letters, a
 /// letter and its marks); the units are turned round with the bidirectional
@@ -268,75 +228,23 @@ pub(crate) fn reading_order(units: &[String]) -> String {
 /// text as read, in reading order.
 pub(crate) fn reading_units(units: &[String]) -> Vec<(usize, String)> {
     let joined: String = units.concat();
-    if !joined.chars().any(is_rtl) {
+    if !joined.chars().any(edits_text::script::is_rtl) {
         return units.iter().cloned().enumerate().collect();
     }
-    let (order, levels) = reading_permutation(units);
+    let (order, levels) = edits_text::script::reading_permutation(units);
     // A bracket in a right-to-left run is drawn mirrored: what shows as
     // ")" is "(" in reading order (as pdf.js reads it).
     order
         .iter()
         .map(|&u| {
-            let t =
-                if levels[u] % 2 == 1 { units[u].chars().map(mirror).collect::<String>() } else { units[u].clone() };
+            let t = if levels[u] % 2 == 1 {
+                units[u].chars().map(edits_text::script::mirror).collect::<String>()
+            } else {
+                units[u].clone()
+            };
             (u, t)
         })
         .collect()
-}
-
-/// A bracket as it reads when drawn in a right-to-left run.
-pub(crate) fn mirror(c: char) -> char {
-    match c {
-        '(' => ')',
-        ')' => '(',
-        '[' => ']',
-        ']' => '[',
-        '{' => '}',
-        '}' => '{',
-        '<' => '>',
-        '>' => '<',
-        '\u{AB}' => '\u{BB}',
-        '\u{BB}' => '\u{AB}',
-        c => c,
-    }
-}
-
-/// `reading_order`'s steps: the units (in visual order) in reading order,
-/// as indexes, and each unit's bidi level.
-pub(crate) fn reading_permutation(units: &[String]) -> (Vec<usize>, Vec<u8>) {
-    use unicode_bidi::{BidiInfo, Level};
-    let joined: String = units.concat();
-    let rtl = joined.chars().filter(|c| is_rtl(*c) && c.is_alphabetic()).count();
-    let ltr = joined.chars().filter(|c| c.is_alphabetic() && !is_rtl(*c)).count();
-    let para = if rtl > ltr { Level::rtl() } else { Level::ltr() };
-    let info = BidiInfo::new(&joined, Some(para));
-    let mut levels = Vec::with_capacity(units.len());
-    let mut byte = 0;
-    for t in units {
-        levels.push(info.levels.get(byte).map(Level::number).unwrap_or(para.number()));
-        byte += t.len();
-    }
-    // Reverse runs from the highest level down to the lowest odd level (rule L2).
-    let mut order: Vec<usize> = (0..units.len()).collect();
-    let max = levels.iter().copied().max().unwrap_or(0);
-    let min_odd = levels.iter().copied().filter(|l| l % 2 == 1).min().unwrap_or(max + 1);
-    let mut level = max;
-    while level >= min_odd && level > 0 {
-        let mut i = 0;
-        while i < order.len() {
-            if levels[order[i]] >= level {
-                let start = i;
-                while i < order.len() && levels[order[i]] >= level {
-                    i += 1;
-                }
-                order[start..i].reverse();
-            } else {
-                i += 1;
-            }
-        }
-        level -= 1;
-    }
-    (order, levels)
 }
 
 /// Groups a page's text into lines and paragraphs.
@@ -505,7 +413,13 @@ fn main_font(content: &PageContent, line: &Line) -> String {
 /// within about an em whose glyphs they overlap.
 fn marks_join(mut clusters: Vec<Vec<G>>) -> Vec<Vec<G>> {
     // Marks, and parts of letters drawn apart (dots), with nothing else.
-    let only_marks = |c: &[G]| c.iter().all(|g| g.part || !g.text.is_empty() && g.text.chars().all(is_mark));
+    let only_marks = |c: &[G]| {
+        c.iter().all(|g| {
+            g.part
+                || !g.text.is_empty()
+                    && g.text.chars().all(|ch| edits_text::script::is_mark(ch, edits_text::script::MarkSet::All))
+        })
+    };
     let base = |c: &[G]| median(&mut c.iter().map(|g| g.b).collect::<Vec<_>>());
     let span = |c: &[G]| {
         c.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), g| (lo.min(g.t), hi.max(g.t + g.adv.max(0.0))))
@@ -675,9 +589,13 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
     if rtl_line {
         glyphs.sort_by(|a, b| (a.t + a.adv).total_cmp(&(b.t + b.adv)));
     }
+    // A glyph with almost no advance (or less, under a negative Tc: Word
+    // draws a space and the full stop on one spot after "2026") still has
+    // its ink there, as gaps below take it.
     let on_letter = |g: &G| {
         glyphs.iter().any(|o| {
-            !blank(&o.text) && !o.text.is_empty() && g.t >= o.t - 0.05 * o.size && g.t < o.t + o.adv - 0.05 * o.size
+            let adv = if o.adv < 0.05 * o.size { 0.3 * o.size } else { o.adv };
+            !blank(&o.text) && !o.text.is_empty() && g.t >= o.t - 0.05 * o.size && g.t < o.t + adv - 0.05 * o.size
         })
     };
     let mut prev_symbol = false;
@@ -707,6 +625,12 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
             // (/ActualText) ends where its last glyph does.
             parts.push(k);
             part_end = part_end.max(g.t + g.adv);
+            // A part drawn on from the ink before it (a vowel sign drawn
+            // before its consonant, inside the word) leaves no gap; one
+            // after a gap starts a word, and the gap stays.
+            if g.t - end <= SPACE_GAP * g.size {
+                end = end.max(g.t + g.adv);
+            }
             continue;
         }
         if rtl_line && blank(&g.text) && on_letter(g) {
@@ -714,7 +638,8 @@ fn make_line(mut glyphs: Vec<G>, dir: [f32; 2], invisible: bool) -> Line {
         }
         let gap = g.t - end;
         let space = blank(&g.text);
-        let mark = !g.text.is_empty() && g.text.chars().all(is_mark);
+        let mark = !g.text.is_empty()
+            && g.text.chars().all(|ch| edits_text::script::is_mark(ch, edits_text::script::MarkSet::All));
         // Next to punctuation and symbols producers leave wider gaps
         // (Word before "٪" in Arabic text).
         let symbol = |t: &str| !t.is_empty() && !t.chars().any(char::is_alphanumeric);

@@ -13,7 +13,7 @@ use edits_edit::Session;
 use edits_edit::model::{Annot, Kind};
 
 use crate::Res;
-use crate::check::{password_for, pdf_files};
+use crate::harness::{password_for, pdf_files};
 
 /// The band marked, page fractions: left, top, right, bottom.
 const BAND: [f32; 4] = [0.1, 0.35, 0.9, 0.55];
@@ -52,15 +52,15 @@ pub fn run(dir: &Path) -> Res<bool> {
     for path in pdf_files(dir)? {
         let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
         let pw = password_for(&path);
-        let fuzzed = name.contains("fuzz");
+        let fuzzed = crate::harness::is_fuzzed(&path);
         let Ok(info) = engine.open(&path, pw.clone()) else { continue };
         let n = info.page_count;
         let before = chars(&engine, info.doc, 0);
         let second = (n > 1).then(|| sorted(&chars(&engine, info.doc, 1)));
-        let rect = engine.to_user_space(info.doc, 0, vec![[BAND[0], BAND[1]], [BAND[2], BAND[3]]]);
+        let map = engine.page_map(info.doc, 0);
         engine.close(info.doc);
-        let Ok(p) = rect else { continue };
-        let rect = [p[0][0].min(p[1][0]), p[0][1].min(p[1][1]), p[0][0].max(p[1][0]), p[0][1].max(p[1][1])];
+        let Ok(map) = map else { continue };
+        let rect = map.rect_to_user(BAND);
         let session = Session::open_with_password(&path, pw.as_deref().unwrap_or(""));
         let Some(mut s) = session.ok().filter(|s| s.page_count().ok() == Some(n) && n > 0) else { continue };
         checked += 1;

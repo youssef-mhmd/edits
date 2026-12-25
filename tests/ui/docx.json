@@ -3,26 +3,58 @@
     "eval": "window.__inv = (cmd, args) => __TAURI_INTERNALS__.invoke(cmd, { doc: __viewer.info.doc, ...args }); window.__r = {}; window.__text = async () => (await __inv('page_text', { page: 0 })).text;",
     "wait": 2500,
     "log": "[document.querySelector('.tab-name')?.textContent, __viewer.pageCount, !!__viewer.editor]",
-    "expect": ["hello", 1, false]
+    "expect": [
+      "hello",
+      1,
+      false
+    ]
   },
   {
     "eval": "(async () => { __r.t = await __text(); })()",
     "wait": 500,
     "log": "[__r.t.includes('Term report'), __r.t.includes('كتب هذا التقرير لاختبارات البرنامج.'), __r.t.includes('العلوم')]",
-    "expect": [true, true, true],
+    "expect": [
+      true,
+      true,
+      true
+    ],
     "shot": "docx-1-open"
   },
   {
     "eval": "[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Pen' || b.title === 'Pen' || b.textContent.trim() === 'Pen').click()",
     "wait": 400,
     "log": "[__viewer.tool, document.querySelector('.toast.notice')?.textContent?.includes('Word document')]",
-    "expect": ["select", true]
+    "expect": [
+      "select",
+      true
+    ]
+  },
+  {
+    "eval": "window.__refused = [\"Protect with a password, or take protection away\", \"Take out everything under the redaction marks, and save\", \"Title, author and other details of this document\", \"Remove metadata, attached files, scripts and comments\", \"Make the file smaller\", \"Compare this file with an older version\"].map((title) => { const b = [...document.querySelectorAll('button')].find((x) => x.title === title); if (!b) return 'missing: ' + title; b.click(); return 'ok'; });",
+    "wait": 1200,
+    "log": "[__refused, !!document.querySelector('[role=dialog]'), document.querySelector('.toast.notice')?.textContent?.includes('Word document')]",
+    "expect": [
+      [
+        "ok",
+        "ok",
+        "ok",
+        "ok",
+        "ok",
+        "ok"
+      ],
+      false,
+      true
+    ]
   },
   {
     "eval": "(async () => { __r.set = await __inv('docx_set', { id: '0', text: 'Changed title' }); })()",
     "wait": 1500,
     "log": "[__r.set.status.dirty, __r.set.status.can_undo, __r.set.info.page_count]",
-    "expect": [true, true, 1]
+    "expect": [
+      true,
+      true,
+      1
+    ]
   },
   {
     "key": "z",
@@ -31,19 +63,28 @@
     "vk": 90,
     "wait": 1500,
     "log": "[!!document.querySelector('.tab .dirty'), __viewer.pageCount]",
-    "expect": [false, 1]
+    "expect": [
+      false,
+      1
+    ]
   },
   {
     "eval": "(async () => { __r.t2 = await __text(); })()",
     "wait": 500,
     "log": "[__r.t2.includes('Term report'), __r.t2.includes('Changed title')]",
-    "expect": [true, false]
+    "expect": [
+      true,
+      false
+    ]
   },
   {
     "eval": "(async () => { __r.pdf = await __inv('docx_save', { path: __out + '/hello.pdf', pdf: true }); })()",
     "wait": 800,
     "log": "[__r.pdf.dirty, __r.pdf.path.endsWith('hello.docx')]",
-    "expect": [false, true]
+    "expect": [
+      false,
+      true
+    ]
   },
   {
     "eval": "(async () => { __r.st = await __TAURI_INTERNALS__.invoke('agent_file_exists', { path: __out + '/hello.pdf' }).catch((e) => String(e)); })()",

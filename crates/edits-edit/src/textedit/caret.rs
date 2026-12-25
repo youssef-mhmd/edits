@@ -37,12 +37,15 @@ pub struct Caret {
     pub lines: Vec<CaretLine>,
 }
 
-/// A cluster of a set line: its byte range in the line's text and its edges.
+/// A cluster of a set line: its byte range in the edit's text and its
+/// edges. A hyphen a break added has `start == end` (at the line's end)
+/// and `hyphen` set.
 struct Stop {
     start: usize,
     end: usize,
     x0: f32,
     x1: f32,
+    hyphen: bool,
 }
 
 /// A glyph of a line drawn as the file has it: its text, its left and
@@ -70,40 +73,34 @@ pub(crate) fn caret_with(set: &SetBlock, e: &TextEdit, kept: &[Option<Vec<KeptGl
     let info = BidiInfo::new(text, Some(if rtl { Level::rtl() } else { Level::ltr() }));
     let base_level = if rtl { 1 } else { 0 };
     let level_at = |b: usize| info.levels.get(b).map_or(base_level, |l| l.number());
-    // UTF-16 offset at each byte boundary.
+    // UTF-16 offset at each byte (inside a character, its start's).
     let mut u16_at = vec![0u32; text.len() + 1];
     let mut u = 0u32;
     for (i, c) in text.char_indices() {
-        u16_at[i] = u;
+        u16_at[i..i + c.len_utf8()].fill(u);
         u += c.len_utf16() as u32;
     }
     u16_at[text.len()] = u;
-    let mut lines: Vec<(String, Vec<Stop>, f32)> = match &set.lines {
-        SetLines::Own(lines) => lines.iter().enumerate().map(|(k, l)| own_stops(l, k, set, e)).collect(),
+    let mut lines: Vec<(std::ops::Range<usize>, Vec<Stop>, f32)> = match &set.lines {
+        SetLines::Own { lines, .. } => lines.iter().enumerate().map(|(k, l)| own_stops(l, k, set, e)).collect(),
         SetLines::Installed(lay) => lay.lines.iter().map(|l| installed_stops(l, lay, set)).collect(),
     };
     for (k, glyphs) in kept.iter().enumerate() {
         if let (Some(glyphs), Some(line)) = (glyphs, lines.get_mut(k))
-            && let Some((stops, x)) = kept_stops(&line.0, &line.1, glyphs, rtl)
+            && let Some((stops, x)) = kept_stops(text, &line.1, glyphs, rtl)
         {
             line.1 = stops;
             line.2 = x;
         }
     }
     let size = e.style.size;
-    let mut at = 0;
     let mut out = Vec::with_capacity(lines.len());
-    for (k, (line_text, stops, x)) in lines.into_iter().enumerate() {
-        let map = if line_text.is_empty() {
-            vec![empty_line_at(text, at, k)]
-        } else {
-            find(text, at, &line_text).unwrap_or_else(|| vec![at; line_text.len() + 1])
-        };
-        let to = |b: usize| map[b.min(map.len() - 1)];
+    for (k, (range, stops, x)) in lines.into_iter().enumerate() {
         let mut clusters = Vec::with_capacity(stops.len());
         for s in stops {
-            let (ts, te) = (to(s.start), to(s.end));
-            let parts = if te > ts { edits_text::clusters(&text[ts..te]) } else { Vec::new() };
+            let ts = s.start.min(text.len());
+            let te = s.end.clamp(ts, text.len());
+            let parts = text.get(ts..te).map_or(Vec::new(), edits_text::clusters);
             if parts.len() <= 1 {
                 clusters.push([u16_at[ts] as f32, u16_at[te] as f32, s.x0, s.x1, level_at(ts) as f32]);
                 continue;
@@ -125,8 +122,8 @@ pub(crate) fn caret_with(set: &SetBlock, e: &TextEdit, kept: &[Option<Vec<KeptGl
             }
         }
         visual_order(&mut clusters);
-        let (start, end) = (map[0], map[map.len() - 1]);
-        at = end;
+        let start = range.start.min(text.len());
+        let end = range.end.clamp(start, text.len());
         let baseline = set.baselines.get(k).copied().unwrap_or(e.style.baseline);
         out.push(CaretLine {
             top: baseline + 0.8 * size,
@@ -138,22 +135,6 @@ pub(crate) fn caret_with(set: &SetBlock, e: &TextEdit, kept: &[Option<Vec<KeptGl
         });
     }
     Caret { rtl, lines: out }
-}
-
-/// Where an empty line `k` starts, the line before it ending at byte `at`
-/// of `text`: after the whitespace up to and including the next break.
-fn empty_line_at(text: &str, at: usize, k: usize) -> usize {
-    if k == 0 {
-        return at;
-    }
-    let mut b = at;
-    for c in text[at..].chars().take_while(|c| c.is_whitespace()) {
-        b += c.len_utf8();
-        if c == '\n' {
-            break;
-        }
-    }
-    b
 }
 
 /// Clusters sorted left to right (see [`order`]).
@@ -170,72 +151,15 @@ fn order(a: &[f32; 5], b: &[f32; 5]) -> std::cmp::Ordering {
     a[2].total_cmp(&b[2]).then(odd(a).cmp(&odd(b))).then(signed(a).total_cmp(&signed(b)))
 }
 
-/// Where the line text `line` is in `text`, searching forward from byte
-/// `from` over whitespace only: the byte of `text` at each byte boundary
-/// of `line`. A run of whitespace matches any run of whitespace; a hyphen
-/// at the line's end that `text` does not have (a break added it) matches
-/// nothing.
-pub(crate) fn find(text: &str, from: usize, line: &str) -> Option<Vec<usize>> {
-    let last = line.trim_end().len();
-    let mut q = from;
-    loop {
-        if let Some(map) = match_at(text, q, line, last) {
-            return Some(map);
-        }
-        let c = text[q..].chars().next().filter(|c| c.is_whitespace())?;
-        q += c.len_utf8();
-    }
-}
-
-/// `line` matched at byte `q` of `text` (see [`find`]); `last` is where
-/// the line's trailing whitespace starts.
-fn match_at(text: &str, q: usize, line: &str, last: usize) -> Option<Vec<usize>> {
-    let ws_end = |s: &str, from: usize| from + s[from..].len() - s[from..].trim_start().len();
-    // Bytes inside a character map with its start; only boundaries matter.
-    let mut map = vec![q; line.len() + 1];
-    let mut t = q;
-    let mut l = 0;
-    while l < line.len() {
-        let c = line[l..].chars().next()?;
-        if c.is_whitespace() {
-            let (le, te) = (ws_end(line, l), ws_end(text, t));
-            if te == t {
-                return None;
-            }
-            // One character for one; the last takes the rest of the text's run.
-            let mut tt = t;
-            for (p, ch) in line[l..le].char_indices() {
-                map[l + p..l + p + ch.len_utf8()].fill(tt.min(te));
-                tt += text[tt.min(te)..te].chars().next().map_or(0, char::len_utf8);
-            }
-            l = le;
-            t = te;
-            continue;
-        }
-        if text[t..].starts_with(c) {
-            map[l..l + c.len_utf8()].fill(t);
-            t += c.len_utf8();
-        } else if c == '-' && l + 1 == last {
-            // A hyphen a break added.
-            map[l] = t;
-        } else {
-            return None;
-        }
-        l += c.len_utf8();
-    }
-    map[line.len()] = t;
-    Some(map)
-}
-
-/// The stops of a set line (text `line`, stops `stops`) moved onto the
-/// file's own glyphs that draw it, and the line's start. The glyphs are put
+/// The stops of a set line (stops `stops` into the edit's text `text`)
+/// moved onto the file's own glyphs that draw it, and the line's start. The glyphs are put
 /// in reading order (marks on their letter, presentation forms as letters)
 /// and matched letter by letter with the line's text; a glyph that draws
 /// several letters (a ligature) is shared evenly, as `caret_of` shares
 /// one. Spaces fill the gaps between their neighbours. None when the
 /// letters do not match (the set line's stops then stay).
-fn kept_stops(line: &str, stops: &[Stop], glyphs: &[KeptGlyph], rtl: bool) -> Option<(Vec<Stop>, f32)> {
-    use crate::content::layout::{is_mark, letters, mirror, reading_permutation};
+fn kept_stops(text: &str, stops: &[Stop], glyphs: &[KeptGlyph], rtl: bool) -> Option<(Vec<Stop>, f32)> {
+    use edits_text::script::{MarkSet, fold_presentation as letters, is_mark, mirror, reading_permutation};
     // Units in visual order: a glyph and the marks drawn on it.
     let mut sorted: Vec<&KeptGlyph> = glyphs.iter().filter(|g| !g.text.trim().is_empty()).collect();
     sorted.sort_by(|a, b| a.mid.total_cmp(&b.mid));
@@ -243,7 +167,7 @@ fn kept_stops(line: &str, stops: &[Stop], glyphs: &[KeptGlyph], rtl: bool) -> Op
     let mut marks: Vec<&KeptGlyph> = Vec::new();
     for g in sorted {
         let t = letters(&g.text);
-        if t.chars().all(is_mark) {
+        if t.chars().all(|c| is_mark(c, MarkSet::All)) {
             marks.push(g);
         } else {
             units.push((t, g.x0.min(g.x1), g.x0.max(g.x1)));
@@ -270,7 +194,8 @@ fn kept_stops(line: &str, stops: &[Stop], glyphs: &[KeptGlyph], rtl: bool) -> Op
     let mut sharing: Vec<Vec<usize>> = vec![Vec::new(); units.len()];
     for (i, s) in stops.iter().enumerate() {
         let mut us: Vec<usize> = Vec::new();
-        for c in letters(line.get(s.start..s.end)?).chars().filter(|c| !c.is_whitespace()) {
+        let drawn = if s.hyphen { "-".to_string() } else { letters(text.get(s.start..s.end)?) };
+        for c in drawn.chars().filter(|c| !c.is_whitespace()) {
             let &(have, u) = logical.get(pos)?;
             if have != c {
                 return None;
@@ -328,7 +253,7 @@ fn kept_stops(line: &str, stops: &[Stop], glyphs: &[KeptGlyph], rtl: bool) -> Op
         .zip(out)
         .map(|(s, e)| {
             let (x0, x1) = e.unwrap_or((s.x0, s.x1));
-            Stop { start: s.start, end: s.end, x0, x1 }
+            Stop { start: s.start, end: s.end, x0, x1, hyphen: s.hyphen }
         })
         .collect();
     let x =
@@ -336,31 +261,10 @@ fn kept_stops(line: &str, stops: &[Stop], glyphs: &[KeptGlyph], rtl: bool) -> Op
     Some((moved, x))
 }
 
-/// The stops of a line set in the file's own font (line `k`), its text and its start.
-fn own_stops(line: &OwnLine, k: usize, set: &SetBlock, e: &TextEdit) -> (String, Vec<Stop>, f32) {
-    let mut stops = Vec::new();
-    let mut at = 0;
-    for (j, (wx, word)) in line.words.iter().enumerate() {
-        if j > 0 {
-            // The space before the word: where the line put it in visual
-            // order, else between the two words, whichever side each is on.
-            let (px, prev) = &line.words[j - 1];
-            let (x0, x1) = match line.spaces.get(j - 1).copied().flatten() {
-                Some((sx, w)) => (sx, sx + w),
-                None if px <= wx => (px + prev.width, *wx),
-                None => (wx + word.width, *px),
-            };
-            stops.push(Stop { start: at, end: at + 1, x0, x1 });
-            at += 1;
-        }
-        stops.extend(word_stops(word).into_iter().map(|(b0, b1, x0, x1)| Stop {
-            start: at + b0,
-            end: at + b1,
-            x0: wx + x0,
-            x1: wx + x1,
-        }));
-        at += word.text.len();
-    }
+/// The stops of a line set in the file's own font (line `k`), its bytes
+/// in the edit's text and its start.
+fn own_stops(line: &OwnLine, k: usize, set: &SetBlock, e: &TextEdit) -> (std::ops::Range<usize>, Vec<Stop>, f32) {
+    let stops = own_line_stops(line);
     // Where the line starts: its first word's left edge, or right edge
     // when it reads right to left (words are in logical order).
     let x = match line.words.first() {
@@ -376,7 +280,86 @@ fn own_stops(line: &OwnLine, k: usize, set: &SetBlock, e: &TextEdit) -> (String,
             }
         }
     };
-    (line.text.clone(), stops, x)
+    (line.range.clone(), stops, x)
+}
+
+/// The stops of a line set in the file's own font, in logical order.
+fn own_line_stops(line: &OwnLine) -> Vec<Stop> {
+    let mut stops = Vec::new();
+    for (j, (wx, word)) in line.words.iter().enumerate() {
+        // A word cut in two (`OwnWord::glued`) has no space inside it.
+        if j > 0 && !line.words[j - 1].1.glued {
+            // The space before the word: where the line put it in visual
+            // order, else between the two words, whichever side each is on.
+            let (px, prev) = &line.words[j - 1];
+            let (x0, x1) = match line.spaces.get(j - 1).copied().flatten() {
+                Some((sx, w)) => (sx, sx + w),
+                None if px <= wx => (px + prev.width, *wx),
+                None => (wx + word.width, *px),
+            };
+            stops.push(Stop { start: prev.range.end, end: word.range.start, x0, x1, hyphen: false });
+        }
+        // A byte of the word's text as one of the edit's: a hyphen the
+        // break added is at the word's end.
+        let len = word.range.len();
+        let at = |b: usize| word.range.start + b.min(len);
+        stops.extend(word_stops(word).into_iter().map(|(b0, b1, x0, x1)| Stop {
+            start: at(b0),
+            end: at(b1),
+            x0: wx + x0,
+            x1: wx + x1,
+            hyphen: word.synthetic_hyphen && b0 >= len,
+        }));
+    }
+    stops
+}
+
+/// The underlined pieces of line `k` of `set` as set: each look's index
+/// into `set.looks` and its left and right edges, user space. Clusters in
+/// one underlined look next to each other on the line (spaces between them
+/// included) make one piece; whitespace at a piece's ends is left out, so a
+/// line's trailing space is not underlined. A hyphen a break added takes
+/// the look of the letter before it.
+pub(crate) fn underlines(set: &SetBlock, k: usize) -> Vec<(usize, f32, f32)> {
+    if !set.spans.iter().any(|s| s.look.underline) {
+        return Vec::new();
+    }
+    let mut stops = match &set.lines {
+        SetLines::Own { lines, .. } => lines.get(k).map(own_line_stops),
+        SetLines::Installed(lay) => lay.lines.get(k).map(|l| installed_stops(l, lay, set).1),
+    }
+    .unwrap_or_default();
+    stops.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let text = set.text.as_str();
+    // The look of byte `b`: underlined or not, and its index.
+    let look_at = |b: usize| -> Option<usize> {
+        let span = set.spans.iter().find(|s| s.end > b).or(set.spans.last())?;
+        span.look.underline.then(|| set.looks.iter().position(|l| *l == span.look).unwrap_or(0))
+    };
+    let mut out = Vec::new();
+    let mut cur: Option<(usize, f32, f32)> = None;
+    for s in stops {
+        let at = if s.start < s.end { s.start } else { s.start.saturating_sub(1) };
+        let look = look_at(at);
+        let blank = s.start < s.end && text.get(s.start..s.end).is_some_and(|t| t.trim().is_empty());
+        match (&mut cur, look) {
+            (Some(c), Some(l)) if c.0 == l => {
+                if !blank {
+                    c.1 = c.1.min(s.x0);
+                    c.2 = c.2.max(s.x1);
+                }
+            }
+            _ => {
+                out.extend(cur.take());
+                if let (Some(l), false) = (look, blank) {
+                    cur = Some((l, s.x0, s.x1));
+                }
+            }
+        }
+    }
+    out.extend(cur);
+    out.retain(|(_, a, b)| b > a);
+    out
 }
 
 /// The clusters of own word `word`, in logical order: byte range and left
@@ -404,8 +387,12 @@ fn word_stops(word: &OwnWord) -> Vec<(usize, usize, f32, f32)> {
 }
 
 /// The stops of a line set in installed faces (placed as
-/// `edits_text::pdf_text_fonts` places it), its text in logical order and its start.
-fn installed_stops(line: &edits_text::Line, lay: &edits_text::Layout, set: &SetBlock) -> (String, Vec<Stop>, f32) {
+/// `edits_text::pdf_text_fonts` places it), its bytes in the edit's text and its start.
+fn installed_stops(
+    line: &edits_text::Line,
+    lay: &edits_text::Layout,
+    set: &SetBlock,
+) -> (std::ops::Range<usize>, Vec<Stop>, f32) {
     let stretch = lay.space_stretch(line, set.width);
     let x0 = if stretch > 0.0 {
         set.x + if line.rtl || !line.first { 0.0 } else { lay.indent }
@@ -429,14 +416,19 @@ fn installed_stops(line: &edits_text::Line, lay: &edits_text::Layout, set: &SetB
         s.1 = s.1.min(left);
         s.2 = s.2.max(left + adv);
     }
-    let mut text = String::new();
+    let end = line.range.end;
     let mut stops = Vec::with_capacity(spans.len());
-    for (t, a, b) in spans.into_values() {
-        stops.push(Stop { start: text.len(), end: text.len() + t.len(), x0: a, x1: b });
-        text.push_str(&t);
+    for (c, (t, a, b)) in spans {
+        // Past the line's bytes: a hyphen a break added.
+        let stop = if c >= end {
+            Stop { start: end, end, x0: a, x1: b, hyphen: true }
+        } else {
+            Stop { start: c, end: (c + t.len()).min(end), x0: a, x1: b, hyphen: false }
+        };
+        stops.push(stop);
     }
     let x = if line.glyphs.is_empty() || !line.rtl { x0 } else { x0 + line.width + spaces * stretch };
-    (text, stops, x)
+    (line.range.clone(), stops, x)
 }
 
 #[cfg(test)]
@@ -463,7 +455,7 @@ mod tests {
         let s = crate::Session::open(&path).unwrap();
         let p = s.paragraphs(0).unwrap().remove(0);
         let (e, set) = s.block_for(0, &p.id, text, patch, tweak);
-        let own = matches!(set.lines, SetLines::Own(_));
+        let own = matches!(set.lines, SetLines::Own { .. });
         let caret = caret_of(&set, &e);
         (e, caret, own)
     }
@@ -549,34 +541,75 @@ mod tests {
         assert!((line.x - e.style.x).abs() < 0.01, "{line:?} at {}", e.style.x);
     }
 
-    #[test]
-    fn lines_are_found_in_the_text() {
-        // A hyphen a break added matches nothing.
-        let map = find("well learning it", 0, "well learn-").unwrap();
-        assert_eq!((map[0], map[10], map[11]), (0, 10, 10));
-        // A run of whitespace matches any run.
-        let map = find("a  b\nc", 0, "a b").unwrap();
-        assert_eq!((map[1], map[2], map[3]), (1, 3, 4));
-        assert_eq!(find("a  b\nc", 4, "c").unwrap(), vec![5, 6]);
+    const HYPHENED: &[u8] = b"BT /F1 10 Tf 12 TL 72 700 Td (simplifying no-) Tj T* (tations here) Tj ET";
+
+    /// The two-line hyphenated paragraph given `text` (then `tweak`): the
+    /// edit and its block.
+    fn hyphened(name: &str, text: &str, tweak: impl FnOnce(&mut TextEdit)) -> (TextEdit, SetBlock) {
+        let path = temp(&format!("{name}.pdf"), &pdf_with(HYPHENED, HELV));
+        let s = crate::Session::open(&path).unwrap();
+        let p = s.paragraphs(0).unwrap().remove(0);
+        assert_eq!(p.text, "simplifying notations here");
+        s.block_for(0, &p.id, text, None, tweak)
     }
 
     #[test]
-    fn an_empty_line_starts_after_its_break() {
-        assert_eq!(empty_line_at("a \n\nb", 1, 1), 3);
-        assert_eq!(empty_line_at("a\n\n\nb", 2, 2), 3);
-        assert_eq!(empty_line_at("", 0, 0), 0);
-        // The trailing space of the first paragraph is not a line's.
+    fn line_ranges_handle_spaces_empty_lines_and_hyphens() {
+        // A run of spaces fills the gap between its words, a stop per space.
+        let (_, caret, own) = caret_for("caret-spaces", "a  b\nc", None, |_| {});
+        assert!(own);
+        let l0 = &caret.lines[0];
+        assert_eq!((l0.start, l0.end), (0, 4), "{caret:?}");
+        let ranges: Vec<(f32, f32)> = l0.clusters.iter().map(|c| (c[0], c[1])).collect();
+        assert_eq!(ranges, vec![(0.0, 1.0), (1.0, 2.0), (2.0, 3.0), (3.0, 4.0)], "{l0:?}");
+        assert!((l0.clusters[1][3] - l0.clusters[2][2]).abs() < 0.01, "{l0:?}");
+        assert_eq!((caret.lines[1].start, caret.lines[1].end), (5, 6), "{caret:?}");
+        // An empty line starts after its break; the trailing space of the
+        // first paragraph is not a line's.
         let (_, caret, own) = caret_for("caret-empty-line", "a \n\nb", None, |_| {});
         assert!(own);
         let starts: Vec<u32> = caret.lines.iter().map(|l| l.start).collect();
         assert_eq!(starts, vec![0, 3, 4], "{caret:?}");
+        // A hyphen a break added: a stop of its own at the line's end, on both paths.
+        for (name, installed) in [("caret-hyphen-own", false), ("caret-hyphen-installed", true)] {
+            let (e, set) = hyphened(name, "simplifying notations there", |e| {
+                if installed {
+                    e.style.own = None;
+                }
+            });
+            assert_eq!(matches!(set.lines, SetLines::Installed(_)), installed, "{name}");
+            let caret = caret_of(&set, &e);
+            assert_eq!(caret.lines.len(), 2, "{name}: {caret:?}");
+            let (l0, l1) = (&caret.lines[0], &caret.lines[1]);
+            assert_eq!((l0.start, l0.end, l1.start, l1.end), (0, 14, 14, 27), "{name}: {caret:?}");
+            let hyphen: Vec<&[f32; 5]> = l0.clusters.iter().filter(|c| c[0] == 14.0).collect();
+            assert_eq!(hyphen.len(), 1, "{name}: {l0:?}");
+            assert_eq!(hyphen[0][1], 14.0, "{name}: the hyphen has no text");
+            assert!(l1.clusters.iter().all(|c| c[0] >= 14.0), "{name}: {l1:?}");
+        }
     }
 
     #[test]
-    fn a_line_is_found_only_after_whitespace() {
-        assert_eq!(find("  ab", 0, "ab").unwrap(), vec![2, 3, 4]);
-        // A later copy of the text is not the line.
-        assert!(find("xb ab", 0, "ab").is_none());
+    fn kept_line_with_break_hyphen_matches_stops() {
+        let (e, set) = hyphened("caret-hyphen-kept", "simplifying notations there", |_| {});
+        let set_caret = caret_of(&set, &e);
+        // The first line drawn with the file's glyphs, 5 pt right of where it is set.
+        let glyphs: Vec<KeptGlyph> = set_caret.lines[0]
+            .clusters
+            .iter()
+            .map(|c| {
+                let (a, b) = (c[0] as usize, c[1] as usize);
+                let text = if a == b { "-".to_string() } else { e.text[a..b].to_string() };
+                KeptGlyph { text, x0: c[2] + 5.0, x1: c[3] + 5.0, mid: (c[2] + c[3]) / 2.0 + 5.0 }
+            })
+            .collect();
+        let caret = caret_with(&set, &e, &[Some(glyphs), None]);
+        let (was, now) = (&set_caret.lines[0], &caret.lines[0]);
+        assert_eq!(was.clusters.len(), now.clusters.len());
+        for (a, b) in was.clusters.iter().zip(&now.clusters) {
+            assert_eq!((a[0], a[1]), (b[0], b[1]));
+            assert!((b[2] - a[2] - 5.0).abs() < 0.01, "moved onto the file's glyphs: {was:?} {now:?}");
+        }
     }
 
     #[test]
@@ -641,7 +674,7 @@ mod tests {
                 e.style.own = None;
             }
         });
-        let own = matches!(set.lines, SetLines::Own(_));
+        let own = matches!(set.lines, SetLines::Own { .. });
         let words = if own {
             crate::session::own_lines(&set)
                 .iter()

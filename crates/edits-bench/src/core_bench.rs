@@ -319,7 +319,7 @@ pub fn search(file: &Path, query: &str) -> Res<bool> {
 /// Reading order is fragile; this catches regressions. `edits-bench text-check`
 pub fn text_check(expected_dir: &Path, corpus: &Path) -> Res<bool> {
     let engine = Engine::start()?;
-    let pdfs = crate::check::pdf_files(corpus)?;
+    let pdfs = crate::harness::pdf_files(corpus)?;
     let mut ok = true;
     let mut entries: Vec<_> = std::fs::read_dir(expected_dir)?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
     entries.sort();
@@ -371,7 +371,9 @@ pub fn save(file: &Path) -> Res<bool> {
     let mut edit_ms = Vec::new();
     for round in 0..5 {
         let y = 0.1 + round as f32 * 0.05;
-        let c = engine.to_user_space(info.doc, 0, vec![[0.1, y], [0.6, y], [0.1, y + 0.03], [0.6, y + 0.03]])?;
+        let map = engine.page_map(info.doc, 0)?;
+        let c: Vec<[f32; 2]> =
+            [[0.1, y], [0.6, y], [0.1, y + 0.03], [0.6, y + 0.03]].into_iter().map(|p| map.to_user(p)).collect();
         let mut a = Annot::new(0, Kind::Highlight);
         a.quads = vec![[c[0][0], c[0][1], c[1][0], c[1][1], c[2][0], c[2][1], c[3][0], c[3][1]]];
         a.fit_rect();
@@ -532,7 +534,7 @@ pub fn fields(path: &Path) -> Res<bool> {
 /// Prints object `num` of a file as edits' reader sees it (decrypted).
 pub fn object(path: &Path, num: u32) -> Res<bool> {
     use edits_edit::pdf::{FileSource, Obj, PdfFile};
-    let pw = crate::check::password_for(path).unwrap_or_default();
+    let pw = crate::harness::password_for(path).unwrap_or_default();
     let f = PdfFile::open_with_password(FileSource::open(path)?, pw.as_bytes())?;
     match f.get((num, 0))? {
         Obj::Stream(d, data) => {

@@ -69,8 +69,33 @@ fn default_quality() -> u8 {
 }
 
 /// Runs in progress, by document; set to stop one.
-#[derive(Default)]
-pub struct ExportState(Mutex<HashMap<DocId, Arc<AtomicBool>>>);
+#[derive(Clone, Default)]
+pub struct ExportState(Arc<Mutex<HashMap<DocId, Arc<AtomicBool>>>>);
+
+impl ExportState {
+    /// Stops the document's export, if one is running.
+    pub fn cancel(&self, doc: DocId) {
+        if let Some(stop) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&doc) {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+impl ExportState {
+    /// An export running on `doc`: its stop flag.
+    pub fn track(&self, doc: DocId) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(doc, stop.clone());
+        stop
+    }
+}
+
+impl crate::docs::PerDoc for ExportState {
+    fn closed(&self, doc: DocId) {
+        self.cancel(doc);
+    }
+}
 
 #[derive(Clone, Serialize)]
 struct Progress {
@@ -88,7 +113,7 @@ pub struct Exported {
 }
 
 /// The file for page `i` of `n`: `dir/stem-007.png`.
-fn page_file(dir: &Path, stem: &str, i: u32, n: u32, ext: &str) -> PathBuf {
+pub(crate) fn page_file(dir: &Path, stem: &str, i: u32, n: u32, ext: &str) -> PathBuf {
     let width = n.to_string().len().max(1);
     dir.join(format!("{stem}-{:0width$}.{ext}", i + 1))
 }
@@ -142,8 +167,25 @@ pub async fn export_doc(
     stem: String,
     options: ExportOptions,
 ) -> Result<Exported, String> {
+    let events = app.clone();
+    run_export(&app, doc, target, stem, options, move |done, total| {
+        let _ = events.emit("export-progress", Progress { doc, done, total });
+    })
+    .await
+}
+
+/// [`export_doc`] for the reader and agents: `on_progress` hears pages done
+/// and the total. `ExportState` can stop it (`export_cancel`, a close).
+pub(crate) async fn run_export(
+    app: &tauri::AppHandle,
+    doc: DocId,
+    target: String,
+    stem: String,
+    options: ExportOptions,
+    on_progress: impl Fn(u32, u32) + Send + 'static,
+) -> Result<Exported, String> {
     // Never pictures or text of a page with a paragraph's hole in it.
-    let _reading = crate::textedit::begin_reading(&app, doc).await?;
+    let _reading = crate::textedit::begin_reading(app, doc).await?;
     let stop = Arc::new(AtomicBool::new(false));
     app.state::<ExportState>().0.lock().unwrap_or_else(|e| e.into_inner()).insert(doc, stop.clone());
     let app2 = app.clone();
@@ -157,9 +199,7 @@ pub async fn export_doc(
             options.pages.iter().copied().filter(|p| *p < info.page_count).collect()
         };
         let total = pages.len() as u32;
-        let progress = |done: u32| {
-            let _ = app2.emit("export-progress", Progress { doc, done, total });
-        };
+        let progress = |done: u32| on_progress(done, total);
         let target = PathBuf::from(&target);
         let mut files = Vec::new();
         if let Some((fmt, ext)) = options.format.craft_format() {
@@ -243,14 +283,24 @@ pub async fn export_doc(
 /// Stops the document's export, if one is running.
 #[tauri::command]
 pub fn export_cancel(state: tauri::State<'_, ExportState>, doc: DocId) {
-    if let Some(stop) = state.0.lock().unwrap_or_else(|e| e.into_inner()).get(&doc) {
-        stop.store(true, Ordering::Relaxed);
-    }
+    state.cancel(doc);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docs::PerDoc;
+
+    #[test]
+    fn export_state_per_doc_closed_sets_stop_flag() {
+        let st = ExportState::default();
+        let (a, b) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        st.0.lock().unwrap().insert(1, a.clone());
+        st.0.lock().unwrap().insert(2, b.clone());
+        PerDoc::closed(&st, 1);
+        assert!(a.load(Ordering::Relaxed));
+        assert!(!b.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn names_and_sizes() {

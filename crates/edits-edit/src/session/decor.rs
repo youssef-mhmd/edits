@@ -173,7 +173,7 @@ pub(super) fn lay_out(decors: &[(usize, &Decor)], frame: Frame, index: usize, to
 /// operators of its parts (plain first, then one per watermark).
 pub(super) fn content(p: &PageText, mut ops: impl Iterator<Item = String>) -> Vec<u8> {
     let (w, h) = p.frame.shown();
-    let mut s = String::from("Q\nq\n");
+    let mut s = String::from("q\n");
     s += &cm(p.frame.matrix());
     s += &ops.next().unwrap_or_default();
     for (_, angle, k) in &p.marks {

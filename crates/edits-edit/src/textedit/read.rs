@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use super::fonts::installed::{arabic_family, arabic_family_words, family_for, family_without_arabic};
 use super::spans::{LookPaint, RunLook, Span, from_chars, look_of_style};
-use crate::content::layout::{Align, GlyphRef, Layout, Line, is_mark};
+use crate::content::layout::{Align, GlyphRef, Layout, Line};
 use crate::content::{Element, PageContent, Paint, StreamId, TextRun};
 use crate::session::{OrigLine, ParaLine, ParaStyle, Paragraph, span_views};
+use edits_text::script::{MarkSet, is_mark};
 
 /// A font as paragraphs tell them apart: its name, bold and italic.
 type FontKey = (String, bool, bool);
@@ -223,7 +224,7 @@ impl<'a> LookReader<'a> {
         // A short word at the line's size may have every letter moved by
         // shaping: it is raised only when it is also smaller than the line,
         // as super- and subscripts are.
-        let letters = joined.iter().filter(|(t, ..)| t.chars().any(|c| joins(c) && !is_mark(c))).count();
+        let letters = joined.iter().filter(|(t, ..)| t.chars().any(|c| joins(c) && !is_mark(c, MarkSet::All))).count();
         if letters < MIN_RAISED_LETTERS && joined.iter().all(|(.., size)| *size >= 0.9 * line.size) {
             return 0.0;
         }
@@ -246,6 +247,7 @@ impl<'a> LookReader<'a> {
             paint: look_paint(&run.paint),
             rise,
             h_scale: milli(run.state.h_scale as f32, 1.0),
+            underline: false,
             file: None,
         }
         .read_as_file()
@@ -261,7 +263,10 @@ impl<'a> LookReader<'a> {
             let letter = u.glyphs.iter().copied().find(|&j| {
                 let Some(r) = line.glyphs.get(j) else { return false };
                 matches!(self.c.elements.get(r.el), Some(Element::Text(run))
-                    if run.glyphs.get(r.g).is_some_and(|g| !g.part && !(g.text.chars().all(is_mark) && !g.text.is_empty())))
+                    if run
+                        .glyphs
+                        .get(r.g)
+                        .is_some_and(|g| !g.part && !(g.text.chars().all(|c| is_mark(c, MarkSet::All)) && !g.text.is_empty())))
             });
             let drawn = letter.or(u.glyphs.first().copied()).or(u.space);
             let Some(k) = drawn.and_then(|j| self.glyph(line, j)) else { continue };

@@ -32,16 +32,17 @@
 use std::path::{Path, PathBuf};
 
 use edits_core::Engine;
-use edits_edit::content::layout::{Layout, Line, Unit, is_mark, layout, letters};
+use edits_edit::content::layout::{Layout, Line, Unit, layout};
 use edits_edit::content::{Element, PageContent, StreamId, page_content};
 use edits_edit::pdf::{FileSource, PdfFile, Ref};
 use edits_edit::session::Paragraph;
 use edits_edit::{Session, is_edit_font};
-use unicode_normalization::UnicodeNormalization;
+use edits_text::script::{MarkSet, is_arabic_letter, is_mark};
 
 use crate::Res;
-use crate::check::{password_for, pdf_files};
+use crate::harness::{password_for, pdf_files};
 use crate::text_type::{sentence, typing_point};
+use crate::textcmp::{exact, first_diff, open_pdf as read, squash};
 
 /// Pages read per file; long files are sampled evenly.
 const MAX_PAGES: u32 = 10;
@@ -65,12 +66,6 @@ const DEFAULTS: [(&str, bool); 8] = [
     ("generated/arabic-mixed.pdf", true),
     ("real", false),
 ];
-
-/// A letter of the Arabic script (not a digit or a mark).
-fn is_arabic_letter(c: char) -> bool {
-    c.is_alphabetic()
-        && matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
-}
 
 /// The words of `text` (between white space) that hold an Arabic letter:
 /// Latin words and numbers are left out.
@@ -133,7 +128,7 @@ fn glyphs_of(c: &PageContent, line: &Line, u: &Unit, out: &mut Vec<WordGlyph>) {
             edit: is_edit_font(&run.font_key),
             code: g.code,
             x: g.x,
-            mark: g.part || (!g.text.is_empty() && g.text.chars().all(is_mark)),
+            mark: g.part || (!g.text.is_empty() && g.text.chars().all(|c| is_mark(c, MarkSet::All))),
         });
     }
 }
@@ -177,14 +172,6 @@ fn paragraph_at(lay: &Layout, bbox: [f32; 4]) -> Option<Vec<usize>> {
         .map(|(_, p)| p.lines.clone())
 }
 
-/// Where `got` first differs from `want` (both as `exact` gives them), as a short note.
-fn first_diff(got: &str, want: &str) -> String {
-    let (g, w): (Vec<char>, Vec<char>) = (got.chars().collect(), want.chars().collect());
-    let at = g.iter().zip(&w).take_while(|(a, b)| a == b).count();
-    let cut = |v: &[char]| v[at.saturating_sub(6).min(v.len())..(at + 10).min(v.len())].iter().collect::<String>();
-    format!("at letter {at} of {}: read {} / set {}", w.len(), cut(&g), cut(&w))
-}
-
 /// The paragraph's text with the sentence typed in at the typing point, and
 /// the index of the first typed word among the new text's words. A space is
 /// added after the sentence when a word follows, or the two would join.
@@ -193,18 +180,6 @@ fn insertion(text: &str, typed: &str) -> (String, usize) {
     let glue = text[at..].chars().next().is_some_and(|c| !c.is_whitespace());
     let new = format!("{}{}{}{}", &text[..at], typed, if glue { " " } else { "" }, &text[at..]);
     (new, text[..at].split_whitespace().count())
-}
-
-/// Text as the edits round trip compares it: presentation forms as letters,
-/// runs of white space as one space. Nothing else is folded: marks keep their
-/// order and words keep their spaces.
-fn exact(s: &str) -> String {
-    letters(s).split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Text as PDFium's is compared: presentation forms as letters, no white space.
-fn squash(s: &str) -> String {
-    letters(s).nfkc().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// One paragraph's results.
@@ -240,11 +215,6 @@ struct Ctx<'a> {
     pw: &'a str,
     before: &'a PdfFile<FileSource>,
     tmp: &'a Path,
-}
-
-fn read(path: &Path, pw: &str) -> Res<PdfFile<FileSource>> {
-    let f = FileSource::open(path).map_err(|e| e.to_string())?;
-    Ok(PdfFile::open_with_password(f, pw.as_bytes()).map_err(|e| e.to_string())?)
 }
 
 fn measure(cx: &Ctx, page: u32, p: &Paragraph) -> Res<Row> {
@@ -441,7 +411,7 @@ impl Total {
 }
 
 pub fn run(args: &[PathBuf]) -> Res<bool> {
-    let corpus = Path::new(crate::DEFAULT_CORPUS);
+    let corpus = Path::new(crate::harness::CORPUS);
     let targets: Vec<(PathBuf, bool)> = if args.is_empty() {
         DEFAULTS.iter().map(|(p, g)| (corpus.join(p), *g)).collect()
     } else {
@@ -454,7 +424,7 @@ pub fn run(args: &[PathBuf]) -> Res<bool> {
         let files = if target.is_dir() { pdf_files(target)? } else { vec![target.clone()] };
         for path in files {
             let name = path.strip_prefix(corpus).unwrap_or(&path).display().to_string().replace('\\', "/");
-            if name.starts_with("fuzzed") {
+            if crate::harness::is_fuzzed(&path) {
                 continue;
             }
             let mut total = Total::default();

@@ -1,5 +1,5 @@
 //! A paragraph's text in pieces, each with the look of the run that drew
-//! it (font, size, colour, rise, horizontal scale). Spans end at byte
+//! it (font, size, colour, rise, horizontal scale, underline). Spans end at byte
 //! offsets into the paragraph's text; on every wire offsets are UTF-16 code
 //! units, converted only here (`utf16_to_byte`, `byte_to_utf16`).
 
@@ -44,6 +44,9 @@ pub struct RunLook {
     /// Horizontal scaling (Tz / 100).
     #[serde(default = "one")]
     pub h_scale: f32,
+    /// Underlined: a filled rule under the run, drawn in its colour.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub underline: bool,
     /// The face and colour the file drew the look in (None for looks not
     /// read from the file). Kept through every patch: a look patched back
     /// to them takes the file's font and paint again.
@@ -140,6 +143,7 @@ pub(crate) fn look_of_style(s: &ParaStyle) -> RunLook {
         paint: None,
         rise: 0.0,
         h_scale: 1.0,
+        underline: false,
         file: None,
     }
     .read_as_file()
@@ -253,7 +257,7 @@ pub(crate) fn follow_at(
 /// face drops the own font (it cannot draw another face), a colour drops
 /// the file's paint, a size sets the size, and a script sets size and rise
 /// from the block's main size. A face or colour patched back to the file's
-/// takes the file's font or paint again.
+/// takes the file's font or paint again. An underline changes nothing else.
 pub(crate) fn patch_look(look: &RunLook, patch: &StylePatch, main: f32) -> RunLook {
     let mut l = look.clone();
     if let Some(f) = &patch.family
@@ -296,6 +300,9 @@ pub(crate) fn patch_look(look: &RunLook, patch: &StylePatch, main: f32) -> RunLo
         && size.is_finite()
     {
         l.size = r3(size.clamp(1.0, 400.0));
+    }
+    if let Some(u) = patch.underline {
+        l.underline = u;
     }
     let (size, rise) = match patch.script.as_deref() {
         Some("super") => (Some(0.65 * main), Some(0.35 * main)),
@@ -573,6 +580,7 @@ pub(crate) mod tests {
             paint: None,
             rise: 0.0,
             h_scale: 1.0,
+            underline: false,
             file: None,
         }
     }
@@ -689,6 +697,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn underline_changes_only_the_underline() {
+        let r = look(false);
+        let on = StylePatch { underline: Some(true), ..Default::default() };
+        let out = format("hello world", &[sp(11, false)], 6..11, &on, 12.0);
+        assert_eq!(ends(&out), [(6, false), (11, false)]);
+        assert!(!out[0].look.underline && out[1].look.underline);
+        assert_eq!(out[1].look.own, r.own, "the own font still draws it");
+        assert_eq!(RunLook { underline: false, ..out[1].look.clone() }, r);
+        let off = StylePatch { underline: Some(false), ..Default::default() };
+        let back = format("hello world", &out, 0..11, &off, 12.0);
+        assert_eq!(ends(&back), [(11, false)], "merged again");
+        // Not written when off, so older data reads the same.
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("underline"), "{json}");
+        let read: RunLook = serde_json::from_str(&serde_json::to_string(&out[1].look).unwrap()).unwrap();
+        assert!(read.underline);
+    }
+
+    #[test]
     fn check_holds_after_every_operation() {
         let mut seed = 12345u64;
         let mut rnd = move |n: usize| {
@@ -715,10 +742,11 @@ pub(crate) mod tests {
             } else {
                 let a = utf16_to_byte(&text, rnd(20) as u32);
                 let b = utf16_to_byte(&text, rnd(20) as u32);
-                let patch = match rnd(4) {
+                let patch = match rnd(5) {
                     0 => StylePatch { bold: Some(rnd(2) == 0), ..Default::default() },
                     1 => StylePatch { color: Some([1.0, 0.0, 0.0]), ..Default::default() },
                     2 => StylePatch { script: Some("super".into()), ..Default::default() },
+                    3 => StylePatch { underline: Some(rnd(2) == 0), ..Default::default() },
                     _ => StylePatch { size: Some(10.0 + rnd(5) as f32), ..Default::default() },
                 };
                 spans = format(&text, &spans, a.min(b)..a.max(b), &patch, 12.0);
@@ -741,6 +769,7 @@ pub(crate) mod tests {
             paint: None,
             rise: 0.0,
             h_scale: 1.0,
+            underline: false,
             file: None,
         };
         let s = |end| Span { end, look: look.clone() };

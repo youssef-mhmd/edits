@@ -7,31 +7,13 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use edits_core::DocId;
-use edits_core::snippet::{Affine, affine_from, apply, crop_fit};
+use edits_core::snippet::crop_fit;
 use edits_edit::{Caret, LiveStep, SpanView, StylePatch, Substitution};
 use serde::Serialize;
 use tauri::Manager;
 
-use crate::edit::{Changed, changed, with_session};
-
-/// The open block's page and its map from user space to page fractions,
-/// per document. Cleared whenever the session has no block open.
-#[derive(Default)]
-pub struct LiveAffine(Mutex<HashMap<DocId, (u32, Affine)>>);
-
-impl LiveAffine {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, (u32, Affine)>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn get(&self, doc: DocId) -> Option<(u32, Affine)> {
-        self.lock().get(&doc).copied()
-    }
-
-    pub fn forget(&self, doc: DocId) {
-        self.lock().remove(&doc);
-    }
-}
+use crate::edit::{Changed, mutate, mutate_with_engine, show_effect, with_session};
+use crate::error::CmdError;
 
 /// Engine readers that must never see a live block's hole (export, the
 /// agent's reading tools), counted per document. A block does not open
@@ -88,31 +70,20 @@ impl Drop for Reading {
 
 /// Starts an engine read of `doc` that must not see a hole: refused while a
 /// paragraph is open for typing. Keep the guard until the read is done.
-pub fn reading(app: &tauri::AppHandle, doc: DocId) -> Result<Reading, String> {
+pub fn reading(app: &tauri::AppHandle, doc: DocId) -> Result<Reading, CmdError> {
     let edits = app.state::<crate::edit::EditState>();
     let readers = app.state::<Readers>();
-    edits.with_live(doc, |live| readers.begin(doc, live))?;
+    edits
+        .with_live(doc, |live| readers.begin(doc, live))
+        .map_err(|e| CmdError::coded(crate::error::ErrorCode::Busy, e))?;
     Ok(Reading { app: app.clone(), doc })
 }
 
 /// [`reading`] for async commands: the sessions' lock may be held a while
 /// (a save, a rebuild), so it is taken on a blocking thread.
-pub async fn begin_reading(app: &tauri::AppHandle, doc: DocId) -> Result<Reading, String> {
+pub async fn begin_reading(app: &tauri::AppHandle, doc: DocId) -> Result<Reading, CmdError> {
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || reading(&app, doc)).await.map_err(|e| e.to_string())?
-}
-
-/// A user-space rectangle (left, bottom, right, top) as page fractions
-/// (left, top, right, bottom) through `a`.
-fn to_fracs(a: &Affine, r: [f32; 4]) -> [f32; 4] {
-    let p = apply(a, [r[0], r[1]]);
-    let q = apply(a, [r[2], r[3]]);
-    rect_from_corners(p, q)
-}
-
-/// Left, top, right, bottom from two opposite corners in page fractions.
-fn rect_from_corners(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
-    [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+    tauri::async_runtime::spawn_blocking(move || reading(&app, doc)).await?
 }
 
 /// One line of a paragraph: its key (as for a split) and its box.
@@ -167,29 +138,27 @@ pub struct ParagraphView {
 
 /// The paragraphs on `page`.
 #[tauri::command]
-pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Result<Vec<ParagraphView>, String> {
+pub async fn paragraphs_page(app: tauri::AppHandle, doc: DocId, page: u32) -> Result<Vec<ParagraphView>, CmdError> {
     with_session(app, doc, move |engine, s| {
-        let paras = s.paragraphs(page).map_err(|e| e.to_string())?;
+        let paras = s.paragraphs(page)?;
+        if paras.is_empty() {
+            return Ok(Vec::new());
+        }
+        let map = engine.page_map(doc, page)?;
         let mut out = Vec::with_capacity(paras.len());
         for p in paras {
             let b = p.bbox;
-            let mut corners = vec![[b[0], b[1]], [b[2], b[3]], [p.style.x, b[1]], [p.style.x + p.style.indent, b[1]]];
-            corners.extend(p.lines.iter().flat_map(|l| [[l.bbox[0], l.bbox[1]], [l.bbox[2], l.bbox[3]]]));
-            let f = engine.to_fractions(doc, page, corners).map_err(|e| e.to_string())?;
-            let rect = rect_from_corners(f[0], f[1]);
-            let lines = p
-                .lines
-                .into_iter()
-                .zip(f[4..].chunks(2))
-                .map(|(l, c)| LineView { key: l.key, rect: rect_from_corners(c[0], c[1]) })
-                .collect();
+            let rect = map.rect_to_frac(b);
+            let f_indent0 = map.to_frac([p.style.x, b[1]]);
+            let f_indent1 = map.to_frac([p.style.x + p.style.indent, b[1]]);
+            let lines = p.lines.into_iter().map(|l| LineView { key: l.key, rect: map.rect_to_frac(l.bbox) }).collect();
             out.push(ParagraphView {
                 id: p.id,
                 text: p.text,
                 rect,
                 size: p.style.size,
                 spacing: p.style.spacing,
-                indent: (f[3][0] - f[2][0]).abs(),
+                indent: (f_indent1[0] - f_indent0[0]).abs(),
                 align: p.style.align,
                 color: p.style.color,
                 family: p.style.family,
@@ -224,20 +193,14 @@ pub async fn scan_set(
     page: u32,
     id: String,
     text: String,
-) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        let p = s
-            .paragraphs(page)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .find(|p| p.id == id)
-            .ok_or("that line is not on the page")?;
-        let size = *engine.info(doc).map_err(|e| e.to_string())?.pages.get(page as usize).ok_or("no such page")?;
-        let l = edits_core::sample::look(engine, doc, page, size, p.bbox).map_err(|e| e.to_string())?;
+) -> Result<Changed, CmdError> {
+    mutate_with_engine(app, doc, move |engine, s| {
+        let p = s.paragraphs(page)?.into_iter().find(|p| p.id == id).ok_or("that line is not on the page")?;
+        let size = *engine.info(doc)?.pages.get(page as usize).ok_or("no such page")?;
+        let l = edits_core::sample::look(engine, doc, page, size, p.bbox)?;
         let look =
             edits_edit::ScanLook { paper: l.paper, ink: l.ink, ink_box: l.ink_box, baseline: l.baseline, tall: l.tall };
-        s.set_scan_text(page, &id, &text, &look).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, vec![page], None)
+        Ok((s.set_scan_text(page, &id, &text, &look)?, None))
     })
     .await
 }
@@ -260,12 +223,14 @@ pub async fn paragraph_set(
     report: Option<bool>,
     shift: Option<[f32; 2]>,
     center: Option<[f32; 2]>,
-) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
+) -> Result<Changed, CmdError> {
+    mutate_with_engine(app, doc, move |engine, s| {
         // A move as shown (page fractions) made a move in user space.
-        let user_shift = |[dx, dy]: [f32; 2]| -> Result<[f32; 2], String> {
-            let u = engine.to_user_space(doc, page, vec![[0.0, 0.0], [dx, dy]]).map_err(|e| e.to_string())?;
-            Ok([u[1][0] - u[0][0], u[1][1] - u[0][1]])
+        let user_shift = |[dx, dy]: [f32; 2]| -> Result<[f32; 2], CmdError> {
+            let map = engine.page_map(doc, page)?;
+            let u0 = map.to_user([0.0, 0.0]);
+            let u1 = map.to_user([dx, dy]);
+            Ok([u1[0] - u0[0], u1[1] - u0[1]])
         };
         let mut style = match shift.filter(|d| d.iter().all(|v| v.is_finite()) && *d != [0.0; 2]) {
             Some(d) => Some(StylePatch { shift: Some(user_shift(d)?), ..style.unwrap_or_default() }),
@@ -277,27 +242,27 @@ pub async fn paragraph_set(
         if let Some([l, r]) = center.filter(|c| c.iter().all(|v| v.is_finite()) && c[1] > c[0]) {
             let mut st = style.unwrap_or_default();
             st.align.get_or_insert_with(|| "center".into());
-            let b = s.paragraph_box(page, &id, text.as_deref(), Some(&st)).map_err(|e| e.to_string())?;
+            let b = s.paragraph_box(page, &id, text.as_deref(), Some(&st))?;
             let f = crate::edit::fraction_rect(engine, doc, page, b)?;
             let [dx, dy] = user_shift([(l + r) / 2.0 - (f[0] + f[2]) / 2.0, 0.0])?;
             let [x, y] = st.shift.unwrap_or([0.0; 2]);
             st.shift = Some([x + dx, y + dy]);
             style = Some(st);
         }
-        match (style, range) {
-            (Some(style), Some([a, b])) => s.set_paragraph_range(page, &id, text.as_deref(), &style, Some((a, b))),
-            (None, Some(_)) => return Err("a range needs a style to apply".to_string()),
-            (style, None) => s.set_paragraph(page, &id, text.as_deref(), style.as_ref()),
-        }
-        .map_err(|e| e.to_string())?;
-        let mut c = changed(engine, doc, s, vec![page], None)?;
+        let eff = match (style, range) {
+            (Some(style), Some([a, b])) => s.set_paragraph_range(page, &id, text.as_deref(), &style, Some((a, b)))?,
+            (None, Some(_)) => return Err("a range needs a style to apply".into()),
+            (style, None) => s.set_paragraph(page, &id, text.as_deref(), style.as_ref())?,
+        };
         // What was drawn (agents, M14); a report that cannot be read is left out.
-        if report == Some(true)
+        let lv = if report == Some(true)
             && let Ok(r) = s.paragraph_report(page, &id)
         {
-            c.layout = Some(crate::edit::layout_view(engine, doc, page, r)?);
-        }
-        Ok(c)
+            Some(crate::edit::layout_view(engine, doc, page, r)?)
+        } else {
+            None
+        };
+        Ok((eff, lv))
     })
     .await
 }
@@ -310,7 +275,7 @@ pub struct LiveOpenView {
     pub text: String,
     pub rtl: bool,
     /// User space to page fractions (top-left origin, /Rotate applied).
-    pub to_frac: Affine,
+    pub to_frac: [f32; 6],
 }
 
 /// The open block laid out with new text.
@@ -353,12 +318,18 @@ impl From<String> for ParaError {
     }
 }
 
+impl From<CmdError> for ParaError {
+    fn from(e: CmdError) -> Self {
+        ParaError { message: e.to_string(), changed: None }
+    }
+}
+
 /// Runs a paragraph command on the session: `f` gives either the answer or
 /// a failure with the pages it changed.
 async fn para_session<R: Send + 'static>(
     app: tauri::AppHandle,
     doc: DocId,
-    f: impl FnOnce(&edits_core::Engine, &mut edits_edit::Session) -> Result<Result<R, ParaError>, String> + Send + 'static,
+    f: impl FnOnce(&edits_core::Engine, &mut edits_edit::Session) -> Result<Result<R, ParaError>, CmdError> + Send + 'static,
 ) -> Result<R, ParaError> {
     with_session(app, doc, f).await?
 }
@@ -378,24 +349,21 @@ pub async fn para_open(app: tauri::AppHandle, doc: DocId, page: u32, id: String)
         if !a.state::<Readers>().idle(doc) {
             return Err("the document is being read (an export, OCR or an agent): try again when that is done".into());
         }
-        let f = engine.to_fractions(doc, page, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]).map_err(|e| e.to_string())?;
-        let to_frac = affine_from(f[0], f[1], f[2]);
+        let map = engine.page_map(doc, page)?;
+        let to_frac = map.affine_f32();
         let before = s.live_page();
-        let block = match s.open_live(page, &id) {
-            Ok(b) => b,
+        let (block, eff) = match s.open_live(page, &id) {
+            Ok(v) => v,
             Err(e) => {
                 // A block open before was closed: its page is whole again.
                 let changed = match before {
-                    Some(p) => Some(Box::new(changed(engine, doc, s, vec![p], None)?)),
+                    Some(p) => Some(Box::new(show_effect(engine, doc, s, edits_edit::Effect::with_redraw(vec![p]))?)),
                     None => None,
                 };
                 return Ok(Err(ParaError { message: e.to_string(), changed }));
             }
         };
-        a.state::<LiveAffine>().lock().insert(doc, (block.page, to_frac));
-        let mut pages = vec![block.page];
-        pages.extend(before.filter(|p| *p != block.page));
-        let changed = changed(engine, doc, s, pages, None)?;
+        let changed = show_effect(engine, doc, s, eff)?;
         Ok(Ok(LiveOpenView { changed, text: block.text, rtl: block.rtl, to_frac }))
     })
     .await
@@ -417,20 +385,17 @@ pub async fn para_live(
     page_h: u32,
     msg: u64,
     seq: u64,
-) -> Result<LiveView, String> {
+) -> Result<LiveView, CmdError> {
     let t0 = Instant::now();
-    let a = app.clone();
-    let (set, map) = with_session(app.clone(), doc, move |_, s| {
-        if s.live_page().is_none() {
-            return Err(NOT_OPEN.to_string());
-        }
-        let set = s.live_set(&steps).map_err(|e| e.to_string())?;
-        let (_, map) = a.state::<LiveAffine>().get(doc).ok_or(NOT_OPEN)?;
+    let (set, map) = with_session(app.clone(), doc, move |engine, s| {
+        let page = s.live_page().ok_or(NOT_OPEN)?;
+        let set = s.live_set(&steps)?;
+        let map = engine.page_map(doc, page)?;
         Ok((set, map))
     })
     .await?;
     let set_ms = ms(t0);
-    let over = set.over.iter().map(|r| to_fracs(&map, *r)).collect();
+    let over = set.over.iter().map(|r| map.rect_to_frac(*r)).collect();
     let mut view = LiveView {
         area: [0; 4],
         page: [page_w, page_h],
@@ -503,9 +468,13 @@ pub async fn para_commit(app: tauri::AppHandle, doc: DocId, steps: Vec<LiveStep>
         let page = s.live_page().ok_or(NOT_OPEN)?;
         let r = s.commit_live(&steps);
         // Shown either way: a refused commit still closes the block.
-        let c = changed(engine, doc, s, vec![page], None)?;
+        let eff = match &r {
+            Ok(e) => e.clone(),
+            Err(_) => edits_edit::Effect::with_redraw(vec![page]),
+        };
+        let c = show_effect(engine, doc, s, eff)?;
         Ok(match r {
-            Ok(()) => Ok(c),
+            Ok(_) => Ok(c),
             Err(e) => Err(ParaError { message: e.to_string(), changed: Some(Box::new(c)) }),
         })
     })
@@ -514,25 +483,28 @@ pub async fn para_commit(app: tauri::AppHandle, doc: DocId, steps: Vec<LiveStep>
 
 /// Closes the open block without a change (none open: nothing happens).
 #[tauri::command]
-pub async fn para_cancel(app: tauri::AppHandle, doc: DocId) -> Result<Changed, String> {
+pub async fn para_cancel(app: tauri::AppHandle, doc: DocId) -> Result<Changed, CmdError> {
     with_session(app, doc, move |engine, s| {
-        let Some(page) = s.live_page() else {
-            return Ok(Changed { status: s.status(), pages: Vec::new(), id: None, info: None, layout: None });
-        };
-        s.cancel_live().map_err(|e| e.to_string())?;
-        changed(engine, doc, s, vec![page], None)
+        if s.live_page().is_none() {
+            return Ok(Changed {
+                status: s.status(),
+                pages: Vec::new(),
+                info: None,
+                layout: None,
+                fields_changed: false,
+                outline_changed: false,
+            });
+        }
+        let eff = s.cancel_live()?;
+        show_effect(engine, doc, s, eff)
     })
     .await
 }
 
 /// Starts a new paragraph at line `line` on `page`.
 #[tauri::command]
-pub async fn paragraph_split(app: tauri::AppHandle, doc: DocId, page: u32, line: String) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.split_paragraph(page, &line).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, vec![page], None)
-    })
-    .await
+pub async fn paragraph_split(app: tauri::AppHandle, doc: DocId, page: u32, line: String) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.split_paragraph(page, &line)?)).await
 }
 
 /// Joins paragraph `lower` to paragraph `upper` above it on `page`.
@@ -543,12 +515,8 @@ pub async fn paragraph_join(
     page: u32,
     upper: String,
     lower: String,
-) -> Result<Changed, String> {
-    with_session(app, doc, move |engine, s| {
-        s.join_paragraphs(page, &upper, &lower).map_err(|e| e.to_string())?;
-        changed(engine, doc, s, vec![page], None)
-    })
-    .await
+) -> Result<Changed, CmdError> {
+    mutate(app, doc, move |s| Ok(s.join_paragraphs(page, &upper, &lower)?)).await
 }
 
 #[cfg(test)]
@@ -556,16 +524,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lines_cross_as_rotated_fractions() {
-        // Under /Rotate 90 or 270 the corners arrive swapped.
-        assert_eq!(rect_from_corners([0.9, 0.1], [0.7, 0.3]), [0.7, 0.1, 0.9, 0.3]);
-        assert_eq!(rect_from_corners([0.1, 0.2], [0.5, 0.6]), [0.1, 0.2, 0.5, 0.6]);
-    }
-
-    #[test]
     fn a_failed_commit_names_the_pages_to_draw() {
         let status = edits_edit::Status { dirty: false, can_undo: false, can_redo: false };
-        let c = Changed { status, pages: vec![3], id: None, info: None, layout: None };
+        let c =
+            Changed { status, pages: vec![3], info: None, layout: None, fields_changed: false, outline_changed: false };
         let e = ParaError { message: "refused".into(), changed: Some(Box::new(c)) };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["message"], "refused");
@@ -595,16 +557,16 @@ mod tests {
 
     #[test]
     fn over_rects_become_fractions() {
-        use edits_core::snippet::affine_from;
+        use edits_core::PageMap;
         // 600 x 800 pt, user space up, fractions down.
-        let id = affine_from([0.0, 1.0], [1.0 / 600.0, 1.0], [0.0, 1.0 - 1.0 / 800.0]);
-        let f = to_fracs(&id, [60.0, 80.0, 300.0, 400.0]);
+        let id = PageMap::from_points([0.0, 1.0], [1.0 / 600.0, 1.0], [0.0, 1.0 - 1.0 / 800.0]).unwrap();
+        let f = id.rect_to_frac([60.0, 80.0, 300.0, 400.0]);
         assert!(f[0] < f[2] && f[1] < f[3], "{f:?}");
         assert!((f[0] - 0.1).abs() < 1e-4 && (f[1] - 0.5).abs() < 1e-4, "{f:?}");
         assert!((f[2] - 0.5).abs() < 1e-4 && (f[3] - 0.9).abs() < 1e-4, "{f:?}");
         // /Rotate 90: x goes down, y goes right.
-        let r90 = affine_from([0.0, 0.0], [0.0, 1.0 / 600.0], [1.0 / 800.0, 0.0]);
-        let f = to_fracs(&r90, [60.0, 80.0, 300.0, 400.0]);
+        let r90 = PageMap::from_points([0.0, 0.0], [0.0, 1.0 / 600.0], [1.0 / 800.0, 0.0]).unwrap();
+        let f = r90.rect_to_frac([60.0, 80.0, 300.0, 400.0]);
         assert!(f[0] < f[2] && f[1] < f[3], "{f:?}");
         assert!((f[0] - 0.1).abs() < 1e-4 && (f[1] - 0.1).abs() < 1e-4, "{f:?}");
         assert!((f[2] - 0.5).abs() < 1e-4 && (f[3] - 0.5).abs() < 1e-4, "{f:?}");

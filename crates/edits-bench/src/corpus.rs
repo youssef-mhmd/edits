@@ -543,7 +543,7 @@ pub fn make_scan(input: &Path, output: &Path) -> Res<()> {
 pub fn fuzz(src: &Path, out: &Path, per_file: usize) -> Res<()> {
     std::fs::create_dir_all(out)?;
     let mut written = 0;
-    for path in crate::check::pdf_files(src)? {
+    for path in crate::harness::pdf_files(src)? {
         let data = std::fs::read(&path)?;
         if data.len() < 64 || data.len() > 20_000_000 {
             continue;

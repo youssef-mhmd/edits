@@ -223,7 +223,7 @@
     width: 220px;
     background: var(--control);
     color: var(--text);
-    border: 1px solid var(--border);
+    border: 1px solid var(--field-border);
     border-radius: var(--r-control);
     padding: 4px 8px;
     font: inherit;
@@ -235,6 +235,7 @@
   }
   .status {
     min-width: 9ch;
+    margin-inline: 8px 4px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -255,7 +256,8 @@
   }
   button.on {
     border-color: var(--accent);
-    background: var(--selected);
+    background: var(--accent-soft);
+    color: var(--accent-text);
   }
   .sep {
     width: 1px;

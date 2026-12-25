@@ -24,7 +24,7 @@
     "shot": "shell-2-arabic-light"
   },
   {
-    "eval": "[...document.querySelectorAll('.dialog button')].find(b => b.classList.contains('primary')).click()",
+    "eval": "document.querySelector('.dialog .actions button').click()",
     "wait": 300,
     "log": "[!!document.querySelector('[aria-labelledby=settings-title]'), document.querySelector('header').innerText.replace(/\\s+/g, ' ')]",
     "shot": "shell-3-arabic-toolbar"
@@ -44,12 +44,12 @@
     "shot": "shell-4-print-dialog"
   },
   {
-    "eval": "(() => { const i = document.querySelector('.dialog input[type=text]'); i.focus(); i.value = '1-2'; i.dispatchEvent(new Event('input', { bubbles: true })); })()",
+    "eval": "(() => { const i = document.querySelector('.dlg input[type=text]'); i.focus(); i.value = '1-2'; i.dispatchEvent(new Event('input', { bubbles: true })); })()",
     "wait": 200,
-    "log": "[document.querySelector('.dialog .primary').disabled, !!document.querySelector('.dialog .error')]"
+    "log": "[document.querySelector('.dlg .primary').disabled, !!document.querySelector('.dlg .bad')]"
   },
   {
-    "eval": "(() => { window.print = () => { window.__printed = document.querySelectorAll('#print-root img').length; }; document.querySelector('.dialog .primary').click(); })()",
+    "eval": "(() => { window.print = () => { window.__printed = document.querySelectorAll('#print-root img').length; }; document.querySelector('.dlg .primary').click(); })()",
     "wait": 2500,
     "log": "[window.__printed, [...document.querySelectorAll('#print-root img')].map(i => i.naturalWidth + 'x' + i.naturalHeight), !!document.querySelector('#print-title')]"
   },

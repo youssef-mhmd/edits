@@ -16,8 +16,6 @@
   // svelte-ignore state_referenced_locally
   let files: string[] = $state([...initial]);
   let picked = $state(-1);
-  let busy = $state(false);
-  let error = $state("");
   const nameOf = (p: string) => p.split(/[\\/]/).pop() ?? p;
 
   async function add() {
@@ -42,25 +40,13 @@
     picked = Math.min(picked, files.length - 1);
   }
 
-  async function go() {
-    busy = true;
-    error = "";
-    try {
-      if (await onmerge(files)) onclose();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
-  }
+  const go = () => onmerge(files);
 </script>
 
 <Dialog
   title={t("merge.title")}
   ok={t("merge.ok")}
   canOk={files.length >= 2}
-  {busy}
-  {error}
   onok={go}
   oncancel={onclose}
   wide

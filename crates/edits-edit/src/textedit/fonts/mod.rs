@@ -281,6 +281,17 @@ impl FontResolver {
         face.unwrap_or(if self.bold { edits_text::DEFAULT_BOLD } else { edits_text::DEFAULT_FONT })
     }
 
+    /// The underline of the chain's first face: the middle of the rule
+    /// from the baseline and its thickness, shares of the em. An own font's
+    /// program is not read for it: Helvetica's (-0.1, 0.05).
+    pub(crate) fn underline(&self) -> (f32, f32) {
+        match self.faces.first() {
+            Some(FaceRef::Face { id, .. }) => edits_text::underline(*id),
+            _ => None,
+        }
+        .unwrap_or((-0.1, 0.05))
+    }
+
     /// The face of source `source` (the last one for an index beyond).
     pub(crate) fn face(&self, source: usize) -> FaceRef {
         self.faces[source.min(self.faces.len() - 1)].clone()

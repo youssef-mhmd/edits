@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use super::fonts::own::{OwnFont, OwnShaped};
 use super::fonts::{FaceRef, FontResolver};
-use super::read::join_ranges;
+pub(crate) use super::local::{FixedLine, Styled, words};
+use super::set::{BoxPlan, Measure};
 use super::spans::RunLook;
-use crate::session::{OrigLine, ParaStyle, TextEdit};
+use crate::session::{OrigLine, ParaStyle};
 
 /// The looks a block is set in (`SetBlock::looks`), each with its
 /// fallback chain; a look is named by its index (`u16`).
@@ -62,196 +63,13 @@ impl Looks<'_> {
     }
 }
 
-/// Text with a look for each of its bytes.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Styled {
-    pub(crate) text: String,
-    pub(crate) looks: Vec<u16>,
-}
-
-impl Styled {
-    /// `text` with each character's look: the look of its place in the new
-    /// text (`places`, by character; `char_looks` by character of the new
-    /// text). A character with no place (a hyphen a break added, a changed
-    /// letter of an old line) takes the look before it, else the one after,
-    /// else `or`.
-    pub(crate) fn placed(text: &str, places: &[Option<usize>], char_looks: &[u16], or: u16) -> Styled {
-        let per_char: Vec<Option<u16>> = (0..text.chars().count())
-            .map(|i| places.get(i).copied().flatten().and_then(|p| char_looks.get(p).copied()))
-            .collect();
-        let mut filled = Vec::with_capacity(per_char.len());
-        let mut before: Option<u16> = None;
-        for (i, l) in per_char.iter().enumerate() {
-            let l = l.or(before).or_else(|| per_char[i..].iter().flatten().next().copied()).unwrap_or(or);
-            before = Some(l);
-            filled.push(l);
-        }
-        let mut looks = Vec::with_capacity(text.len());
-        for (c, l) in text.chars().zip(filled) {
-            looks.extend(std::iter::repeat_n(l, c.len_utf8()));
-        }
-        Styled { text: text.to_string(), looks }
-    }
-
-    /// Lines joined with '\n' (each '\n' in the look before it).
-    pub(crate) fn join(lines: &[Styled]) -> Styled {
-        let mut out = Styled { text: String::new(), looks: Vec::new() };
-        for (k, l) in lines.iter().enumerate() {
-            if k > 0 {
-                out.text.push('\n');
-                out.looks.push(out.looks.last().copied().unwrap_or(0));
-            }
-            out.text.push_str(&l.text);
-            out.looks.extend_from_slice(&l.looks);
-        }
-        out
-    }
-
-    /// This text without the whitespace at its ends.
-    pub(crate) fn trimmed(&self) -> Styled {
-        let start = self.text.len() - self.text.trim_start().len();
-        let end = start + self.text.trim().len();
-        Styled {
-            text: self.text[start..end].to_string(),
-            looks: self.looks.get(start..end).unwrap_or_default().to_vec(),
-        }
-    }
-
-    /// The look of byte `b` (0 past the end).
-    pub(crate) fn at(&self, b: usize) -> u16 {
-        self.looks.get(b).copied().unwrap_or(0)
-    }
-}
-
-/// Byte ranges of the words of `text` (its runs of non-whitespace).
-pub(crate) fn words(text: &str) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
-    let mut start: Option<usize> = None;
-    for (b, c) in text.char_indices() {
-        match (c.is_whitespace(), start) {
-            (true, Some(s)) => {
-                out.push(s..b);
-                start = None;
-            }
-            (false, None) => start = Some(b),
-            _ => {}
-        }
-    }
-    if let Some(s) = start {
-        out.push(s..text.len());
-    }
-    out
-}
-
-/// An edit's old text (its lines joined, `join_ranges`), each line's
-/// character range in it, the new text, and how many characters the two
-/// share at the start and at the end.
-struct Diff {
-    old: Vec<char>,
-    ranges: Vec<(usize, usize, bool)>,
-    new: Vec<char>,
-    pre: usize,
-    suf: usize,
-}
-
-impl Diff {
-    fn of(e: &TextEdit) -> Diff {
-        let (old, ranges) = join_ranges(e.lines.iter().map(|l| (l.text.as_str(), l.forced)));
-        let old: Vec<char> = old.chars().collect();
-        let new: Vec<char> = e.text.chars().collect();
-        let pre = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-        let max_suf = old.len().min(new.len()) - pre;
-        let suf = old.iter().rev().zip(new.iter().rev()).take(max_suf).take_while(|(a, b)| a == b).count();
-        Diff { old, ranges, new, pre, suf }
-    }
-
-    /// Where character `i` of the old text is in the new one (None: changed).
-    fn place(&self, i: usize) -> Option<usize> {
-        if i < self.pre {
-            Some(i)
-        } else if i >= self.old.len() - self.suf && i < self.old.len() {
-            Some(i + self.new.len() - self.old.len())
-        } else {
-            None
-        }
-    }
-}
-
-/// A line's text with each character's place in the edit's new text.
-pub(crate) type PlacedLine = (String, Vec<Option<usize>>);
-
-/// The paragraph's lines with the new text, when the change stays inside
-/// one line: that line's new text, the others as they were. None when the
-/// change crosses lines (then the paragraph is broken into lines afresh).
-/// Unchanged text gives the lines as they are.
-#[cfg(test)]
-pub(crate) fn local_lines(e: &TextEdit) -> Option<Vec<String>> {
-    local_placed(e).map(|lines| lines.into_iter().map(|(t, _)| t).collect())
-}
-
-/// [`local_lines`], with each character's place in the new text (None for
-/// a hyphen a break added).
-pub(crate) fn local_placed(e: &TextEdit) -> Option<Vec<PlacedLine>> {
-    let d = Diff::of(e);
-    let old_line = |r: &(usize, usize, bool)| -> PlacedLine {
-        (d.old[r.0..r.1].iter().collect(), (r.0..r.1).map(|i| d.place(i)).collect())
-    };
-    let hyphen = |r: &(usize, usize, bool), (mut t, mut at): PlacedLine| {
-        if r.2 {
-            t.push('-');
-            at.push(None);
-        }
-        (t, at)
-    };
-    if d.old == d.new {
-        return Some(d.ranges.iter().map(|r| hyphen(r, old_line(r))).collect());
-    }
-    let (a, b) = (d.pre, d.old.len() - d.suf);
-    let k = d.ranges.iter().position(|r| r.0 <= a && b <= r.1 && r.1 > r.0)?;
-    let delta = d.new.len() as isize - d.old.len() as isize;
-    let end = (d.ranges[k].1 as isize + delta) as usize;
-    let mid: String = d.new.get(d.ranges[k].0..end)?.iter().collect();
-    if mid.contains('\n') || mid.trim().is_empty() {
-        return None;
-    }
-    Some(
-        d.ranges
-            .iter()
-            .enumerate()
-            .map(
-                |(j, r)| {
-                    if j == k {
-                        hyphen(r, (mid.clone(), (r.0..end).map(Some).collect()))
-                    } else {
-                        hyphen(r, old_line(r))
-                    }
-                },
-            )
-            .collect(),
-    )
-}
-
-/// Each of the edit's lines as the file has it, with each character's place
-/// in the new text where it is unchanged (spaces before the line, a
-/// hyphen dropped by the join and changed letters have none).
-pub(crate) fn orig_placed(e: &TextEdit) -> Vec<Vec<Option<usize>>> {
-    let d = Diff::of(e);
-    e.lines
-        .iter()
-        .zip(&d.ranges)
-        .map(|(o, r)| {
-            let lead = o.text.chars().take_while(|c| c.is_whitespace()).count();
-            (0..o.text.chars().count())
-                .map(|i| i.checked_sub(lead).map(|j| r.0 + j).filter(|&p| p < r.1).and_then(|p| d.place(p)))
-                .collect()
-        })
-        .collect()
-}
-
 /// A line set in the file's own font: its words in logical order, each
 /// with where its left edge is.
 pub(crate) struct OwnLine {
     pub(crate) text: String,
+    /// The line's bytes in the edit's text: from its first word's start to
+    /// its last word's end; an empty line's place.
+    pub(crate) range: Range<usize>,
     pub(crate) words: Vec<(f32, OwnWord)>,
     /// The paragraph reads right to left: the line starts at the right.
     pub(crate) rtl: bool,
@@ -280,113 +98,151 @@ fn sets(text: &Styled, set: &Looks) -> bool {
         .all(|(b, c)| c.is_whitespace() || set.own(text.at(b)).is_some_and(|o| o.chars.contains_key(&c)))
 }
 
-/// Breaks `text` into lines within the paragraph's width and lines them up
-/// as it is aligned. Words are placed one by one, so nothing depends on the
-/// font's space or on kerning. `own` is the block's main font (its spaces
-/// part the words); each piece is set in its look (`set`). `orig` are the
-/// file's lines with their looks.
-pub(crate) fn own_layout(
-    text: &Styled,
-    style: &ParaStyle,
-    own: &OwnFont,
-    set: &Looks,
-    orig: &[OrigLine],
-    orig_looks: &[Styled],
-    fixed: Option<&[Styled]>,
-) -> Option<Vec<OwnLine>> {
-    let space = own.space(style.size, style.rtl);
-    let justify = style.align == "justify";
-    // The spaces after words, each in its look, times `share`.
-    let spaced = |words: &[OwnWord], share: f32| -> f32 { set.gaps(words, own, space) * share };
-    // The file's own lines must fit again: measured with the font's widths
-    // (which producers round), one can come out a little wider than the
-    // room it took.
-    let mut wider = style.clone();
-    if !justify {
-        for (k, line) in orig_looks.iter().enumerate() {
-            if !sets(line, set) {
+/// The own path's [`Measure`]: words placed one by one in the file's own
+/// fonts, so nothing depends on the font's space or on kerning. `own` is
+/// the block's main font (its spaces part the words); each piece is set in
+/// its look (`set`). `orig` are the file's lines, `orig_looks` the same with
+/// their looks.
+pub(crate) struct OwnMeasure<'a> {
+    pub(crate) text: &'a Styled,
+    pub(crate) style: &'a ParaStyle,
+    pub(crate) own: &'a OwnFont,
+    pub(crate) set: &'a Looks<'a>,
+    pub(crate) orig: &'a [OrigLine],
+    pub(crate) orig_looks: &'a [Styled],
+}
+
+impl OwnMeasure<'_> {
+    fn space(&self) -> f32 {
+        self.own.space(self.style.size, self.style.rtl)
+    }
+
+    /// The spaces after `words`, each in its look, times `share`.
+    fn spaced(&self, words: &[OwnWord], share: f32) -> f32 {
+        self.set.gaps(words, self.own, self.space()) * share
+    }
+
+    fn justify(&self) -> bool {
+        self.style.align == "justify"
+    }
+
+    /// The paragraph's style in box `b`.
+    fn boxed(&self, b: BoxPlan) -> ParaStyle {
+        ParaStyle { x: b.x, width: b.width, ..self.style.clone() }
+    }
+
+    /// Justified lines may squeeze their spaces as far as the file's own
+    /// lines did (Word and TeX both do), so unchanged lines break where they
+    /// did: as a share of each space.
+    fn tightest(&self, style: &ParaStyle) -> f32 {
+        let space = self.space();
+        if self.justify() { tightest_space(self.orig_looks, style, self.set, space) / space.max(1e-3) } else { 1.0 }
+    }
+
+    /// Broken lines lined up in `style`'s box as it is aligned.
+    fn place(&self, lines: Vec<BrokenLine>, style: &ParaStyle) -> Vec<OwnLine> {
+        let (own, set, space) = (self.own, self.set, self.space());
+        let width = style.width.max(1.0);
+        let mut out = Vec::new();
+        for (line, first, last, at) in lines {
+            let range = match (line.first(), line.last()) {
+                (Some(a), Some(b)) => a.range.start..b.range.end,
+                _ => at..at,
+            };
+            let indent = if first && style.align != "center" { style.indent } else { 0.0 };
+            let room = width - indent;
+            let gaps = line.len().saturating_sub(1) as f32;
+            let natural: f32 = line.iter().map(|w| w.width).sum::<f32>() + self.spaced(&line, 1.0);
+            if needs_bidi(style.rtl, &line) {
+                out.push(bidi_line(line, style, own, set, space, (indent, room, natural, last), range));
                 continue;
             }
-            let words = styled_words(line, set);
-            let natural = words.iter().map(|w| w.width).sum::<f32>() + spaced(&words, 1.0);
-            let indent = if k == 0 { style.indent } else { 0.0 };
-            wider.width = wider.width.max(natural + indent);
-        }
-        // Grown on the side the text is not lined up on.
-        let extra = wider.width - style.width;
-        match style.align.as_str() {
-            "right" => wider.x -= extra,
-            "center" => wider.x -= extra / 2.0,
-            _ => {}
-        }
-    }
-    let style = &wider;
-    // Justified lines may squeeze their spaces as far as the file's own
-    // lines did (Word and TeX both do), so unchanged lines break where they
-    // did: as a share of each space.
-    let tightest = if justify { tightest_space(orig_looks, style, set, space) / space.max(1e-3) } else { 1.0 };
-    let mut lines = match fixed {
-        // The file's lines, one changed: each must fit as it is.
-        Some(fixed) => {
-            // A justified line squeezes as hard as it would to save a line,
-            // so a change keeps the other lines where they are.
-            let tightest = if justify { tightest.min(SQUEEZE) } else { tightest };
-            let mut out = Vec::new();
-            for (k, t) in fixed.iter().enumerate() {
-                let words = styled_words(t, set);
-                let first = k == 0 || orig.get(k - 1).is_some_and(|o| o.forced);
-                let need = words.iter().map(|w| w.width).sum::<f32>() + spaced(&words, tightest);
-                let room = style.width.max(1.0) - if first { style.indent } else { 0.0 };
-                // A line with the file's text and looks fitted there: measured with
-                // the font's rounded widths it may not seem to.
-                let as_file = orig_looks.get(k).is_some_and(|o| o.text == t.text && o.looks == t.looks);
-                if need > room + 0.01 && !as_file {
-                    return None;
-                }
-                let last = k + 1 == fixed.len() || orig.get(k).is_some_and(|o| o.forced);
-                out.push((words, first, last));
+            // Where the line starts, and what each gap gets beyond its space.
+            let (start, extra) = match style.align.as_str() {
+                "right" => (style.x + width - natural, 0.0),
+                "center" => (style.x + (width - natural) / 2.0, 0.0),
+                "justify" if gaps > 0.0 && (!last || natural > room) => (style.x + indent, (room - natural) / gaps),
+                _ => (style.x + indent, 0.0),
+            };
+            let mut x = start;
+            let mut placed = Vec::new();
+            for w in line {
+                let next = x + w.width + set.gap(&w, own, space) + extra;
+                placed.push((x, w));
+                x = next;
             }
-            out
+            let text = placed.iter().map(|(_, w)| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            out.push(OwnLine { text, range, words: placed, rtl: false, spaces: Vec::new() });
         }
-        None => own_break(text, style, own, set, orig, tightest),
-    };
-    // A line more than the file had would run into what follows: squeeze
-    // harder if that saves it.
-    if fixed.is_none() && justify && !orig.is_empty() && lines.len() > orig.len() {
-        let tight = own_break(text, style, own, set, orig, SQUEEZE);
-        if tight.len() < lines.len() {
-            lines = tight;
-        }
+        out
     }
-    let width = style.width.max(1.0);
-    let mut out = Vec::new();
-    for (line, first, last) in lines {
-        let indent = if first && style.align != "center" { style.indent } else { 0.0 };
-        let room = width - indent;
-        let gaps = line.len().saturating_sub(1) as f32;
-        let natural: f32 = line.iter().map(|w| w.width).sum::<f32>() + spaced(&line, 1.0);
-        if needs_bidi(style.rtl, &line) {
-            out.push(bidi_line(line, style, own, set, space, (indent, room, natural, last)));
-            continue;
+}
+
+impl Measure for OwnMeasure<'_> {
+    type Output = Vec<OwnLine>;
+
+    /// Measured with the font's widths (which producers round), one of the
+    /// file's lines can come out a little wider than the room it took.
+    /// Justified lines squeeze instead.
+    fn orig_natural_width(&self, _k: usize, line: &Styled) -> Option<f32> {
+        if self.justify() || !sets(line, self.set) {
+            return None;
         }
-        // Where the line starts, and what each gap gets beyond its space.
-        let (start, extra) = match style.align.as_str() {
-            "right" => (style.x + width - natural, 0.0),
-            "center" => (style.x + (width - natural) / 2.0, 0.0),
-            "justify" if gaps > 0.0 && (!last || natural > room) => (style.x + indent, (room - natural) / gaps),
-            _ => (style.x + indent, 0.0),
-        };
-        let mut x = start;
-        let mut placed = Vec::new();
-        for w in line {
-            let next = x + w.width + set.gap(&w, own, space) + extra;
-            placed.push((x, w));
-            x = next;
-        }
-        let text = placed.iter().map(|(_, w)| w.text.as_str()).collect::<Vec<_>>().join(" ");
-        out.push(OwnLine { text, words: placed, rtl: false, spaces: Vec::new() });
+        let words = styled_words(line, self.set);
+        Some(words.iter().map(|w| w.width).sum::<f32>() + self.spaced(&words, 1.0))
     }
-    Some(out)
+
+    /// The file's lines, one changed: each must fit as it is.
+    fn try_fixed(
+        &self,
+        fixed: &[FixedLine],
+        b: BoxPlan,
+        as_file: &dyn Fn(usize, &Styled) -> bool,
+    ) -> Option<Vec<OwnLine>> {
+        let style = self.boxed(b);
+        // A justified line squeezes as hard as it would to save a line, so
+        // a change keeps the other lines where they are.
+        let tightest = self.tightest(&style);
+        let tightest = if self.justify() { tightest.min(SQUEEZE) } else { tightest };
+        let mut out = Vec::new();
+        for (k, fx) in fixed.iter().enumerate() {
+            let t = &fx.styled;
+            let mut words = styled_words(t, self.set);
+            // Each word's bytes in the edit's text; a hyphen the break
+            // added is not among them.
+            let len = fx.range.len();
+            for w in &mut words {
+                w.synthetic_hyphen = fx.hyphen && w.range.end > len;
+                w.range = fx.range.start + w.range.start.min(len)..fx.range.start + w.range.end.min(len);
+            }
+            let first = k == 0 || self.orig.get(k - 1).is_some_and(|o| o.forced);
+            let need = words.iter().map(|w| w.width).sum::<f32>() + self.spaced(&words, tightest);
+            let room = style.width.max(1.0) - if first { style.indent } else { 0.0 };
+            // A line with the file's text and looks fitted there: measured
+            // with the font's rounded widths it may not seem to.
+            if need > room + 0.01 && !as_file(k, t) {
+                return None;
+            }
+            let last = k + 1 == fixed.len() || self.orig.get(k).is_some_and(|o| o.forced);
+            out.push((words, first, last, fx.range.start));
+        }
+        Some(self.place(out, &style))
+    }
+
+    fn reflow(&self, b: BoxPlan) -> Vec<OwnLine> {
+        let style = self.boxed(b);
+        let (text, own, set, orig) = (self.text, self.own, self.set, self.orig);
+        let mut lines = own_break(text, &style, own, set, orig, self.tightest(&style));
+        // A line more than the file had would run into what follows:
+        // squeeze harder if that saves it.
+        if self.justify() && !orig.is_empty() && lines.len() > orig.len() {
+            let tight = own_break(text, &style, own, set, orig, SQUEEZE);
+            if tight.len() < lines.len() {
+                lines = tight;
+            }
+        }
+        self.place(lines, &style)
+    }
 }
 
 /// A line's words (logical order) placed in visual order: the words and
@@ -403,6 +259,7 @@ fn bidi_line(
     set: &Looks,
     space: f32,
     fit: (f32, f32, f32, bool),
+    range: Range<usize>,
 ) -> OwnLine {
     use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
     let (indent, room, natural, last) = fit;
@@ -427,6 +284,36 @@ fn bidi_line(
     let para = if style.rtl { Level::rtl() } else { Level::ltr() };
     let info = BidiInfo::new(&text, Some(para));
     let level = |b: usize| info.levels.get(b).copied().unwrap_or(para);
+    // A word whose last characters (punctuation after its last letter or
+    // digit) take another level than the word ("Word," before Hebrew: the
+    // comma goes past the whole Latin run) is cut there, the two parts
+    // glued with no space.
+    let mut cut: Vec<OwnWord> = Vec::with_capacity(line.len());
+    let mut b = 0;
+    for w in line {
+        let strong = |c: char| {
+            matches!(bidi_class(c), BidiClass::L | BidiClass::R | BidiClass::AL | BidiClass::EN | BidiClass::AN)
+        };
+        let first = w.text.char_indices().find(|&(_, c)| strong(c)).map(|(i, _)| i);
+        let tail = w.text.char_indices().rev().take_while(|&(_, c)| !strong(c)).last().map(|(i, _)| i);
+        match (first, tail) {
+            (Some(f), Some(t)) if t > f && level(b + t) != level(b + f) && t < w.text.len() => {
+                let mut head = OwnWord::new(&w.text[..t], &w.looks[..t], set);
+                head.glued = true;
+                head.range = w.range.start..(w.range.start + t).min(w.range.end);
+                let mut rest = OwnWord::new(&w.text[t..], &w.looks[t..], set);
+                rest.space = w.space;
+                rest.range = (w.range.start + t).min(w.range.end)..w.range.end;
+                rest.synthetic_hyphen = w.synthetic_hyphen;
+                cut.push(head);
+                cut.push(rest);
+            }
+            _ => cut.push(w),
+        }
+        // The next word's place in `text`: each word and the space after it.
+        b = cut.iter().map(|x| x.text.len() + usize::from(!x.glued)).sum();
+    }
+    let line = cut;
     // Words and the spaces after them: (word, is the space, width, level).
     let mut items: Vec<(usize, bool, f32, Level)> = Vec::with_capacity(line.len() * 2);
     let mut b = 0;
@@ -439,7 +326,7 @@ fn bidi_line(
             .map_or(0, |(i, _)| i);
         items.push((k, false, w.width, level(b + strong)));
         b += w.text.len();
-        if k + 1 < line.len() {
+        if k + 1 < line.len() && !w.glued {
             items.push((k, true, set.gap(w, own, space) + extra, level(b)));
             b += 1;
         }
@@ -457,7 +344,7 @@ fn bidi_line(
         }
         x += w;
     }
-    OwnLine { text, words: xs.into_iter().zip(line).collect(), rtl: style.rtl, spaces }
+    OwnLine { text, range, words: xs.into_iter().zip(line).collect(), rtl: style.rtl, spaces }
 }
 
 /// A piece of a word, in one face and one look (an index into the block's
@@ -510,6 +397,15 @@ pub(crate) struct OwnWord {
     pub(crate) edges: Vec<(usize, f32, bool)>,
     /// The look of the space after the word in the text, when one follows.
     pub(crate) space: Option<u16>,
+    /// The next word of the line goes on from this one with no space: the
+    /// two are one word of the text, cut where the bidi algorithm puts its
+    /// end elsewhere (`bidi_line`).
+    pub(crate) glued: bool,
+    /// The word's bytes in the edit's text (in the text it was cut from,
+    /// for words not set from the edit's text).
+    pub(crate) range: Range<usize>,
+    /// The word ends in a hyphen a break added: `text` has it, `range` not.
+    pub(crate) synthetic_hyphen: bool,
 }
 
 impl OwnWord {
@@ -517,6 +413,7 @@ impl OwnWord {
     fn of(text: &Styled, r: Range<usize>, set: &Looks) -> OwnWord {
         let mut w = OwnWord::new(&text.text[r.clone()], &text.looks[r.clone()], set);
         w.space = (r.end < text.text.len()).then(|| text.at(r.end));
+        w.range = r;
         w
     }
 
@@ -636,7 +533,17 @@ impl OwnWord {
             visual_pieces(text, &mut pieces, &widths, &starts, &mut edges);
         }
         edges.dedup();
-        OwnWord { text: text.to_string(), looks: looks.to_vec(), pieces, width: x, edges, space: None }
+        OwnWord {
+            text: text.to_string(),
+            looks: looks.to_vec(),
+            pieces,
+            width: x,
+            edges,
+            space: None,
+            glued: false,
+            range: 0..text.len(),
+            synthetic_hyphen: false,
+        }
     }
 }
 
@@ -828,7 +735,7 @@ fn visual_codes(text: &str, codes: &mut Vec<(u32, f32, usize)>, own: &OwnFont) -
         let (mut code, _, start) = codes[i];
         if levels[i].is_rtl() {
             let ch = text[start..].chars().next().unwrap_or(' ');
-            let m = crate::content::layout::mirror(ch);
+            let m = edits_text::script::mirror(ch);
             if m != ch
                 && let Some(&c) = own.chars.get(&m)
             {
@@ -869,8 +776,9 @@ fn own_codes_at(text: &str, own: &OwnFont) -> Vec<(u32, f32, usize)> {
     codes
 }
 
-/// A line's words, whether it starts a paragraph and whether it ends one.
-pub(crate) type BrokenLine = (Vec<OwnWord>, bool, bool);
+/// A line's words, whether it starts a paragraph, whether it ends one, and
+/// where it starts in the edit's text (for a line with no words).
+pub(crate) type BrokenLine = (Vec<OwnWord>, bool, bool, usize);
 
 /// Greedy line breaking with spaces of at least `tightest` of each word's
 /// space (`Looks::gap`); the first line
@@ -912,24 +820,27 @@ pub(crate) fn own_break(
                 let cut = w.text.char_indices().nth(at).map_or(w.text.len(), |(b, _)| b);
                 let mut head_looks = w.looks[..cut].to_vec();
                 head_looks.push(head_looks.last().copied().unwrap_or(0));
-                let head = OwnWord::new(&format!("{}-", &w.text[..cut]), &head_looks, set);
+                let mut head = OwnWord::new(&format!("{}-", &w.text[..cut]), &head_looks, set);
+                head.range = w.range.start..w.range.start + cut;
+                head.synthetic_hyphen = true;
                 if used + gap + head.width <= room + 0.01 {
                     cur.push(head);
                     let mut tail = OwnWord::new(&w.text[cut..], &w.looks[cut..], set);
                     tail.space = w.space;
+                    tail.range = w.range.start + cut..w.range.end;
                     queue.push_front(tail);
-                    out.push((std::mem::take(&mut cur), first, false));
+                    out.push((std::mem::take(&mut cur), first, false, base));
                     first = false;
                     used = 0.0;
                     continue;
                 }
             }
-            out.push((std::mem::take(&mut cur), first, false));
+            out.push((std::mem::take(&mut cur), first, false, base));
             first = false;
             used = w.width;
             cur.push(w);
         }
-        out.push((cur, first, true));
+        out.push((cur, first, true, base));
     }
     out
 }

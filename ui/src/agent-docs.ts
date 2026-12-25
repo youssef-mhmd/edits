@@ -1,6 +1,5 @@
 /** Agent tools for documents: tabs, open, save, close, undo, go to (M12). */
-import { docxRedo, docxUndo, editRedo, editUndo, imagesToPdf } from "./api";
-import { pageSizes } from "./agentgeom";
+import { agentPageSizes, docxRedo, docxUndo, editRedo, editUndo, imagesToPdf } from "./api";
 import {
   AgentError,
   checkOverwrite,
@@ -33,8 +32,8 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
     can_undo: t.canUndo,
     can_redo: t.canRedo,
     active: t.id === h.activeId(),
-    writer: !!t.writer,
-    ...(t.docx ? { docx: true } : {}),
+    writer: t.kind === "writer",
+    ...(t.kind === "docx" ? { docx: true } : {}),
   });
   const tabStatus = (id: number) => {
     const t = h.tabs().find((x) => x.id === id);
@@ -56,12 +55,12 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
       } else if (a.pdf_path !== undefined) throw new AgentError("`pdf_path` is for pictures (PNG, JPEG)");
       const id = await h.openTab(path, typeof a.password === "string" ? a.password : null);
       const t = h.tabs().find((x) => x.id === id);
-      const sizes = t?.viewer ? pageSizes(t.viewer.info.pages) : {};
+      const sizes = t?.viewer ? await agentPageSizes(t.viewer.info.doc) : {};
       return {
         tab: id,
         pages: t?.viewer?.pageCount ?? null,
         name: t?.name,
-        ...(t?.docx ? { docx: true } : {}),
+        ...(t?.kind === "docx" ? { docx: true } : {}),
         ...(t?.xfa ? { converted: true, original: t.xfa.original, xfa_warnings: t.xfa.warnings } : {}),
         ...(made ? { made } : {}),
         ...sizes,
@@ -78,7 +77,7 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
       const m = ((a.margin_mm as number) ?? 20) * MM;
       const id = await h.newDocument(path, [sw * MM, sh * MM], pages, [m, m, m, m]);
       const t = h.tabs().find((x) => x.id === id);
-      return { tab: id, pages, ...(t?.viewer ? pageSizes(t.viewer.info.pages) : {}) };
+      return { tab: id, pages, ...(t?.viewer ? await agentPageSizes(t.viewer.info.doc) : {}) };
     },
     close: async (a) => {
       const t = tabOf(h, a);
@@ -92,7 +91,7 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
     save: async (a) => {
       const t = tabOf(h, a);
       const path = a.path === undefined ? null : pathArg(a);
-      if (t.docx) {
+      if (t.kind === "docx") {
         // A Word tab (M15): its .docx, a .docx copy, or a PDF of its pages (the tab stays).
         const pdf = !!path && /\.pdf$/i.test(path);
         if (a.copy === true && !path) throw new AgentError("`copy` needs `path`");
@@ -122,7 +121,7 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
     undo: async (a) => {
       const { tab } = viewerOf(h, a);
       if (!tab.canUndo) throw new AgentError("nothing to undo");
-      if (tab.docx) {
+      if (tab.kind === "docx") {
         const x = await h.docx(tab.id, (doc) => docxUndo(doc));
         return {
           tab: tab.id,
@@ -132,13 +131,12 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
         };
       }
       const c = await h.edit(tab.id, (doc) => editUndo(doc));
-      h.afterHistory(tab.id);
       return status(tab.id, c);
     },
     redo: async (a) => {
       const { tab } = viewerOf(h, a);
       if (!tab.canRedo) throw new AgentError("nothing to redo");
-      if (tab.docx) {
+      if (tab.kind === "docx") {
         const x = await h.docx(tab.id, (doc) => docxRedo(doc));
         return {
           tab: tab.id,
@@ -148,7 +146,6 @@ export function documentTools(h: AgentHost): Record<string, Handler> {
         };
       }
       const c = await h.edit(tab.id, (doc) => editRedo(doc));
-      h.afterHistory(tab.id);
       return status(tab.id, c);
     },
     status: async (a) => tabStatus(tabOf(h, a).id),

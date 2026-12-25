@@ -32,6 +32,7 @@ Typst 0.14 (the document writer, M9) brings krilla 0.5 and hayro 0.4 from crates
 - `pdfcraft-print` (M26) does not resolve beside edits: craft-libs' `craft-i18n` asks for `icu_locale_core ~2.3` and edits' lock has 2.4.0 (from Tauri's `url`).
 - `pdfcraft-js` (M24) with `pdfcraft-print`: boa 0.22 asks for `icu_normalizer ~2.3.0`, the same clash.
 - `pdfcraft-export` (M21) and `pdfcraft-js` alone were not tried.
+- `pdfcraft-print` (M26) and craft-libs' `craft-print` bring storytold's fork of winprint.rs (`winprint`, BSD-3-Clause; `craft-winprint-gdi`, MIT OR Apache-2.0), pinned by rev in their own `Cargo.toml` at three revisions, so `deny.toml` allows that repository too.
 
 ## The bridge
 

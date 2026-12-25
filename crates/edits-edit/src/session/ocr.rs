@@ -9,8 +9,6 @@
 //! order, left to right as they appear on the page (arabic-ocr's measured
 //! choice: PDFium and MuPDF both rebuild right-to-left text from positions).
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
 use super::pages::Out;
@@ -61,24 +59,6 @@ end
 end
 ";
 
-/// Combining marks of the Arabic script (and the general ones): drawn
-/// with no advance, over the middle of the letter they belong to.
-const MARKS: [(u32, u32); 9] = [
-    (0x0300, 0x036F),
-    (0x0610, 0x061A),
-    (0x064B, 0x065F),
-    (0x0670, 0x0670),
-    (0x06D6, 0x06DC),
-    (0x06DF, 0x06E4),
-    (0x06E7, 0x06E8),
-    (0x06EA, 0x06ED),
-    (0x08D3, 0x08FF),
-];
-
-fn is_mark(c: char) -> bool {
-    MARKS.iter().any(|(a, b)| (*a..=*b).contains(&(c as u32)))
-}
-
 /// The font's resource name on pages.
 pub(super) const FONT: &str = "EditsOcr";
 
@@ -116,7 +96,7 @@ pub(super) fn font_objects(out: &mut Out) -> Ref {
     cid.set(b"FontDescriptor", Obj::Ref(desc));
     cid.set(b"DW", Obj::Int(GLYPH_WIDTH as i64));
     let mut widths = Vec::new();
-    for (a, b) in MARKS {
+    for &(a, b) in edits_text::script::mark_ranges(edits_text::script::MarkSet::All) {
         widths.extend([Obj::Int(a as i64), Obj::Int(b as i64), Obj::Int(0)]);
     }
     cid.set(b"W", Obj::Array(widths));
@@ -146,7 +126,7 @@ fn shown_codes(shown: &str) -> (String, usize) {
     let mut n = 0;
     let mut in_marks = false;
     for c in shown.chars().filter(|c| (*c as u32) <= 0xFFFF) {
-        let mark = is_mark(c);
+        let mark = edits_text::script::is_mark(c, edits_text::script::MarkSet::All);
         if mark && !in_marks {
             out += &format!("-{half} ");
         } else if !mark && in_marks {
@@ -168,7 +148,7 @@ fn shown_codes(shown: &str) -> (String, usize) {
 /// q/Q): every word, invisible, its font size the box height and stretched
 /// to the box width. Coordinates are user space.
 pub(super) fn content(layer: &OcrLayer) -> Vec<u8> {
-    let mut s = String::from("Q\nq\nBT\n3 Tr\n");
+    let mut s = String::from("q\nBT\n3 Tr\n");
     for w in &layer.words {
         let (codes, n) = shown_codes(&w.shown);
         if n == 0 {
@@ -205,29 +185,30 @@ impl Session {
     /// layer edits gave them before. `run` names one OCR run: while the
     /// last change is the same run's, pages are added to that change, so a
     /// whole run is undone in one step.
-    pub fn set_page_text(&mut self, run: u64, layers: Vec<(u32, OcrLayer)>) -> Result<(), EditError> {
+    pub fn set_page_text(&mut self, run: u64, layers: Vec<(u32, OcrLayer)>) -> Result<super::Effect, EditError> {
         let idx: Vec<u32> = layers.iter().map(|l| l.0).collect();
         self.checked(&idx)?;
         let mut order = self.order().to_vec();
+        let kept = self.layers.ocr.len();
         for (i, layer) in layers {
-            self.ocr.push(Arc::new(layer));
-            order[i as usize].ocr = Some(self.ocr.len() as u32 - 1);
+            order[i as usize].layers.ocr = Some(self.layers.ocr.push(layer));
         }
         let same_run = self.ocr_run.is_some_and(|(r, seq)| r == run && self.undo.last().is_some_and(|u| u.0 == seq));
-        if same_run { self.replace_order(order) } else { self.set_order(order) }?;
+        let eff = if same_run { self.replace_order(order) } else { self.set_order(order) }
+            .inspect_err(|_| self.layers.ocr.truncate(kept))?;
         if !same_run {
             self.ocr_run = self.undo.last().map(|u| (run, u.0));
         }
-        Ok(())
+        Ok(eff)
     }
 
     /// Takes away the text layers edits added to `pages` since the file was
     /// last saved.
-    pub fn remove_page_text(&mut self, pages: &[u32]) -> Result<(), EditError> {
+    pub fn remove_page_text(&mut self, pages: &[u32]) -> Result<super::Effect, EditError> {
         let set = self.checked(pages)?;
         let mut order = self.order().to_vec();
         for i in set {
-            order[i].ocr = None;
+            order[i].layers.ocr = None;
         }
         self.set_order(order)
     }
@@ -240,7 +221,7 @@ impl Session {
 
     /// True if edits added a text layer to the page at `index`.
     pub fn has_page_text(&self, index: u32) -> bool {
-        self.order().get(index as usize).is_some_and(|s| s.ocr.is_some())
+        self.order().get(index as usize).is_some_and(|s| s.layers.ocr.is_some())
     }
 }
 
@@ -260,7 +241,7 @@ mod tests {
         // 3 glyphs of 0.5 em at 20 pt = 30 pt, stretched to 100 pt.
         assert!(s.contains("/EditsOcr 20 Tf 333.33"), "{s}");
         assert!(s.contains(" 100 680 Tm [<0062> <0061> <0020>] TJ"), "{s}");
-        assert!(s.starts_with("Q\nq\nBT\n3 Tr\n") && s.ends_with("ET\nQ\n"));
+        assert!(s.starts_with("q\nBT\n3 Tr\n") && s.ends_with("ET\nQ\n"));
     }
 
     #[test]

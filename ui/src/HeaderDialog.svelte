@@ -32,8 +32,6 @@
   let watermark = $state("");
   let wmSize = $state(60);
   let wmOpacity = $state(25);
-  let busy = $state(false);
-  let error = $state("");
 
   const pages = $derived(which === "all" ? [...Array(count).keys()] : chosen);
   const empty = $derived([...header, ...footer, watermark].every((s) => !s.trim()));
@@ -41,19 +39,6 @@
 
   function preset(text: string) {
     footer = ["", text, ""];
-  }
-
-  async function run(fn: () => Promise<void>) {
-    busy = true;
-    error = "";
-    try {
-      await fn();
-      onclose();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
   }
 
   function go() {
@@ -72,7 +57,7 @@
       watermark_color: [0.8, 0.1, 0.1],
       watermark_opacity: wmOpacity / 100,
     };
-    void run(() => ondecorate(pages, d));
+    return ondecorate(pages, d);
   }
 </script>
 
@@ -80,8 +65,6 @@
   title={t("hf.title")}
   ok={t("hf.ok")}
   canOk={!empty && pages.length > 0}
-  {busy}
-  {error}
   onok={go}
   oncancel={onclose}
   wide
@@ -119,7 +102,10 @@
     {/each}
   </div>
   <div class="row">
-    <label>{t("hf.size")} <input type="number" min="4" max="72" bind:value={size} /> pt</label>
+    <label>
+      {t("hf.size")} <input type="number" min="4" max="72" bind:value={size} />
+      {t("unit.ptShort")}
+    </label>
     <label>
       {t("hf.color")}
       <select bind:value={color}>
@@ -136,12 +122,15 @@
     <legend>{t("hf.watermark")}</legend>
     <input type="text" dir="auto" bind:value={watermark} placeholder={t("hf.watermarkHint")} />
     <div class="row">
-      <label>{t("hf.size")} <input type="number" min="8" max="400" bind:value={wmSize} /> pt</label>
+      <label>
+        {t("hf.size")} <input type="number" min="8" max="400" bind:value={wmSize} />
+        {t("unit.ptShort")}
+      </label>
       <label>{t("hf.opacity")} <input type="number" min="2" max="100" bind:value={wmOpacity} /> %</label>
     </div>
   </fieldset>
   <p class="note">{t("hf.note")}</p>
-  {#snippet extra()}
+  {#snippet extra({ busy, run })}
     <button type="button" disabled={busy || !pages.length} onclick={() => void run(() => onremove(pages))}>
       {t("hf.remove")}
     </button>

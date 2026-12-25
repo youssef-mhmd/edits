@@ -10,24 +10,20 @@
 //! in `main` runs scripts in workers; any other (unit tests) runs them in
 //! its own process.
 
-use std::io::{BufReader, BufWriter, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pdfcraft_js::session::{Job, ScriptSession};
 use pdfcraft_js::{DocInfo, Event, FieldState, FieldType};
 use serde::{Deserialize, Serialize};
+
+use crate::child::{self, Stop, Supervised};
 
 /// The argument that makes the exe a script worker.
 pub const SCRIPT_WORKER_ARG: &str = "--edits-script-worker";
 
 /// A worker using more than this (private bytes on Windows) is ended.
 pub const MEMORY_LIMIT: u64 = 256_000_000;
-
-/// How often the app looks at a running worker.
-const POLL: Duration = Duration::from_millis(15);
 
 /// Time a worker gets past a run's own limit before it is ended (its own
 /// limit answers first unless the engine is stuck).
@@ -145,12 +141,12 @@ impl ScriptEngine {
         }
         let worker = match self.worker.take() {
             Some(w) => w,
-            None => match Worker::spawn() {
+            None => match Worker::spawn(SCRIPT_WORKER_ARG, "script-worker-replies", MAX_FRAME, MEMORY_LIMIT) {
                 Ok(w) => w,
                 Err(e) => return WireOutcome::failed(&format!("the script engine could not start: {e}")),
             },
         };
-        let (outcome, keep) = worker.run(&job);
+        let (outcome, keep) = run_in(worker, &job);
         self.worker = keep;
         outcome
     }
@@ -246,126 +242,30 @@ fn run_here(session: &mut ScriptSession, j: WireJob) -> (WireOutcome, bool) {
 }
 
 fn serve() {
-    let mut input = BufReader::new(std::io::stdin().lock());
-    let mut out = BufWriter::new(std::io::stdout().lock());
     let mut session = ScriptSession::default();
-    while let Ok(job) = read_json::<WireJob>(&mut input) {
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_here(&mut session, job)));
-        let (outcome, stuck) = ran.unwrap_or_else(|_| (WireOutcome::failed("the script engine failed"), true));
-        if send_json(&mut out, &outcome).and_then(|()| out.flush()).is_err() || stuck {
-            // A script still running holds the engine: end the process, and
-            // with it the script; the app starts a new worker.
-            std::process::exit(0);
-        }
+    let panicked = || WireOutcome::failed("the script engine failed");
+    if child::serve_loop(MAX_FRAME, panicked, |job: WireJob| run_here(&mut session, job)) {
+        // A script still running holds the engine: end the process, and
+        // with it the script; the app starts a new worker.
+        std::process::exit(0);
     }
 }
 
 /// A running script worker.
-struct Worker {
-    child: Child,
-    input: BufWriter<ChildStdin>,
-    replies: Receiver<std::io::Result<WireOutcome>>,
-    sys: sysinfo::System,
-}
+type Worker = Supervised<WireOutcome>;
 
-impl Worker {
-    fn spawn() -> std::io::Result<Worker> {
-        let mut child = spawn_self(SCRIPT_WORKER_ARG)?;
-        let input = BufWriter::new(child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?);
-        let mut output = BufReader::new(child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?);
-        let (tx, replies) = sync_channel(1);
-        std::thread::Builder::new().name("script-worker-replies".into()).spawn(move || {
-            loop {
-                let r = read_json::<WireOutcome>(&mut output);
-                let end = r.is_err();
-                if tx.send(r).is_err() || end {
-                    break;
-                }
-            }
-        })?;
-        let sys = sysinfo::System::new().map_err(|e| std::io::Error::other(e.to_string()))?;
-        Ok(Worker { child, input, replies, sys })
-    }
-
-    /// Runs a job; gives the worker back unless it was ended.
-    fn run(mut self, job: &WireJob) -> (WireOutcome, Option<Worker>) {
-        if send_json(&mut self.input, job).and_then(|()| self.input.flush()).is_err() {
-            return (WireOutcome::failed("the script engine stopped"), None);
+/// Runs a job; gives the worker back unless it was ended.
+fn run_in(mut worker: Worker, job: &WireJob) -> (WireOutcome, Option<Worker>) {
+    match worker.call(job, Duration::from_millis(job.limit_ms) + GRACE) {
+        // A worker whose script was ended ends itself after answering.
+        Ok(o) => {
+            let keep = !o.ended;
+            (o, keep.then_some(worker))
         }
-        let deadline = Instant::now() + Duration::from_millis(job.limit_ms) + GRACE;
-        loop {
-            match self.replies.recv_timeout(POLL) {
-                Ok(Ok(o)) => {
-                    // A worker whose script was ended ends itself after answering.
-                    let keep = !o.ended;
-                    return (o, keep.then_some(self));
-                }
-                Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
-                    return (WireOutcome::failed("the script engine stopped"), None);
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            if self.memory() > MEMORY_LIMIT {
-                return (WireOutcome::failed("the script used too much memory"), None);
-            }
-            if Instant::now() > deadline {
-                return (WireOutcome::failed("the script ran out of time"), None);
-            }
-        }
+        Err(Stop::Memory) => (WireOutcome::failed("the script used too much memory"), None),
+        Err(Stop::Timeout) => (WireOutcome::failed("the script ran out of time"), None),
+        Err(Stop::Stopped) => (WireOutcome::failed("the script engine stopped"), None),
     }
-
-    fn memory(&mut self) -> u64 {
-        process_memory(&mut self.sys, self.child.id())
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// Starts this program again with `arg`, its stdin and stdout piped, and no
-/// window on Windows.
-pub(crate) fn spawn_self(arg: &str) -> std::io::Result<Child> {
-    let exe = std::env::current_exe()?;
-    let mut c = Command::new(exe);
-    c.arg(arg).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        c.creation_flags(CREATE_NO_WINDOW);
-    }
-    c.spawn()
-}
-
-/// The memory process `pid` uses: private bytes on Windows.
-pub(crate) fn process_memory(sys: &mut sysinfo::System, pid: u32) -> u64 {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
-    let pid = Pid::from_u32(pid);
-    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing().with_memory());
-    sys.process(pid).map(|p| if cfg!(windows) { p.virtual_memory() } else { p.memory() }).unwrap_or(0)
-}
-
-pub(crate) fn send_json(w: &mut impl Write, v: &impl Serialize) -> std::io::Result<()> {
-    let body = serde_json::to_vec(v).map_err(std::io::Error::other)?;
-    let len = u32::try_from(body.len()).map_err(std::io::Error::other)?;
-    w.write_all(&len.to_le_bytes())?;
-    w.write_all(&body)
-}
-
-pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(r: &mut impl Read) -> std::io::Result<T> {
-    let mut len = [0u8; 4];
-    r.read_exact(&mut len)?;
-    let len = u32::from_le_bytes(len) as usize;
-    if len > MAX_FRAME {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "message too large"));
-    }
-    let mut body = vec![0u8; len];
-    r.read_exact(&mut body)?;
-    serde_json::from_slice(&body).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 #[cfg(test)]
@@ -389,8 +289,8 @@ mod tests {
             limit_ms: 1000,
         };
         let mut b = Vec::new();
-        send_json(&mut b, &job).unwrap();
-        let back: WireJob = read_json(&mut b.as_slice()).unwrap();
+        edits_edit::wire::send_json(&mut b, &job).unwrap();
+        let back: WireJob = edits_edit::wire::read_json(&mut b.as_slice(), MAX_FRAME).unwrap();
         assert_eq!(back.script, job.script);
         assert_eq!(back.target_id, Some(7));
     }

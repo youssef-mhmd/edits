@@ -2,8 +2,10 @@
   // First-run tips: a small card in the corner that walks through the main
   // tools. It never blocks the window; closing it ends it for good (the
   // command palette brings it back).
+  import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
   import { t, type Key } from "./i18n.svelte";
+  import { dialogOpen, watchModals } from "./modals";
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -17,10 +19,13 @@
     { icon: "collapse", title: "tips.ribbonTitle", body: "tips.ribbon" },
   ];
   let at = $state(0);
+  // Out of the way while a dialog or prompt is open.
+  let covered = $state(dialogOpen());
+  onMount(() => watchModals(() => (covered = dialogOpen())));
   const tip = $derived(TIPS[at]);
 </script>
 
-<aside class="tips" aria-labelledby="tips-title" aria-live="polite">
+<aside class="tips" aria-labelledby="tips-title" aria-live="polite" hidden={covered}>
   <div class="head">
     <span class="art"><Icon name={tip.icon} size={20} /></span>
     <div class="words">
@@ -48,6 +53,9 @@
 </aside>
 
 <style>
+  .tips[hidden] {
+    display: none;
+  }
   .tips {
     position: absolute;
     right: 16px;

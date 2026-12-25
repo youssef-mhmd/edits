@@ -11,16 +11,14 @@
 //! Lines recognised in this session are known by "ocr<layer>.<line>";
 //! invisible text in the file is edited as its paragraphs are.
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
 use super::ocr::{OcrLayer, OcrWord};
 use super::pages::PageSrc;
-use super::text::{OrigLine, ParaStyle, Paragraph, TextEdit};
 use super::{EditError, Session};
 use crate::content::layout::reading_order;
 use crate::textedit::fonts::installed::{arabic_family, family_for};
+use crate::textedit::model::{OrigLine, ParaStyle, Paragraph, TextEdit};
 
 /// How an edit on a scan covers what it replaces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,10 +63,6 @@ fn word_box(w: &OcrWord) -> [f32; 4] {
     ]
 }
 
-fn is_mark(c: char) -> bool {
-    crate::content::layout::is_mark(c)
-}
-
 /// A layer's words as lines: words whose boxes overlap in height by half
 /// the smaller one, top to bottom.
 pub(super) fn ocr_lines(layer: &OcrLayer) -> Vec<OcrLine> {
@@ -99,7 +93,7 @@ pub(super) fn ocr_lines(layer: &OcrLayer) -> Vec<OcrLine> {
             let mut units: Vec<String> = Vec::new();
             let mut marks = String::new();
             for c in shown.chars() {
-                if is_mark(c) {
+                if edits_text::script::is_mark(c, edits_text::script::MarkSet::All) {
                     marks.push(c);
                 } else {
                     units.push(format!("{c}{marks}"));
@@ -127,7 +121,7 @@ fn line_box(boxes: &[[f32; 4]], words: &[usize]) -> [f32; 4] {
 /// and baseline; the font, of those installed, that sets the old text
 /// closest to the line's width; then the size fitted to that width.
 pub(crate) fn scan_style(lines: &[[f32; 4]], text: &str, ink: [f32; 3], look: Option<&ScanLook>) -> ParaStyle {
-    let rtl = text.chars().filter(|c| crate::content::layout::is_rtl(*c)).count() * 2 > text.chars().count();
+    let rtl = text.chars().filter(|c| edits_text::script::is_rtl(*c)).count() * 2 > text.chars().count();
     let mut heights: Vec<f32> = lines.iter().map(|b| b[3] - b[1]).collect();
     heights.sort_by(f32::total_cmp);
     let h = heights.get(heights.len() / 2).copied().unwrap_or(12.0).max(1.0);
@@ -256,8 +250,8 @@ impl Session {
     /// paragraphs (one a line) that can be corrected.
     pub(super) fn ocr_paragraphs(&self, index: u32) -> Vec<Paragraph> {
         let Some(slot) = self.order().get(index as usize) else { return Vec::new() };
-        let Some(k) = slot.ocr else { return Vec::new() };
-        let Some(layer) = self.ocr.get(k as usize) else { return Vec::new() };
+        let Some(k) = slot.layers.ocr else { return Vec::new() };
+        let Some(layer) = self.layers.ocr.at(Some(k)) else { return Vec::new() };
         ocr_lines(layer)
             .into_iter()
             .enumerate()
@@ -268,7 +262,7 @@ impl Session {
                     end: l.text.len(),
                     look: crate::textedit::spans::look_of_style(&style),
                 }];
-                let (spans, _) = super::text::span_views(&l.text, &one);
+                let (spans, _) = crate::textedit::model::span_views(&l.text, &one);
                 Paragraph {
                     id: format!("ocr{k}.{i}"),
                     style,
@@ -292,7 +286,13 @@ impl Session {
     /// Gives recognised line or paragraph `id` on the scanned page at
     /// `index` new text: it is covered with `background` and written in
     /// `ink` (one undo step).
-    pub fn set_scan_text(&mut self, index: u32, id: &str, text: &str, look: &ScanLook) -> Result<(), EditError> {
+    pub fn set_scan_text(
+        &mut self,
+        index: u32,
+        id: &str,
+        text: &str,
+        look: &ScanLook,
+    ) -> Result<super::Effect, EditError> {
         let (background, ink) = (look.paper, look.ink);
         self.checked(&[index])?;
         let text = text.replace("\r\n", "\n");
@@ -300,9 +300,9 @@ impl Session {
         if !matches!(slot.src, PageSrc::Base(_)) {
             return Err(EditError::Pages("only pages of the file itself can be corrected".into()));
         }
-        let mut edits: Vec<TextEdit> =
-            slot.text.and_then(|k| self.text_lists.get(k as usize)).map(|l| l.as_ref().clone()).unwrap_or_default();
+        let mut edits: Vec<TextEdit> = self.layers.text.clone_at(slot.layers.text);
         let mut order = self.order().to_vec();
+        let kept = self.layers.ocr.len();
         if let Some(e) = edits.iter_mut().find(|e| e.id == id) {
             // Corrected again.
             e.text = text;
@@ -324,17 +324,16 @@ impl Session {
                 k.parse().map_err(|_| EditError::Pages("no such line".into()))?,
                 i.parse().map_err(|_| EditError::Pages("no such line".into()))?,
             );
-            if slot.ocr != Some(k) {
+            if slot.layers.ocr != Some(k) {
                 return Err(EditError::Pages("that line is no longer recognised".into()));
             }
-            let layer = self.ocr.get(k as usize).cloned().ok_or_else(|| EditError::Pages("no such line".into()))?;
+            let layer = self.layers.ocr.at(Some(k)).cloned().ok_or_else(|| EditError::Pages("no such line".into()))?;
             let line = ocr_lines(&layer).into_iter().nth(i).ok_or_else(|| EditError::Pages("no such line".into()))?;
             let mut rest = layer.as_ref().clone();
             let gone: std::collections::HashSet<usize> = line.words.iter().copied().collect();
             rest.words =
                 rest.words.into_iter().enumerate().filter(|(w, _)| !gone.contains(w)).map(|(_, w)| w).collect();
-            self.ocr.push(Arc::new(rest));
-            order[index as usize].ocr = Some(self.ocr.len() as u32 - 1);
+            order[index as usize].layers.ocr = Some(self.layers.ocr.push(rest));
             edits.push(TextEdit {
                 id: id.to_string(),
                 lines: vec![OrigLine {
@@ -378,10 +377,11 @@ impl Session {
                 force: false,
             });
         }
-        self.text_lists.push(Arc::new(edits));
-        order[index as usize].text = Some(self.text_lists.len() as u32 - 1);
-        self.set_order(order)?;
-        Ok(())
+        order[index as usize].layers.text = Some(self.layers.text.push(edits));
+        self.set_order(order).inspect_err(|_| {
+            self.layers.text.pop();
+            self.layers.ocr.truncate(kept);
+        })
     }
 }
 
@@ -442,7 +442,12 @@ mod tests {
             "a correction can be opened again"
         );
         assert_eq!(now.iter().filter(|p| p.scan && !p.edited).count(), 1, "the other line is still recognised");
-        assert!(!s.order()[0].ocr.is_some_and(|k| ocr_lines(&s.ocr[k as usize]).iter().any(|l| l.text == "سلام")));
+        assert!(
+            !s.order()[0]
+                .layers
+                .ocr
+                .is_some_and(|k| ocr_lines(&s.layers.ocr[k as usize]).iter().any(|l| l.text == "سلام"))
+        );
         // One undo step brings the line back, recognised.
         s.undo().unwrap();
         assert!(s.paragraphs(0).unwrap().iter().any(|p| p.scan && !p.edited && p.text == "سلام"));

@@ -19,6 +19,8 @@ pub struct Tool {
     pub route: Route,
     /// Reports progress and has no timeout (OCR, compress, export).
     pub long: bool,
+    /// May be one of a `batch`'s edits (M14).
+    pub batchable: bool,
 }
 
 /// One argument: name, type, required, description. Types: `integer`,
@@ -69,8 +71,14 @@ const FULL: Arg = (
 );
 
 macro_rules! tool {
+    ($name:literal, $route:ident, $long:literal, batchable, $desc:literal, [$($arg:expr),* $(,)?]) => {
+        tool!(@ $name, $route, $long, true, $desc, [$($arg),*])
+    };
     ($name:literal, $route:ident, $long:literal, $desc:literal, [$($arg:expr),* $(,)?]) => {
-        Tool { name: $name, description: $desc, schema: || schema(&[$($arg),*]), route: Route::$route, long: $long }
+        tool!(@ $name, $route, $long, false, $desc, [$($arg),*])
+    };
+    (@ $name:literal, $route:ident, $long:literal, $b:literal, $desc:literal, [$($arg:expr),*]) => {
+        Tool { name: $name, description: $desc, schema: || schema(&[$($arg),*]), route: Route::$route, long: $long, batchable: $b }
     };
 }
 
@@ -292,6 +300,7 @@ static CATALOG: &[Tool] = &[
         "annotate",
         Front,
         false,
+        batchable,
         "Adds a comment or markup. Markup and notes can name text with match instead of boxes. A freetext box takes its text's height and answers with layout, as item_add.",
         [
             TAB,
@@ -347,6 +356,7 @@ static CATALOG: &[Tool] = &[
         "annotation_update",
         Front,
         false,
+        batchable,
         "Moves, resizes or restyles a comment (ids from annotations).",
         [
             TAB,
@@ -371,6 +381,7 @@ static CATALOG: &[Tool] = &[
         "annotation_remove",
         Front,
         false,
+        batchable,
         "Deletes a comment (ids from annotations).",
         [TAB, ("id", "integer", true, "Annotation id.")]
     ),
@@ -460,14 +471,14 @@ static CATALOG: &[Tool] = &[
     ),
     tool!(
         "pages_extract",
-        Front,
+        Rust,
         true,
         "Writes some pages to a new PDF.",
         [TAB, PAGES, ("path", "string", true, "The new file."), OVERWRITE,]
     ),
     tool!(
         "split",
-        Front,
+        Rust,
         true,
         "Splits a document into files in a folder, every n pages or by ranges.",
         [
@@ -480,14 +491,14 @@ static CATALOG: &[Tool] = &[
     ),
     tool!(
         "merge",
-        Front,
+        Rust,
         true,
         "Joins PDFs into one new file.",
         [("paths", "array<string>", true, "The PDFs, in order."), ("path", "string", true, "The new file."), OVERWRITE,]
     ),
     tool!(
         "images_to_pdf",
-        Front,
+        Rust,
         true,
         "Makes a PDF of pictures, one per page.",
         [
@@ -502,6 +513,7 @@ static CATALOG: &[Tool] = &[
         "field_set",
         Front,
         false,
+        batchable,
         "Fills in a form field (names from fields); the form's scripts run. Text, true/false for check boxes, a choice.",
         [
             TAB,
@@ -518,6 +530,7 @@ static CATALOG: &[Tool] = &[
         "field_button",
         Front,
         false,
+        batchable,
         "Presses a form's push button (kind button in fields), running its script.",
         [TAB, ("field", "string", true, "The button's name.")]
     ),
@@ -526,6 +539,7 @@ static CATALOG: &[Tool] = &[
         "sign",
         Front,
         false,
+        batchable,
         "Places a signature: a saved one (signatures) or a PNG.",
         [
             TAB,
@@ -540,6 +554,7 @@ static CATALOG: &[Tool] = &[
         "paragraph_set",
         Front,
         false,
+        batchable,
         "Rewrites, restyles, moves or deletes a paragraph (id from paragraphs, or find by text). One undo step. Answers with layout, as item_add, and runs_over: boxes of other content its lines cover.",
         [
             TAB,
@@ -574,6 +589,7 @@ static CATALOG: &[Tool] = &[
             ("family", "string", false, "Font family (see fonts)."),
             ("bold", "boolean", false, "Bold."),
             ("italic", "boolean", false, "Italic."),
+            ("underline", "boolean", false, "Underlined (a rule under the text, in its colour)."),
             ("size", "number", false, "Font size in points."),
             ("color", "array<number>", false, "[r, g, b], each 0 to 1."),
             ("align", "enum:left|center|right|justify|start", false, "Alignment."),
@@ -610,6 +626,7 @@ static CATALOG: &[Tool] = &[
         "scan_set",
         Front,
         false,
+        batchable,
         "Corrects a recognised line on a scanned page (paragraphs with scan true).",
         [
             TAB,
@@ -627,6 +644,7 @@ static CATALOG: &[Tool] = &[
         "object_set",
         Front,
         false,
+        batchable,
         "Moves or resizes a picture, drawing or form object (give rect, its new box), replaces a picture, or deletes one (ids from objects). Nothing else on the page changes.",
         [
             TAB,
@@ -641,6 +659,7 @@ static CATALOG: &[Tool] = &[
         "link_set",
         Front,
         false,
+        batchable,
         "Adds a link (no id), or changes or deletes one (ids from links).",
         [
             TAB,
@@ -657,6 +676,7 @@ static CATALOG: &[Tool] = &[
         "bookmark_edit",
         Front,
         false,
+        batchable,
         "Adds, renames, retargets, deletes or moves a bookmark. Paths are positions from 1.",
         [
             TAB,
@@ -673,6 +693,7 @@ static CATALOG: &[Tool] = &[
         "item_add",
         Front,
         false,
+        batchable,
         "Adds a text box, picture, rectangle, ellipse, line, arrow or table. Answers with layout: the box drawn (text grows it), lines, wrapped, wrapped_cells, overflow past rect.",
         [
             TAB,
@@ -715,6 +736,7 @@ static CATALOG: &[Tool] = &[
         "item_set",
         Front,
         false,
+        batchable,
         "Moves, resizes or deletes one item (ids from items), keeping its contents and the other items. One undo step. Answers with its rect and, for text and tables, layout.",
         [
             TAB,
@@ -743,6 +765,7 @@ static CATALOG: &[Tool] = &[
         "items_set",
         Front,
         false,
+        batchable,
         "Replaces a page's whole item list (as items gives it, rects in points). One undo step. Each item answers with layout, as item_add.",
         [
             TAB,
@@ -832,6 +855,7 @@ static CATALOG: &[Tool] = &[
         "properties_set",
         Front,
         false,
+        batchable,
         "Sets the document's title, author, subject or keywords (an undo step).",
         [
             TAB,
@@ -908,7 +932,7 @@ static CATALOG: &[Tool] = &[
     ),
     tool!(
         "export",
-        Front,
+        Rust,
         true,
         "Writes pages as PNG or JPEG pictures to a folder, or exports the document as Word (.docx), HTML, RTF, Markdown (.md) or plain text (.txt).",
         [
@@ -923,8 +947,57 @@ static CATALOG: &[Tool] = &[
         ]
     ),
     tool!(
+        "print_layout",
+        Rust,
+        true,
+        "Lays out pages on sheets as the Print dialog does (size, pages per sheet, booklet, poster) and writes them as a PDF ready to print, with each sheet's size and pages.",
+        [
+            TAB,
+            ("path", "string", true, "The PDF of sheets to write."),
+            ("pages", "array<integer>", false, "Page numbers, from 1 (default all)."),
+            (
+                "layout",
+                "enum:size|multiple|booklet|poster",
+                false,
+                "How pages go on sheets (default size: one per sheet)."
+            ),
+            (
+                "size",
+                "enum:fit|actual|shrink|custom",
+                false,
+                "Layout size: fit (default), actual, shrink oversized pages, or custom with scale."
+            ),
+            ("scale", "number", false, "Percent, 1 to 1000: size custom (default 100) or poster tiles (default 200)."),
+            ("per_sheet", "integer", false, "Layout multiple: pages per sheet, 2 to 64 (default 4)."),
+            ("cols", "integer", false, "Layout multiple: a custom grid, 1 to 99 columns (with rows)."),
+            ("rows", "integer", false, "Layout multiple: a custom grid, 1 to 99 rows (with cols)."),
+            (
+                "order",
+                "enum:horizontal|horizontal-reversed|vertical|vertical-reversed|cut-stack",
+                false,
+                "Layout multiple: page order (default horizontal; horizontal-reversed reads right to left)."
+            ),
+            ("border", "boolean", false, "Layout multiple: a line round each page."),
+            ("subset", "enum:both|front|back", false, "Layout booklet: sides to print (default both)."),
+            ("binding", "enum:left|right", false, "Layout booklet: binding edge (right for right-to-left books)."),
+            ("creep", "number", false, "Layout booklet: points per sheet, 0 to 10 (default 0)."),
+            ("overlap", "number", false, "Layout poster: overlap between tiles in points, 0 to 144 (default 18)."),
+            ("cut_marks", "boolean", false, "Layout poster: cut marks (default true)."),
+            ("paper", "enum:a4|a3|a5|letter|legal|tabloid", false, "Paper (default a4)."),
+            ("paper_size", "array<number>", false, "Or the paper as [width, height] in points."),
+            ("orientation", "enum:auto|portrait|landscape", false, "Sheet orientation (default auto)."),
+            (
+                "content",
+                "enum:document|document-and-markups|document-and-stamps|form-fields-only",
+                false,
+                "What prints (default document-and-markups)."
+            ),
+            OVERWRITE,
+        ]
+    ),
+    tool!(
         "comments_export",
-        Front,
+        Rust,
         true,
         "Exports comments (XFDF) and/or form data (XFDF, FDF, XML, CSV, tab-delimited text) to a file.",
         [
@@ -952,6 +1025,7 @@ static CATALOG: &[Tool] = &[
         "measure",
         Front,
         false,
+        batchable,
         "Measures drawings at the page's scale: list saved measurements, read points, add a distance, perimeter or area, or get or set the page's scale (ratio, or two points and real).",
         [
             TAB,
@@ -1099,25 +1173,13 @@ pub fn find(name: &str) -> Option<&'static Tool> {
     catalog().iter().find(|t| t.name == name)
 }
 
-/// Tools `batch` takes (M14); `agent.ts` `BATCHABLE` lists the same.
-pub const BATCHABLE: &[&str] = &[
-    "annotate",
-    "annotation_update",
-    "annotation_remove",
-    "paragraph_set",
-    "item_add",
-    "item_set",
-    "items_set",
-    "object_set",
-    "link_set",
-    "field_set",
-    "field_button",
-    "scan_set",
-    "bookmark_edit",
-    "properties_set",
-    "sign",
-    "measure",
-];
+/// Tools `batch` takes (M14), as the catalog marks them.
+pub fn batchable_names() -> Vec<&'static str> {
+    catalog().iter().filter(|t| t.batchable).map(|t| t.name).collect()
+}
+
+/// Most edits in one batch.
+const MAX_BATCH: usize = 100;
 
 /// Checks `args` against the tool's schema: required keys and the types of
 /// top-level properties. Keys starting with `_` are the host's own. A
@@ -1125,11 +1187,15 @@ pub const BATCHABLE: &[&str] = &[
 pub fn check_args(tool: &Tool, args: &Value) -> Result<(), String> {
     check_one(tool, args)?;
     if tool.name == "batch" {
-        for (i, e) in args["edits"].as_array().into_iter().flatten().enumerate() {
+        let edits = args["edits"].as_array().filter(|e| !e.is_empty()).ok_or("`edits` must list {tool, args}")?;
+        if edits.len() > MAX_BATCH {
+            return Err(format!("at most {MAX_BATCH} edits in one batch"));
+        }
+        for (i, e) in edits.iter().enumerate() {
             let name = e["tool"].as_str().unwrap_or("");
             let sub = find(name)
-                .filter(|_| BATCHABLE.contains(&name))
-                .ok_or_else(|| format!("edits[{i}].tool must be one of {}", BATCHABLE.join(", ")))?;
+                .filter(|t| t.batchable)
+                .ok_or_else(|| format!("edits[{i}].tool must be one of {}", batchable_names().join(", ")))?;
             let mut a = match &e["args"] {
                 Value::Null => json!({}),
                 Value::Object(_) => e["args"].clone(),
@@ -1137,6 +1203,8 @@ pub fn check_args(tool: &Tool, args: &Value) -> Result<(), String> {
             };
             if a.get("tab").is_none_or(Value::is_null) {
                 a["tab"] = args["tab"].clone();
+            } else if a["tab"] != args["tab"] {
+                return Err(format!("edits[{i}]: a batch edits one tab; leave out `tab` or give {}", args["tab"]));
             }
             check_one(sub, &a).map_err(|m| format!("edits[{i}] ({name}): {m}"))?;
         }
@@ -1230,7 +1298,7 @@ mod tests {
         for name in ["docx_paragraphs", "docx_set", "docx_replace", "docx_fields", "docx_field_set"] {
             let t = find(name).unwrap_or_else(|| panic!("{name} is in the catalog"));
             assert_eq!(t.route, Route::Front, "{name}");
-            assert!(!BATCHABLE.contains(&name), "{name} is not a PDF edit");
+            assert!(!find(name).unwrap().batchable, "{name} is not a PDF edit");
         }
         let r = find("docx_replace").unwrap();
         assert!(check_args(r, &serde_json::json!({"tab": 1, "find": "a", "with": "b"})).is_ok());
@@ -1255,9 +1323,21 @@ mod tests {
         assert!(e.contains("edits[0] (item_add)") && e.contains("type"), "{e}");
         let typed = serde_json::json!({"tab": 1, "edits": [{"tool": "annotation_remove", "args": {"id": "x"}}]});
         assert!(check_args(t, &typed).unwrap_err().contains("`id`"));
-        for name in BATCHABLE {
+        let names = batchable_names();
+        assert_eq!(names.len(), 16);
+        let desc = (t.schema)()["properties"]["edits"]["description"].as_str().unwrap_or("").to_owned();
+        for name in names {
             assert!(find(name).is_some_and(|x| x.route == Route::Front && !x.long), "{name}");
+            assert!(desc.contains(name), "batch's `edits` names {name}");
         }
+        let empty = serde_json::json!({"tab": 1, "edits": []});
+        assert!(check_args(t, &empty).unwrap_err().contains("edits"));
+        let many: Vec<_> =
+            (0..101).map(|i| serde_json::json!({"tool": "annotation_remove", "args": {"id": i}})).collect();
+        assert!(check_args(t, &serde_json::json!({"tab": 1, "edits": many})).unwrap_err().contains("at most 100"));
+        let other =
+            serde_json::json!({"tab": 1, "edits": [{"tool": "annotation_remove", "args": {"tab": 2, "id": 3}}]});
+        assert!(check_args(t, &other).unwrap_err().contains("one tab"));
     }
 
     #[test]

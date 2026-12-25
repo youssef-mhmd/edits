@@ -11,7 +11,7 @@ use edits_core::{DocId, DocInfo, Engine};
 use edits_edit::{Protection, Session, pdf::crypt::Permissions};
 
 use crate::Res;
-use crate::check::{password_for, pdf_files};
+use crate::harness::{password_for, pdf_files};
 
 /// Pages compared per file.
 const PAGES: u32 = 5;

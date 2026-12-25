@@ -14,7 +14,7 @@
     onclose: () => void;
   }
 
-  let { report, checking, onrefresh, ongoto, onapplyredact, onclose }: Props = $props();
+  let { report, checking, onrefresh, ongoto, onapplyredact }: Props = $props();
 
   function kindLabel(kind: string): string {
     if (kind === "unapplied-mark") return t("audit.kindMark");
@@ -36,9 +36,6 @@
       <Icon name="refresh" size={14} />
     </button>
     <span class="grow"></span>
-    <button type="button" onclick={onclose} title={t("audit.closeTitle")}>
-      {t("audit.close")}
-    </button>
   </div>
 
   {#if checking && !report}
@@ -108,7 +105,7 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 4px 8px;
+    padding: 4px 6px;
     border-bottom: 1px solid var(--border);
   }
   .bar button {

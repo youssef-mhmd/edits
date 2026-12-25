@@ -124,7 +124,7 @@ const MIN_WORDS: f64 = 0.95;
 fn words(s: &str) -> Vec<String> {
     use unicode_normalization::UnicodeNormalization;
     s.nfc()
-        .filter(|c| *c != '\u{0640}')
+        .filter(|c| *c != edits_text::script::TATWEEL)
         .collect::<String>()
         .split_whitespace()
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())

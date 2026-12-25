@@ -37,7 +37,7 @@
     "expect": true
   },
   {
-    "eval": "document.querySelector('.a11y-panel .bar button:last-of-type').click()",
+    "eval": "document.querySelector('.sidebar .pclose').click()",
     "wait": 300,
     "log": "!!document.querySelector('.a11y-panel')",
     "expect": false

@@ -9,7 +9,6 @@
 //! bookmarks: `dest_of` reads one, `dest` writes one.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -236,9 +235,9 @@ impl Session {
             .get(index as usize)
             .ok_or_else(|| EditError::Pages(format!("there is no page {}", index + 1)))?;
         match slot.src {
-            PageSrc::Base(n) if n == slot.key => Ok((n, slot.links)),
+            PageSrc::Base(n) if n == slot.key => Ok((n, slot.layers.links)),
             PageSrc::Base(_) => Err(EditError::Pages("links on copies of pages cannot be edited".into())),
-            _ => Ok((u32::MAX, slot.links)),
+            _ => Ok((u32::MAX, slot.layers.links)),
         }
     }
 
@@ -259,8 +258,7 @@ impl Session {
     /// The links on the page at `index`, as edited so far.
     pub fn page_links(&self, index: u32) -> Result<Vec<PageLink>, EditError> {
         let (n, list) = self.link_page(index)?;
-        let edits: Vec<LinkEdit> =
-            list.and_then(|k| self.link_lists.get(k as usize)).map(|l| l.as_ref().clone()).unwrap_or_default();
+        let edits: Vec<LinkEdit> = self.layers.links.clone_at(list);
         let by_obj: HashMap<Ref, &LinkEdit> = edits.iter().filter_map(|e| Some((e.obj?, e))).collect();
         let mut out = Vec::new();
         if n != u32::MAX {
@@ -315,12 +313,17 @@ impl Session {
     }
 
     /// Changes link `id` on the page at `index`, or adds one when `id` is
-    /// None (it needs a box and a target). One undo step; returns the link's id.
-    pub fn set_link(&mut self, index: u32, id: Option<&str>, change: LinkChange) -> Result<String, EditError> {
+    /// None (it needs a box and a target). One undo step; returns the link's id
+    /// and what changed.
+    pub fn set_link(
+        &mut self,
+        index: u32,
+        id: Option<&str>,
+        change: LinkChange,
+    ) -> Result<(String, super::Effect), EditError> {
         self.checked(&[index])?;
         let (n, list) = self.link_page(index)?;
-        let mut edits: Vec<LinkEdit> =
-            list.and_then(|k| self.link_lists.get(k as usize)).map(|l| l.as_ref().clone()).unwrap_or_default();
+        let mut edits: Vec<LinkEdit> = self.layers.links.clone_at(list);
         let target = change.target.map(|t| self.target_from_interface(t)).transpose()?;
         let rect = change.rect.map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]);
         if rect.is_some_and(|r| !r.iter().all(|v| v.is_finite()) || r[2] - r[0] < 1.0 || r[3] - r[1] < 1.0) {
@@ -331,7 +334,7 @@ impl Session {
                 let (Some(rect), Some(target)) = (rect, target.clone()) else {
                     return Err(EditError::Pages("a new link needs a box and a target".into()));
                 };
-                let new = self.link_lists.iter().flat_map(|l| l.iter().map(|e| e.new)).max().unwrap_or(0) + 1;
+                let new = self.layers.links.iter().flat_map(|l| l.iter().map(|e| e.new)).max().unwrap_or(0) + 1;
                 edits.push(LinkEdit { obj: None, new, rect: Some(rect), target: Some(target) });
                 edits.len() - 1
             }
@@ -379,18 +382,15 @@ impl Session {
             }
         }
         let id = link_id(edits.get(at).and_then(|e| e.obj), edits.get(at).map_or(0, |e| e.new));
-        self.link_lists.push(Arc::new(edits));
-        let mut order = self.order().to_vec();
-        order[index as usize].links = Some(self.link_lists.len() as u32 - 1);
-        self.set_order(order)?;
-        Ok(id)
+        let eff = self.set_layer(index, edits)?;
+        Ok((id, eff))
     }
 
     /// Applies page slot links list `k` to a page's annotation list: drops
     /// deleted links, keeps changed ones, reserves new ones; returns the
     /// link objects to write once every page has its object.
     pub(super) fn plan_links(&self, k: u32, list: &mut Vec<Obj>, out: &mut super::pages::Out) -> Vec<(Ref, LinkEdit)> {
-        let Some(edits) = self.link_lists.get(k as usize) else { return Vec::new() };
+        let Some(edits) = self.layers.links.at(Some(k)) else { return Vec::new() };
         let mut write = Vec::new();
         for e in edits.iter() {
             match (e.obj, e.rect) {
@@ -461,7 +461,7 @@ mod tests {
         let mut s = crate::Session::open(&path).unwrap();
         let before = s.page_links(0).unwrap();
         // A web link and a link to page 3, near its top.
-        let web = s
+        let (web, _) = s
             .set_link(
                 0,
                 None,
@@ -472,7 +472,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let to3 = s
+        let (to3, _) = s
             .set_link(
                 0,
                 None,

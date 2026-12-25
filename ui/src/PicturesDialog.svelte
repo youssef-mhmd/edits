@@ -24,8 +24,6 @@
   let size = $state("a4");
   // svelte-ignore state_referenced_locally
   let ocr = $state(canOcr);
-  let busy = $state(false);
-  let error = $state("");
   const nameOf = (p: string) => p.split(/[\\/]/).pop() ?? p;
 
   async function add() {
@@ -53,29 +51,10 @@
     picked = Math.min(picked, files.length - 1);
   }
 
-  async function go() {
-    busy = true;
-    error = "";
-    try {
-      if (await onmake(files, SIZES[size], canOcr && ocr)) onclose();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
-  }
+  const go = () => onmake(files, SIZES[size], canOcr && ocr);
 </script>
 
-<Dialog
-  title={t("pics.title")}
-  ok={t("pics.ok")}
-  canOk={files.length >= 1}
-  {busy}
-  {error}
-  onok={go}
-  oncancel={onclose}
-  wide
->
+<Dialog title={t("pics.title")} ok={t("pics.ok")} canOk={files.length >= 1} onok={go} oncancel={onclose} wide>
   <p class="note">{t("pics.note")}</p>
   <ol class="files" aria-label={t("pics.files")}>
     {#each files as f, k (k)}

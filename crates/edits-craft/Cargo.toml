@@ -21,6 +21,8 @@ pdfcraft-sign = { workspace = true }
 pdfcraft-xfdf = { workspace = true }
 pdfcraft-xfa = { workspace = true }
 pdfcraft-fonts = { workspace = true }
+pdfcraft-print = { workspace = true }
+pdfcraft-model = { workspace = true }
 edits-text = { workspace = true }
 wordcraft-doc = { workspace = true }
 wordcraft-docx = { workspace = true }
