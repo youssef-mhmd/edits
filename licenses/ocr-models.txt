@@ -3,6 +3,7 @@ Text recognition models in edits
 The models detector-v2.onnx and recognizer-v6b-int8.onnx (in the ocr folder
 next to edits.exe) come unchanged from arabic-ocr,
 https://github.com/youssef-mhmd/arabic-ocr (commit 54951a3, release v1.0.0).
+A copy is kept at https://github.com/youssef-mhmd/edits/tree/ocr-models.
 
 They are released under the Creative Commons Attribution-ShareAlike 4.0
 International license (CC BY-SA 4.0),
