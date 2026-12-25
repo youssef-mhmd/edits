@@ -2562,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "edits"
-version = "1.1.0"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "edits-compare",
@@ -2595,7 +2595,7 @@ dependencies = [
 
 [[package]]
 name = "edits-bench"
-version = "1.1.0"
+version = "0.1.0"
 dependencies = [
  "edits-compare",
  "edits-core",
@@ -2617,7 +2617,7 @@ dependencies = [
 
 [[package]]
 name = "edits-compare"
-version = "1.1.0"
+version = "0.1.0"
 dependencies = [
  "edits-core",
  "edits-text",
@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "edits-core"
-version = "1.1.0"
+version = "0.1.0"
 dependencies = [
  "edits-edit",
  "edits-text",
@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "edits-craft"
-version = "1.1.0"
+version = "0.1.0"
 dependencies = [
  "edits-edit",
  "edits-text",
@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "edits-docx"
-version = "1.1.0"
+version = "0.1.0"
 dependencies = [
  "edits-core",
  "serde",
@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "edits-edit"
-version = "1.1.0"
+version = "0.1.0"
 dependencies = [
  "aes",
  "edits-text",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "edits-ocr"
-version = "1.1.0"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "ort",
@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "edits-text"
-version = "1.1.0"
+version = "0.1.0"
 dependencies = [
  "rustybuzz",
  "subsetter",
@@ -2730,7 +2730,7 @@ dependencies = [
 
 [[package]]
 name = "edits-writer"
-version = "1.1.0"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "comemo",

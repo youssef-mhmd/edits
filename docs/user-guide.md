@@ -4,7 +4,7 @@ edits reads, marks up, organises, fills, writes and protects PDF files. It works
 
 ## Install
 
-1. Download `edits_1.0.0_x64-setup.exe` from the [latest release](https://github.com/youssef-mhmd/edits/releases/latest).
+1. Download `edits_0.1.0_x64-setup.exe` from the [latest release](https://github.com/youssef-mhmd/edits/releases/latest).
 2. Run it. It installs for you only and needs no administrator rights.
 
 edits is not signed with a code signing certificate. The first time you run the installer, Windows SmartScreen may say "Windows protected your PC". Click **More info**, check that the publisher reads "Unknown publisher" and the file name is the one you downloaded, then click **Run anyway**. Download edits only from its GitHub releases page.
